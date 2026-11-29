@@ -251,7 +251,11 @@ fn profile_image() -> Option<Rectangle> {
                 .height(AVATAR_SIZE)
                 .radius(AVATAR_SIZE / 2.0)
                 .clip()
-                .fill(Image::cover(path))
+                .fill(crate::image_preview::thumbnail(
+                    Image::cover(path),
+                    AVATAR_SIZE,
+                    AVATAR_SIZE,
+                ))
         })
 }
 

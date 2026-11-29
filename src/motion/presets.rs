@@ -18,6 +18,16 @@ pub const STATUS_CLOSE: SpringConfig = SpringConfig {
     max_duration: Duration::from_millis(1000),
 };
 
+/// A light rebound for the compact power menu.
+pub const POWER_MENU: SpringConfig = SpringConfig {
+    stiffness: 90.0,
+    damping: 16.5,
+    mass: 1.0,
+    rest_delta: 0.0015,
+    rest_speed: 0.02,
+    max_duration: Duration::from_millis(900),
+};
+
 /// Launcher opening is about 25% slower than the previous Launcher profile.
 pub const LAUNCHER_OPEN: SpringConfig = SpringConfig {
     stiffness: 165.0,
@@ -25,7 +35,7 @@ pub const LAUNCHER_OPEN: SpringConfig = SpringConfig {
     mass: 1.0,
     rest_delta: 0.0015,
     rest_speed: 0.02,
-    max_duration: Duration::from_millis(1600),
+    max_duration: Duration::from_millis(3600),
 };
 
 /// Launcher closing is about 25% slower than the previous Launcher profile.
@@ -35,5 +45,5 @@ pub const LAUNCHER_CLOSE: SpringConfig = SpringConfig {
     mass: 1.0,
     rest_delta: 0.0015,
     rest_speed: 0.02,
-    max_duration: Duration::from_millis(4600),
+    max_duration: Duration::from_millis(7600),
 };

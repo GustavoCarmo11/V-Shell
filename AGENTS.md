@@ -2,13 +2,15 @@
 
 ## Project Overview and Technologies
 
-V-Shell is a Caelestia-inspired Rust Wayland shell built with Amane, Vello/WGPU and GLSL; it integrates with Hyprland IPC. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. The optional waveform uses `cava` 1.0 or newer. `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
+V-Shell is a Caelestia-inspired Rust Wayland shell built with Amane, Vello/WGPU and GLSL; it integrates with Hyprland IPC. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. `cava` supplies the bands for the optional polar audio visualizer. `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
 
 ## Structure and Architecture
 
 `src/main.rs` composes per-monitor windows. `src/modules/dashboard/` contains Dashboard pages; `src/motion/` contains spring and deformation logic. Other `src/` modules implement launcher, theme, wallpapers and system indicators. `shaders/shell-frame.frag` draws the frame; `color-worker/` is a separate binary. Motion tests live beside their code in `src/motion/`.
 
 Rail status pop-outs share `PanelId::QuickSettings`; keep their animated bounds and deformation uniforms synchronized between `src/status_popouts.rs`, `src/main.rs` and `shaders/shell-frame.frag` so the pop-out remains joined to the shell surface.
+
+`src/right_panels.rs` builds the IPC-only power menu and the volume/brightness controls. Keep their input regions aligned with the shared shader. `src/monitor_brightness.rs` uses backlight for internal panels and optional DDC/CI for external displays. Hyprland blurs the translucent `caelestia-rs-bar` layer.
 
 Use Amane widgets for UI and `Service` implementations for reactive state. Keep state updates distinct from rendering. Hyprland events use Unix sockets.
 

@@ -110,7 +110,7 @@ impl ActiveWindow {
             active.previous_title = Some(previous_title.to_owned());
 
             let mut transition = Animation::new(0.0)
-                .duration(crate::material::motion::EFFECTS_FAST)
+                .duration(crate::material::motion::EFFECTS_DEFAULT)
                 .easing(Easing::InOut);
             transition.to(1.0);
             active.title_transition = Some(transition);

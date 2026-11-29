@@ -167,7 +167,6 @@ pub fn dashboard_key(key: Key) {
     ) {
         return;
     }
-    crate::drawer::DrawerState::keep_open_for_keyboard();
     let tab = selected_tab();
     if key == Key::Tab {
         let next = (usize::from(tab.index()) + 1) % DashboardTab::ALL.len();

@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use amane::{Rectangle, Service, Transform, request_frame};
 
 use self::deformation::BlobDeformer;
-use self::presets::{LAUNCHER_CLOSE, LAUNCHER_OPEN, PANEL_CLOSE, PANEL_OPEN, STATUS_CLOSE};
+use self::presets::{
+    LAUNCHER_CLOSE, LAUNCHER_OPEN, PANEL_CLOSE, PANEL_OPEN, POWER_MENU, STATUS_CLOSE,
+};
 
 /// Delay that bridges gaps between the rail trigger and a panel's hit region.
 /// The layer-shell surface may emit pointer-leave while the cursor crosses a
@@ -27,16 +29,29 @@ pub enum PanelId {
     Dashboard,
     Launcher,
     QuickSettings,
+    PowerMenu,
     Media,
 }
 
 impl PanelId {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Dashboard,
         Self::Launcher,
         Self::QuickSettings,
+        Self::PowerMenu,
         Self::Media,
     ];
+
+    fn spring(self, opening: bool) -> SpringConfig {
+        match (self, opening) {
+            (Self::Launcher, true) => LAUNCHER_OPEN,
+            (Self::Launcher, false) => LAUNCHER_CLOSE,
+            (Self::QuickSettings, false) => STATUS_CLOSE,
+            (Self::PowerMenu, _) => POWER_MENU,
+            (_, true) => PANEL_OPEN,
+            (_, false) => PANEL_CLOSE,
+        }
+    }
 }
 
 /// Coherent sample shared by panel layout, hit testing and the surface shader.
@@ -201,12 +216,9 @@ impl Motion {
                     continue;
                 }
                 other_state.close_deadline = None;
-                let config = if *other == PanelId::Launcher {
-                    LAUNCHER_CLOSE
-                } else {
-                    PANEL_CLOSE
-                };
-                other_state.motion.set_target_with_config(0.0, config);
+                other_state
+                    .motion
+                    .set_target_with_config(0.0, other.spring(false));
             }
         }
 
@@ -216,19 +228,9 @@ impl Motion {
 
         // Re-entering the trigger or panel cancels a pending delayed close,
         // even if the spring destination is already open.
-        if open {
-            panel_state.close_deadline = None;
-        } else {
-            panel_state.close_deadline = None;
-        }
+        panel_state.close_deadline = None;
 
-        let (target, config) = match (panel, open) {
-            (PanelId::Launcher, true) => (1.0, LAUNCHER_OPEN),
-            (PanelId::Launcher, false) => (0.0, LAUNCHER_CLOSE),
-            (PanelId::QuickSettings, false) => (0.0, STATUS_CLOSE),
-            (_, true) => (1.0, PANEL_OPEN),
-            (_, false) => (0.0, PANEL_CLOSE),
-        };
+        let target = if open { 1.0 } else { 0.0 };
 
         // Ignore duplicate notifications without restarting the spring.
         if (panel_state.motion.target() - target).abs() <= f32::EPSILON {
@@ -236,7 +238,9 @@ impl Motion {
         }
 
         // Retarget from the current position and velocity.
-        panel_state.motion.set_target_with_config(target, config);
+        panel_state
+            .motion
+            .set_target_with_config(target, panel.spring(open));
     }
 
     /// Samples a panel and updates its deformation from the panel's path.
@@ -256,14 +260,10 @@ impl Motion {
             if Instant::now() >= deadline {
                 panel_state.close_deadline = None;
 
-                let (target, config) = match panel {
-                    PanelId::Launcher => (0.0, LAUNCHER_CLOSE),
-                    PanelId::QuickSettings => (0.0, STATUS_CLOSE),
-                    _ => (0.0, PANEL_CLOSE),
-                };
-
-                if (panel_state.motion.target() - target).abs() > f32::EPSILON {
-                    panel_state.motion.set_target_with_config(target, config);
+                if panel_state.motion.target().abs() > f32::EPSILON {
+                    panel_state
+                        .motion
+                        .set_target_with_config(0.0, panel.spring(false));
                 }
             } else {
                 waiting_for_hover_destination = true;

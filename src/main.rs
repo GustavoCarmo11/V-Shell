@@ -1,11 +1,15 @@
 mod active_window;
 mod drawer;
+mod image_preview;
 mod launcher;
 mod material;
 mod modules;
+mod monitor_brightness;
 mod motion;
 mod rail_battery;
 mod rail_clock;
+mod rail_icons;
+mod right_panels;
 mod special_workspace;
 mod status_popouts;
 mod theme;
@@ -23,7 +27,7 @@ use drawer::DrawerState;
 use launcher::{
     LauncherState, PANEL_BOTTOM_GAP, PANEL_HEIGHT as LAUNCHER_HEIGHT, PANEL_WIDTH as LAUNCHER_WIDTH,
 };
-use material::{icon as material_icon, shape as material_shape, space as material_space};
+use material::{shape as material_shape, space as material_space};
 use modules::dashboard::{
     dashboard_dimensions, dashboard_key, dashboard_panel, dashboard_size_sample,
     set_dashboard_size_target,
@@ -31,6 +35,7 @@ use modules::dashboard::{
 use motion::{Motion, PanelId};
 use rail_battery::RailBattery;
 use rail_clock::RailClock;
+use rail_icons::Slot as RailIconSlot;
 use special_workspace::SpecialWorkspace;
 use status_popouts::{StatusSection, active_section, status_popout, status_trigger};
 use theme::{Theme, ThemeColors, ThemeMode};
@@ -46,6 +51,7 @@ const WORKSPACE_GAP: f32 = material_space::SM;
 const WORKSPACE_GROUP_VERTICAL_PADDING: f32 = 16.0;
 const BOTTOM_ACTIONS_HEIGHT: f32 = 240.0;
 const BOTTOM_CLOCK_HEIGHT: f32 = 56.0;
+const BOTTOM_CLOCK_FONT_INCREMENT: f32 = 1.0;
 const BOTTOM_CLOCK_GAP: f32 = material_space::XL;
 const BOTTOM_SECTION_HEIGHT: f32 = BOTTOM_ACTIONS_HEIGHT + BOTTOM_CLOCK_HEIGHT + BOTTOM_CLOCK_GAP;
 const BORDER_SIZE: f32 = 14.0;
@@ -85,6 +91,10 @@ fn main() {
             } else {
                 DrawerState::open();
             }
+            String::new()
+        })
+        .ipc("v-shell-toggle-power-menu", |_| {
+            right_panels::toggle_power();
             String::new()
         })
         .window_per_monitor(background)
@@ -241,6 +251,12 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         monitor.height as f32,
         BORDER_SIZE,
     );
+    let power_open = right_panels::power_is_open();
+    let power_panel = right_panels::power_panel(theme, monitor);
+    let power_visible = power_open || power_panel.progress > 0.001;
+    let controls_panel = right_panels::controls_panel(theme, monitor, power_visible);
+    let (controls_hover, controls_input) =
+        right_panels::controls_hover_area(monitor, BORDER_SIZE, &controls_panel, power_visible);
 
     // Keep origin hover targets independent of the panel animation, so
     // dismissing a panel under a stationary pointer does not re-enter it.
@@ -251,6 +267,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     // Dashboard emerges from the top-center edge; Launcher emerges from bottom-center.
     // These source regions remain interactive even when the panels are hidden.
     let mut input_areas = vec![
+        controls_input,
         InputArea {
             x: 0,
             y: 0,
@@ -270,6 +287,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             height: ORIGIN_HOVER_DEPTH.ceil() as i32,
         },
     ];
+    input_areas.extend(power_panel.input_area(monitor));
 
     let status_panel_open =
         Motion::is_open(PanelId::QuickSettings) || status_panel.progress > 0.001;
@@ -293,6 +311,9 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         }
     }
 
+    let mut dashboard_hover_left = panel_left;
+    let mut dashboard_hover_right = panel_left + panel_width;
+    let mut dashboard_hover_bottom = ORIGIN_HOVER_DEPTH;
     if motion_progress > 0.001 {
         // The transformed panel can extend beyond its layout rectangle. Expand
         // the layer-shell input area to the exact axis-aligned bounds of its
@@ -308,6 +329,9 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         let input_right = (center_x + extent_x).min(monitor.width as f32);
         let input_top = (center_y - extent_y).max(0.0);
         let input_bottom = (center_y + extent_y).min(monitor.height as f32);
+        dashboard_hover_left = dashboard_hover_left.min(input_left);
+        dashboard_hover_right = dashboard_hover_right.max(input_right);
+        dashboard_hover_bottom = dashboard_hover_bottom.max(input_bottom);
 
         if input_right > input_left && input_bottom > input_top {
             input_areas.push(InputArea {
@@ -373,7 +397,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             surface.red() as f32 / 255.0,
             surface.green() as f32 / 255.0,
             surface.blue() as f32 / 255.0,
-            surface.alpha() as f32 / 255.0,
+            material::GLASS_SURFACE_OPACITY,
         ],
         // Dashboard geometry in full-window coordinates.
         [panel_left, panel_top, panel_width, panel_height],
@@ -400,7 +424,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             material_shape::CARD,
             0.0,
         ],
-        // Same centered 2D deformation matrix used by the Launcher widget.
+        // Same centered 2D deformation matrix used by the Launcher clip.
         [
             launcher_deformation.sx,
             launcher_deformation.kx,
@@ -410,6 +434,14 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         status_panel.shader_values[0],
         status_panel.shader_values[1],
         status_panel.shader_values[2],
+        power_panel.bounds,
+        controls_panel.bounds,
+        [
+            power_panel.progress,
+            controls_panel.progress,
+            material_shape::PANEL,
+            material_shape::CONTROL,
+        ],
     ];
 
     let surface_layer = Rectangle::new()
@@ -431,14 +463,14 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .width(Parent)
         .height(Parent)
         .align_child(Center, Start)
-        .child(DrawerState::panel_hover(
+        .child(
             // Keep the selected page alive throughout the closing spring; the
             // open target flips as soon as hover ends, while progress reaches
             // zero only after the panel has finished leaving the screen.
             dashboard_panel(theme, motion_progress > 0.0, panel_width, panel_height)
                 .transform_matrix(deformation)
                 .translate(0.0, panel_top),
-        ));
+        );
 
     // The Launcher shares the fullscreen SDF with the rail and bottom frame.
     // Its bottom edge meets the inner edge of the bottom frame, so the bottom
@@ -448,20 +480,18 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .height(Parent)
         .align_child(Center, End)
         .child(
-            LauncherState::panel(theme, render_launcher_apps)
-                .transform_matrix(launcher_motion.deformation)
+            LauncherState::panel(theme, render_launcher_apps, launcher_deformation)
                 .translate(0.0, launcher_translate_y),
         );
 
     // Hover is detected at each module's origin in the perimeter, not on rail icons.
     // Dashboard starts at the top-center edge.
-    let dashboard_origin_hover = DrawerState::origin_hover(
+    // One stable hit target bridges the trigger and the animated panel.
+    let dashboard_hover = DrawerState::hover_area(
         Rectangle::new()
-            .width(panel_width)
-            .height(ORIGIN_HOVER_DEPTH)
-            .fill(Color::TRANSPARENT)
-            .cursor(Pointer)
-            .translate(panel_left, 0.0),
+            .width(dashboard_hover_right - dashboard_hover_left)
+            .height(dashboard_hover_bottom)
+            .translate(dashboard_hover_left, 0.0),
     );
 
     // Launcher starts at the bottom-center edge.
@@ -472,7 +502,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .cursor(Pointer)
         .translate(launcher_panel_left, launcher_origin_y)
         .on_hover(|inside| {
-            if inside {
+            if inside && !right_panels::power_is_open() {
                 LauncherState::open();
             }
         });
@@ -485,7 +515,8 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .namespace("caelestia-rs-bar")
         // Exclusive gives the open panel keyboard focus without a click.
         .keyboard(
-            if LauncherState::is_open()
+            if power_open
+                || LauncherState::is_open()
                 || DrawerState::is_open()
                 || (Motion::is_open(PanelId::QuickSettings)
                     && active_section() == StatusSection::Wifi)
@@ -496,7 +527,11 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             },
         )
         .on_key(|key| {
-            if LauncherState::is_open() {
+            if right_panels::power_is_open() {
+                if key == Key::Escape {
+                    right_panels::close_power();
+                }
+            } else if LauncherState::is_open() {
                 if key == Key::Escape {
                     LauncherState::close();
                 }
@@ -525,14 +560,15 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                     Stack::new(vec![
                         Box::new(surface_layer),
                         // Stable target order while the panel content changes.
-                        Box::new(dashboard_origin_hover),
+                        Box::new(dashboard_hover),
+                        Box::new(controls_hover),
                         Box::new(launcher_origin_hover),
+                        Box::new(rail_layer),
                         Box::new(dashboard_layer),
                         Box::new(launcher_layer),
                         Box::new(status_panel.widget),
-                        // Keep rail controls above the closing quick-settings
-                        // hit region so it cannot intercept clicks on the bar.
-                        Box::new(rail_layer),
+                        Box::new(controls_panel.widget),
+                        Box::new(power_panel.widget),
                     ])
                     .width(Parent)
                     .height(Parent),
@@ -669,8 +705,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
                 .height(workspace_group_height)
                 .opacity(special_progress)
                 .align_child(Center, Center)
-                .child(material_icon(
-                    material::icon::STAR_RATE,
+                .child(material::vectors::star_rate(
                     22.0 * workspace_motion.special_scale,
                     theme.active_text,
                 )),
@@ -718,6 +753,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
     let mut bottom_action_widgets: Vec<Box<dyn Widget>> = vec![
         Box::new(theme_button(theme)),
         Box::new(status_button(
+            RailIconSlot::Volume,
             if audio.muted() || audio.volume() == 0 {
                 material::icon::VOLUME_OFF
             } else if audio.volume() < 50 {
@@ -729,6 +765,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
             StatusSection::Audio,
         )),
         Box::new(status_button(
+            RailIconSlot::Microphone,
             if audio.microphone_muted() {
                 material::icon::MIC_OFF
             } else {
@@ -738,6 +775,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
             StatusSection::Audio,
         )),
         Box::new(status_button(
+            RailIconSlot::Wifi,
             if network.wifi_enabled() {
                 material::icon::WIFI
             } else {
@@ -747,6 +785,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
             StatusSection::Wifi,
         )),
         Box::new(status_button(
+            RailIconSlot::Bluetooth,
             if !bluetooth.powered() {
                 material::icon::BLUETOOTH_DISABLED
             } else if bluetooth.devices().iter().any(|device| device.connected()) {
@@ -764,6 +803,9 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
             battery_indicator(battery.percent, battery.charging, battery.plugged_in, theme),
         )));
     }
+    bottom_action_widgets.push(Box::new(rail_icons::frame(
+        material::vectors::power_settings_new(material::component::ICON_COMPACT, theme.accent),
+    )));
     let bottom_actions = Column::new(bottom_action_widgets)
         .width(Parent)
         .height(Parent)
@@ -974,20 +1016,6 @@ fn compact_window_label(value: &str, max_chars: usize) -> String {
 // ICON BUTTON
 // --------------------------------------------------
 
-fn icon_button(icon: &'static str, theme: ThemeColors) -> Rectangle {
-    Rectangle::new()
-        .width(material::component::ICON_BUTTON)
-        .height(material::component::ICON_BUTTON)
-        .fill(Color::TRANSPARENT)
-        .cursor(Pointer)
-        .align_child(Center, Center)
-        .child(material_icon(
-            icon,
-            material::component::ICON_COMPACT,
-            theme.accent,
-        ))
-}
-
 fn battery_indicator(
     percent: u8,
     charging: bool,
@@ -1013,32 +1041,7 @@ fn battery_indicator(
     } else {
         material::icon::BATTERY_FRAME_6
     };
-    let mut icons: Vec<Box<dyn Widget>> = vec![Box::new(material_icon(
-        icon,
-        material::component::ICON_COMPACT,
-        theme.accent,
-    ))];
-    if charging {
-        icons.push(Box::new(
-            Rectangle::new()
-                .width(8.0)
-                .height(12.0)
-                .fill(Color::TRANSPARENT)
-                .align_child(Center, Center)
-                .child(material_icon(material::icon::BOLT, 8.0, theme.accent))
-                .translate(0.0, 2.0),
-        ));
-    }
-    Rectangle::new()
-        .width(material::component::ICON_BUTTON)
-        .height(material::component::ICON_BUTTON)
-        .fill(Color::TRANSPARENT)
-        .align_child(Center, Center)
-        .child(
-            Stack::new(icons)
-                .width(material::component::ICON_COMPACT)
-                .height(material::component::ICON_COMPACT),
-        )
+    rail_icons::button(RailIconSlot::Battery, icon, charging, theme.accent)
 }
 
 fn rail_clock(theme: ThemeColors) -> Rectangle {
@@ -1053,14 +1056,14 @@ fn rail_clock(theme: ThemeColors) -> Rectangle {
                 Box::new(
                     Text::new(clock.day_month)
                         .font(UI_FONT)
-                        .size(material::type_size::LABEL_MEDIUM)
+                        .size(material::type_size::LABEL_MEDIUM + BOTTOM_CLOCK_FONT_INCREMENT)
                         .color(theme.text),
                 ),
                 Box::new(Rectangle::new().width(24.0).height(1.0).fill(theme.divider)),
                 Box::new(
                     Text::new(clock.time)
                         .font(UI_FONT)
-                        .size(material::type_size::BODY_MEDIUM)
+                        .size(material::type_size::BODY_MEDIUM + BOTTOM_CLOCK_FONT_INCREMENT)
                         .color(theme.text),
                 ),
             ])
@@ -1082,27 +1085,22 @@ fn theme_button(theme: ThemeColors) -> Rectangle {
         ThemeMode::Light => material::icon::LIGHT_MODE,
     };
 
-    icon_button(icon, theme).on_click(|_| {
-        Theme::toggle();
-    })
+    rail_icons::button(RailIconSlot::Theme, icon, false, theme.accent)
+        .cursor(Pointer)
+        .on_click(|_| {
+            Theme::toggle();
+        })
 }
 
 // --------------------------------------------------
 // SESSION
 // --------------------------------------------------
 
-fn status_button(icon: &'static str, theme: ThemeColors, section: StatusSection) -> Rectangle {
-    status_trigger(
-        section,
-        Rectangle::new()
-            .width(material::component::ICON_BUTTON)
-            .height(material::component::ICON_BUTTON)
-            .fill(Color::TRANSPARENT)
-            .align_child(Center, Center)
-            .child(material_icon(
-                icon,
-                material::component::ICON_COMPACT,
-                theme.accent,
-            )),
-    )
+fn status_button(
+    slot: RailIconSlot,
+    icon: &'static str,
+    theme: ThemeColors,
+    section: StatusSection,
+) -> Rectangle {
+    status_trigger(section, rail_icons::button(slot, icon, false, theme.accent))
 }

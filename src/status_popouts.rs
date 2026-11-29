@@ -6,10 +6,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Audio, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle,
+    Animation, Audio, Blend, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle,
     Service, Stack, Text, TextInput, Widget, request_frame,
 };
 
+use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
 use crate::motion::{Motion, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE};
 use crate::rail_battery::RailBattery;
@@ -57,7 +58,6 @@ static WIFI_SELECTION: OnceLock<Mutex<String>> = OnceLock::new();
 static STATUS_TRIGGER_HOVERED: AtomicBool = AtomicBool::new(false);
 static AUDIO_DEVICES: OnceLock<Mutex<AudioDevices>> = OnceLock::new();
 static AUDIO_DEVICES_WORKER: AtomicBool = AtomicBool::new(false);
-static POWER_PROFILE: OnceLock<Mutex<String>> = OnceLock::new();
 static CONTROL_MOTIONS: OnceLock<Mutex<HashMap<&'static str, ControlMotion>>> = OnceLock::new();
 static CONTROL_SPRINGS: OnceLock<Mutex<HashMap<&'static str, Spring>>> = OnceLock::new();
 
@@ -197,6 +197,7 @@ fn control_motion_value(key: &'static str, actual: f32) -> f32 {
     });
 
     if motion.pending_since.is_some() {
+        request_frame();
         if (actual - motion.target).abs() < 0.015 {
             motion.pending_since = None;
         } else if motion
@@ -283,27 +284,32 @@ fn flip_control_value(key: &'static str, actual: f32) -> bool {
 
 pub fn status_trigger(section: StatusSection, widget: Rectangle) -> Rectangle {
     widget.on_hover(move |inside| {
-        if inside {
+        if inside && !crate::right_panels::power_is_open() {
             STATUS_TRIGGER_HOVERED.store(true, Ordering::Relaxed);
-            let mut state = selection()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if state.current != section {
-                state.previous = state.current;
-                state.current = section;
-                state.changed_at = Instant::now();
-                request_frame();
-            }
-            drop(state);
-            if section != StatusSection::Wifi {
-                clear_wifi_focus();
-            }
-            Motion::open(PanelId::QuickSettings);
+            open_section(section);
         } else {
             STATUS_TRIGGER_HOVERED.store(false, Ordering::Relaxed);
             Motion::schedule_close(PanelId::QuickSettings, TRIGGER_HOVER_LEAVE_GRACE);
         }
     })
+}
+
+fn open_section(section: StatusSection) {
+    let mut state = selection()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if state.current != section {
+        interaction::clear_hover();
+        state.previous = state.current;
+        state.current = section;
+        state.changed_at = Instant::now();
+        request_frame();
+    }
+    drop(state);
+    if section != StatusSection::Wifi {
+        clear_wifi_focus();
+    }
+    Motion::open(PanelId::QuickSettings);
 }
 
 pub struct StatusPopout {
@@ -319,6 +325,15 @@ pub fn status_popout(
     height: f32,
     bottom_frame: f32,
 ) -> StatusPopout {
+    let motion = Motion::sample(PanelId::QuickSettings, (182.0, 0.0));
+    if motion.progress <= 0.001 && !motion.is_open {
+        return StatusPopout {
+            widget: Rectangle::new().width(width).height(height),
+            progress: 0.0,
+            shader_values: [[0.0; 4]; 3],
+        };
+    }
+
     let network = Network::read();
     let bluetooth = Bluetooth::read();
     let battery = RailBattery::snapshot();
@@ -339,7 +354,10 @@ pub fn status_popout(
         let previous = state.previous;
 
         let desired_height = section_height(current, &network, &bluetooth, &audio_devices);
-        if (desired_height - state.target_height).abs() > 1.0 {
+        if state.target_height == 0.0 {
+            state.size_motion = Spring::new(desired_height, SpringConfig::panel_resize());
+            state.target_height = desired_height;
+        } else if (desired_height - state.target_height).abs() > 1.0 {
             state
                 .size_motion
                 .set_target_with_config(desired_height, SpringConfig::panel_resize());
@@ -367,7 +385,6 @@ pub fn status_popout(
         )
     };
 
-    let motion = Motion::sample(PanelId::QuickSettings, (182.0, 0.0));
     let mut content_layers: Vec<Box<dyn Widget>> = Vec::new();
     if previous != current && fade < 1.0 {
         let outgoing = section_content(
@@ -403,6 +420,7 @@ pub fn status_popout(
             .width(Parent)
             .height(Parent)
             .opacity(fade)
+            .on_click(|_| {})
             .child(incoming),
     ));
 
@@ -439,17 +457,19 @@ pub fn status_popout(
         .child(panel)
         .transform_matrix(motion.deformation)
         .translate(surface_x, surface_y);
-    let panel_viewport = if motion.progress > 0.001 {
+    let panel_viewport = if motion.progress <= 0.001 || crate::right_panels::power_is_open() {
+        panel_viewport
+    } else {
         Motion::panel_hover_with_exit(PanelId::QuickSettings, panel_viewport, || {
             // The expanding panel can move its hit bounds away from a pointer
             // that is still on the rail icon. Keep it open until both regions
             // have actually been left.
             if STATUS_TRIGGER_HOVERED.load(Ordering::Relaxed) {
                 Motion::open(PanelId::QuickSettings);
+            } else {
+                interaction::clear_hover();
             }
         })
-    } else {
-        panel_viewport
     };
     let viewport = Rectangle::new()
         .width(width)
@@ -569,135 +589,127 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
     card_content(children, theme)
 }
 
-fn selected_power_profile() -> String {
-    POWER_PROFILE
-        .get_or_init(|| {
-            let profile = Command::new("powerprofilesctl")
-                .arg("get")
+const PROFILES: [(&str, &str); 3] = [
+    ("power-saver", material::icon::ECO),
+    ("balanced", material::icon::BALANCE),
+    ("performance", material::icon::ROCKET),
+];
+const PROFILE_POSITION: &str = "power-profile-position";
+
+#[derive(Default)]
+struct PowerProfile {
+    selected: Option<usize>,
+    pending: Option<usize>,
+}
+
+impl Service for PowerProfile {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {
+        thread::spawn(|| {
+            let selected = Command::new("timeout")
+                .args(["3s", "powerprofilesctl", "get"])
                 .output()
                 .ok()
                 .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-                .unwrap_or_default();
-            Mutex::new(profile)
-        })
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+                .and_then(|output| {
+                    let active = String::from_utf8_lossy(&output.stdout);
+                    PROFILES.iter().position(|(id, _)| *id == active.trim())
+                });
+            Self::write().selected = selected;
+        });
+    }
+}
+
+fn select_power_profile(index: usize) {
+    let battery = RailBattery::snapshot();
+    if battery.plugged_in || battery.charging {
+        return;
+    }
+    let mut state = PowerProfile::write();
+    if state.selected.is_none() || state.selected == Some(index) || state.pending.is_some() {
+        return;
+    }
+    state.pending = Some(index);
+    drop(state);
+
+    thread::spawn(move || {
+        let applied = Command::new("timeout")
+            .args(["3s", "powerprofilesctl", "set", PROFILES[index].0])
+            .status()
+            .is_ok_and(|status| status.success());
+        let mut state = PowerProfile::write();
+        state.pending = None;
+        if applied {
+            state.selected = Some(index);
+        }
+    });
 }
 
 fn profile_picker(theme: ThemeColors, selectable: bool) -> Rectangle {
-    let selected = selected_power_profile();
-    let profiles = [
-        ("power-saver", material::icon::ECO, "Economia"),
-        ("balanced", material::icon::BALANCE, "Equilibrado"),
-        ("performance", material::icon::ROCKET, "Desempenho"),
-    ];
-    let choices = profiles
+    const SIZE: f32 = material::component::BUTTON_HEIGHT;
+    const WIDTH: f32 = (POPOUT_WIDTH - 2.0 * (material_space::LG + material_space::XS)) / 3.0;
+    let profile = PowerProfile::read();
+    let selected = profile.pending.or(profile.selected);
+    let selectable = selectable && selected.is_some();
+    let position = selected.map(|index| control_motion_position(PROFILE_POSITION, index as f32));
+    let indicator = Rectangle::new()
+        .width(WIDTH)
+        .height(SIZE)
+        .radius(material_shape::FULL)
+        .fill(theme.active_surface)
+        .opacity(if position.is_some() { 1.0 } else { 0.0 })
+        .translate(position.unwrap_or_default() * WIDTH, 0.0);
+    let choices = PROFILES
         .into_iter()
-        .map(|(profile, icon, _label)| {
-            let active = selected == profile;
-            let motion_key = match profile {
-                "power-saver" => "profile-power-saver",
-                "balanced" => "profile-balanced",
-                _ => "profile-performance",
+        .enumerate()
+        .map(|(index, (id, icon))| {
+            let selected = position.map_or(0.0, |position| {
+                (1.0 - (position - index as f32).abs()).clamp(0.0, 1.0)
+            });
+            let content = Rectangle::new()
+                .width(Parent)
+                .height(SIZE)
+                .align_child(Center, Center)
+                .child(material::icon(
+                    icon,
+                    material::component::ICON,
+                    Color::blend(theme.muted, theme.active_text, selected),
+                ));
+            let button = if selectable {
+                interaction::action(
+                    content,
+                    SIZE,
+                    id.to_owned(),
+                    StateLayer {
+                        color: theme.text,
+                        radius: material_shape::FULL.into(),
+                    },
+                    move || select_power_profile(index),
+                )
+            } else {
+                content
             };
-            let progress =
-                control_motion_value(motion_key, if active { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
-            let profile_id = profile.to_owned();
-            let profile_icon = Stack::new(vec![
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(Parent)
-                        .fill(Color::TRANSPARENT)
-                        .opacity(1.0 - progress)
-                        .align_child(Center, Center)
-                        .child(crate::material::icon(
-                            icon,
-                            material::component::ICON,
-                            theme.muted,
-                        )),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(Parent)
-                        .fill(Color::TRANSPARENT)
-                        .opacity(progress)
-                        .align_child(Center, Center)
-                        .child(crate::material::icon(
-                            icon,
-                            material::component::ICON,
-                            theme.active_text,
-                        )),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent);
-            Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(material::component::BUTTON_HEIGHT)
-                    .radius(material_shape::FULL)
-                    .fill(Color::TRANSPARENT)
-                    .cursor(if selectable {
-                        amane::Cursor::Pointer
-                    } else {
-                        amane::Cursor::NotAllowed
-                    })
-                    .child(
-                        Stack::new(vec![
-                            Box::new(
-                                Rectangle::new()
-                                    .width(Parent)
-                                    .height(Parent)
-                                    .radius(material_shape::FULL)
-                                    .fill(theme.active_surface)
-                                    .opacity(progress),
-                            ),
-                            Box::new(profile_icon),
-                        ])
-                        .width(Parent)
-                        .height(Parent),
-                    )
-                    .on_click(move |_| {
-                        if !selectable {
-                            return;
-                        }
-                        let profile_id = profile_id.clone();
-                        thread::spawn(move || {
-                            let succeeded = Command::new("powerprofilesctl")
-                                .arg("set")
-                                .arg(&profile_id)
-                                .status()
-                                .is_ok_and(|status| status.success());
-                            if succeeded {
-                                *POWER_PROFILE
-                                    .get_or_init(|| Mutex::new(String::new()))
-                                    .lock()
-                                    .unwrap_or_else(|error| error.into_inner()) = profile_id;
-                                request_frame();
-                            }
-                        });
-                    }),
-            ) as Box<dyn Widget>
+            Box::new(Rectangle::new().width(WIDTH).height(SIZE).child(button)) as Box<dyn Widget>
         })
         .collect();
 
     Rectangle::new()
         .width(Parent)
-        .height(material::component::BUTTON_HEIGHT + material_space::SM)
+        .height(SIZE + material_space::SM)
         .radius(material_shape::FULL)
         .fill(theme.workspace_group_surface)
         .padding(material_space::XS)
         .opacity(if selectable { 1.0 } else { 0.62 })
         .child(
-            amane::Row::new(choices)
-                .width(Parent)
-                .height(Parent)
-                .align(Center)
-                .justify(amane::Start),
+            Stack::new(vec![
+                Box::new(indicator),
+                Box::new(amane::Row::new(choices).width(Parent).height(Parent)),
+            ])
+            .width(Parent)
+            .height(Parent),
         )
 }
 
@@ -791,7 +803,8 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
                 }),
         ));
     }
-    children.push(Box::new(primary_action(
+    children.push(Box::new(interaction::filled_button(
+        "wifi-scan",
         "Buscar redes",
         material::icon::SEARCH,
         theme,
@@ -859,6 +872,7 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
             "Disponível"
         };
         children.push(Box::new(device_row(
+            format!("bluetooth:{path}"),
             material::icon::BLUETOOTH,
             &name,
             description,
@@ -875,7 +889,8 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
             },
         )));
     }
-    children.push(Box::new(primary_action(
+    children.push(Box::new(interaction::filled_button(
+        "bluetooth-settings",
         "Abrir configurações",
         material::icon::SETTINGS,
         theme,
@@ -908,6 +923,7 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
         let selected = device.name == devices.default_output;
         let name = device.name.clone();
         children.push(Box::new(audio_device_row(
+            format!("sink:{}", device.name),
             &device.description,
             selected,
             theme,
@@ -931,6 +947,7 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
         let selected = device.name == devices.default_input;
         let name = device.name.clone();
         children.push(Box::new(audio_device_row(
+            format!("source:{}", device.name),
             &device.description,
             selected,
             theme,
@@ -948,7 +965,8 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
         17.0,
     )));
     children.push(Box::new(volume_slider(audio.volume(), false, theme)));
-    children.push(Box::new(primary_action(
+    children.push(Box::new(interaction::filled_button(
+        "audio-settings",
         "Abrir configurações",
         material::icon::SETTINGS,
         theme,
@@ -982,32 +1000,45 @@ fn set_audio_device(kind: &'static str, name: &str) {
 }
 
 fn audio_device_row(
+    key: String,
     title: &str,
     selected: bool,
     theme: ThemeColors,
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
-    let radio = if selected {
-        material::icon::RADIO_CHECKED
-    } else {
-        material::icon::RADIO_UNCHECKED
-    };
-    Rectangle::new()
+    let selection = interaction::selection(&key, selected);
+    let radio = Stack::new(vec![
+        Box::new(material::icon(
+            material::icon::RADIO_UNCHECKED,
+            22.0,
+            theme.muted,
+        )),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .opacity(selection)
+                .align_child(Center, Center)
+                .child(material::icon(
+                    material::icon::RADIO_CHECKED,
+                    22.0,
+                    theme.accent,
+                )),
+        ),
+    ])
+    .width(22.0)
+    .height(22.0);
+    let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
         .fill(Color::TRANSPARENT)
-        .cursor(amane::Pointer)
         .child(
             amane::Row::new(vec![
-                Box::new(crate::material::icon(
-                    radio,
-                    22.0,
-                    if selected { theme.accent } else { theme.muted },
-                )),
+                Box::new(radio),
                 Box::new(
                     Text::new(title.to_owned())
                         .size(material::type_size::BODY_MEDIUM)
-                        .color(if selected { theme.accent } else { theme.text })
+                        .color(Color::blend(theme.text, theme.accent, selection))
                         .elide(),
                 ),
             ])
@@ -1016,8 +1047,14 @@ fn audio_device_row(
             .gap(material_space::SM)
             .align(Center)
             .justify(amane::Start),
-        )
-        .on_click(move |_| on_select())
+        );
+    interaction::action(
+        row,
+        material::component::LIST_ITEM_COMPACT,
+        key,
+        row_layer(theme),
+        on_select,
+    )
 }
 
 fn volume_slider(level: u8, input: bool, theme: ThemeColors) -> Rectangle {
@@ -1029,6 +1066,7 @@ fn volume_slider(level: u8, input: bool, theme: ThemeColors) -> Rectangle {
     let progress = control_motion_value(control_key, level as f32 / 100.0).clamp(0.0, 1.0);
     let fill_width = material::component::SLIDER_THUMB * 0.5 + SLIDER_TRAVEL * progress;
     let thumb_x = SLIDER_TRAVEL * progress;
+    let handle_hover = interaction::opacity(control_key);
     Rectangle::new()
         .width(Parent)
         .height(material::component::SLIDER_CONTROL_HEIGHT)
@@ -1059,11 +1097,21 @@ fn volume_slider(level: u8, input: bool, theme: ThemeColors) -> Rectangle {
                         .fill(theme.accent)
                         .translate(thumb_x, 10.0),
                 ),
+                Box::new(
+                    Rectangle::new()
+                        .width(material::component::SLIDER_CONTROL_HEIGHT)
+                        .height(Parent)
+                        .radius(material_shape::FULL)
+                        .fill(theme.accent)
+                        .opacity(handle_hover)
+                        .translate(thumb_x - material::component::SLIDER_THUMB * 0.5, 0.0),
+                ),
             ])
             .width(Parent)
             .height(Parent),
         )
         .cursor(amane::Pointer)
+        .on_hover(move |inside| interaction::hover(control_key, inside))
         .on_drag(move |point| {
             let value = (((point.x - material::component::SLIDER_THUMB * 0.5) / SLIDER_TRAVEL)
                 * 100.0)
@@ -1073,8 +1121,22 @@ fn volume_slider(level: u8, input: bool, theme: ThemeColors) -> Rectangle {
             set_audio_level(input, value as u8);
         })
         .on_scroll(move |scroll| {
+            if scroll.y == 0.0 {
+                return;
+            }
             let step = if scroll.y > 0.0 { 5 } else { -5 };
-            let value = ((progress * 100.0).round() as i16 + step).clamp(0, 100) as u8;
+            let actual = f32::from(level) / 100.0;
+            let requested = CONTROL_MOTIONS
+                .get()
+                .and_then(|motions| {
+                    motions
+                        .lock()
+                        .ok()?
+                        .get(control_key)
+                        .map(|motion| motion.target)
+                })
+                .unwrap_or(actual);
+            let value = ((requested * 100.0).round() as i16 + step).clamp(0, 100) as u8;
             request_control_value(control_key, level as f32 / 100.0, value as f32 / 100.0);
             set_audio_level(input, value);
         })
@@ -1096,12 +1158,9 @@ fn wifi_network_row(
     theme: ThemeColors,
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
-    let foreground = if connected { theme.accent } else { theme.text };
-    let connected_icon = if connected {
-        material::icon::CHECK
-    } else {
-        material::icon::LINK
-    };
+    let key = format!("wifi:{ssid}");
+    let progress = interaction::selection(&key, connected);
+    let foreground = Color::blend(theme.text, theme.accent, progress);
     let mut row: Vec<Box<dyn Widget>> = vec![Box::new(crate::material::icon(
         material::icon::SIGNAL_WIFI,
         20.0,
@@ -1124,16 +1183,17 @@ fn wifi_network_row(
             .color(foreground)
             .elide(),
     ));
-    row.push(Box::new(crate::material::icon(
-        connected_icon,
-        19.0,
-        if connected { theme.accent } else { theme.muted },
+    row.push(Box::new(selection_icons(
+        material::icon::LINK,
+        material::icon::CHECK,
+        progress,
+        theme,
     )));
-    Rectangle::new()
+
+    let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
         .fill(Color::TRANSPARENT)
-        .cursor(amane::Pointer)
         .child(
             amane::Row::new(row)
                 .width(Parent)
@@ -1141,11 +1201,18 @@ fn wifi_network_row(
                 .gap(material_space::SM)
                 .align(Center)
                 .justify(amane::SpaceBetween),
-        )
-        .on_click(move |_| on_select())
+        );
+    interaction::action(
+        row,
+        material::component::LIST_ITEM_COMPACT,
+        key,
+        row_layer(theme),
+        on_select,
+    )
 }
 
 fn device_row(
+    key: String,
     icon: &'static str,
     title: &str,
     detail: &str,
@@ -1153,11 +1220,11 @@ fn device_row(
     theme: ThemeColors,
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
-    Rectangle::new()
+    let progress = interaction::selection(&key, connected);
+    let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
         .fill(Color::TRANSPARENT)
-        .cursor(amane::Pointer)
         .child(
             amane::Row::new(vec![
                 Box::new(crate::material::icon(icon, 18.0, theme.muted)),
@@ -1166,7 +1233,7 @@ fn device_row(
                         Box::new(
                             Text::new(title.to_owned())
                                 .size(material::type_size::BODY_MEDIUM)
-                                .color(if connected { theme.accent } else { theme.text })
+                                .color(Color::blend(theme.text, theme.accent, progress))
                                 .elide(),
                         ),
                         Box::new(
@@ -1181,14 +1248,11 @@ fn device_row(
                     .align(amane::Start)
                     .justify(Center),
                 ),
-                Box::new(crate::material::icon(
-                    if connected {
-                        material::icon::LINK
-                    } else {
-                        material::icon::ADD
-                    },
-                    18.0,
-                    if connected { theme.accent } else { theme.muted },
+                Box::new(selection_icons(
+                    material::icon::ADD,
+                    material::icon::LINK,
+                    progress,
+                    theme,
                 )),
             ])
             .width(Parent)
@@ -1196,8 +1260,44 @@ fn device_row(
             .gap(material_space::SM)
             .align(Center)
             .justify(amane::SpaceBetween),
-        )
-        .on_click(move |_| on_select())
+        );
+    interaction::action(
+        row,
+        material::component::LIST_ITEM_COMPACT,
+        key,
+        row_layer(theme),
+        on_select,
+    )
+}
+
+fn row_layer(theme: ThemeColors) -> StateLayer {
+    StateLayer {
+        color: theme.text,
+        radius: material_shape::SMALL.into(),
+    }
+}
+
+fn selection_icons(
+    off: &'static str,
+    on: &'static str,
+    progress: f32,
+    theme: ThemeColors,
+) -> Stack {
+    let size = material::component::ICON_COMPACT;
+    let layer = |glyph, color, opacity| {
+        Rectangle::new()
+            .width(Parent)
+            .height(Parent)
+            .opacity(opacity)
+            .align_child(Center, Center)
+            .child(material::icon(glyph, size, color))
+    };
+    Stack::new(vec![
+        Box::new(layer(off, theme.muted, 1.0 - progress)),
+        Box::new(layer(on, theme.accent, progress)),
+    ])
+    .width(size)
+    .height(size)
 }
 
 fn toggle_row(
@@ -1210,96 +1310,59 @@ fn toggle_row(
     let actual = if enabled { 1.0 } else { 0.0 };
     let progress = control_motion_value(key, actual).clamp(0.0, 1.0);
     let position = control_motion_position(key, actual).clamp(0.0, 1.0);
-    let switch_inset = material_space::XS;
-    let knob_x = switch_inset
-        + position
-            * (material::component::SWITCH_TRACK_WIDTH
-                - material::component::SWITCH_THUMB
-                - switch_inset * 2.0);
-    let track = Rectangle::new()
-        .width(material::component::SWITCH_TRACK_WIDTH)
-        .height(material::component::SWITCH_TRACK_HEIGHT)
-        .fill(Color::TRANSPARENT)
-        .child(
-            Stack::new(vec![
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(Parent)
-                        .radius(material_shape::FULL)
-                        .fill(theme.workspace_group_surface),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(Parent)
-                        .radius(material_shape::FULL)
-                        .fill(theme.active_surface)
-                        .opacity(progress),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(material::component::SWITCH_THUMB)
-                        .height(material::component::SWITCH_THUMB)
-                        .fill(Color::TRANSPARENT)
-                        .translate(knob_x, switch_inset)
-                        .child(
-                            Stack::new(vec![
-                                Box::new(
-                                    Rectangle::new()
-                                        .width(Parent)
-                                        .height(Parent)
-                                        .radius(material_shape::FULL)
-                                        .fill(theme.muted),
-                                ),
-                                Box::new(
-                                    Rectangle::new()
-                                        .width(Parent)
-                                        .height(Parent)
-                                        .radius(material_shape::FULL)
-                                        .fill(theme.accent)
-                                        .opacity(progress),
-                                ),
-                                Box::new(
-                                    Rectangle::new()
-                                        .width(Parent)
-                                        .height(Parent)
-                                        .fill(Color::TRANSPARENT)
-                                        .opacity(1.0 - progress)
-                                        .align_child(Center, Center)
-                                        .child(crate::material::icon(
-                                            material::icon::CLOSE,
-                                            14.0,
-                                            theme.text,
-                                        )),
-                                ),
-                                Box::new(
-                                    Rectangle::new()
-                                        .width(Parent)
-                                        .height(Parent)
-                                        .fill(Color::TRANSPARENT)
-                                        .opacity(progress)
-                                        .align_child(Center, Center)
-                                        .child(crate::material::icon(
-                                            material::icon::CHECK,
-                                            14.0,
-                                            theme.active_text,
-                                        )),
-                                ),
-                            ])
+    let width = material::component::SWITCH_TRACK_WIDTH;
+    let height = material::component::SWITCH_TRACK_HEIGHT;
+    let off_thumb = material::component::SWITCH_OFF_THUMB;
+    let on_thumb = material::component::SWITCH_THUMB;
+    let thumb = f32::blend(off_thumb, on_thumb, position);
+    let handle_x = f32::blend(height * 0.5, width - height * 0.5, position);
+    let track = Rectangle::new().width(width).height(height).child(
+        Stack::new(vec![
+            Box::new(
+                Rectangle::new()
+                    .width(Parent)
+                    .height(Parent)
+                    .radius(material_shape::FULL)
+                    .fill(theme.workspace_group_surface)
+                    .border(material::component::SWITCH_OUTLINE, theme.outline),
+            ),
+            Box::new(
+                Rectangle::new()
+                    .width(Parent)
+                    .height(Parent)
+                    .radius(material_shape::FULL)
+                    .fill(theme.accent)
+                    .opacity(progress),
+            ),
+            Box::new(
+                Rectangle::new()
+                    .width(thumb)
+                    .height(thumb)
+                    .radius(material_shape::FULL)
+                    .fill(Color::blend(theme.outline, theme.on_accent, progress))
+                    .translate(handle_x - thumb * 0.5, (height - thumb) * 0.5)
+                    .align_child(Center, Center)
+                    .child(
+                        Rectangle::new()
                             .width(Parent)
-                            .height(Parent),
-                        ),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent),
-        );
-    Rectangle::new()
+                            .height(Parent)
+                            .opacity(progress)
+                            .align_child(Center, Center)
+                            .child(material::icon(
+                                material::icon::CHECK,
+                                material::component::SWITCH_ICON,
+                                theme.accent,
+                            )),
+                    ),
+            ),
+        ])
+        .width(Parent)
+        .height(Parent),
+    );
+    let row = Rectangle::new()
         .width(Parent)
         .height(material::component::BUTTON_HEIGHT)
         .fill(Color::TRANSPARENT)
-        .cursor(amane::Pointer)
         .align_child(amane::Start, Center)
         .child(
             amane::Row::new(vec![
@@ -1314,45 +1377,16 @@ fn toggle_row(
             .height(Parent)
             .align(Center)
             .justify(amane::SpaceBetween),
-        )
-        .on_click(move |_| {
-            let next = flip_control_value(key, if enabled { 1.0 } else { 0.0 });
-            on_toggle(next);
-        })
-}
-
-fn primary_action(
-    title: &str,
-    icon: &'static str,
-    theme: ThemeColors,
-    on_click: impl Fn() + 'static,
-) -> Rectangle {
-    Rectangle::new()
-        .width(Parent)
-        .height(material::component::BUTTON_HEIGHT)
-        .radius(material_shape::FULL)
-        .fill(theme.active_surface)
-        .cursor(amane::Pointer)
-        .align_child(Center, Center)
-        .child(
-            amane::Row::new(vec![
-                Box::new(crate::material::icon(
-                    icon,
-                    material::component::ICON,
-                    theme.active_text,
-                )),
-                Box::new(
-                    Text::new(title.to_owned())
-                        .size(material::type_size::BODY_MEDIUM)
-                        .color(theme.active_text),
-                ),
-            ])
-            .height(Parent)
-            .gap(material_space::SM)
-            .align(Center)
-            .justify(Center),
-        )
-        .on_click(move |_| on_click())
+        );
+    interaction::action(
+        row,
+        material::component::BUTTON_HEIGHT,
+        key.to_owned(),
+        row_layer(theme),
+        move || {
+            on_toggle(flip_control_value(key, actual));
+        },
+    )
 }
 
 fn card_content(children: Vec<Box<dyn Widget>>, _theme: ThemeColors) -> Rectangle {

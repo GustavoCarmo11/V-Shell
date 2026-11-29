@@ -32,6 +32,8 @@ pub struct ThemeColors {
 
     // General content
     pub accent: Color,
+    pub on_accent: Color,
+    pub outline: Color,
     pub text: Color,
     pub muted: Color,
     pub divider: Color,
@@ -56,6 +58,8 @@ pub struct Theme {
 
     // General content
     accent: Animation<Color>,
+    on_accent: Animation<Color>,
+    outline: Animation<Color>,
     text: Animation<Color>,
     muted: Animation<Color>,
     divider: Animation<Color>,
@@ -158,6 +162,8 @@ impl ThemeColors {
             ),
 
             accent: palette_color(&contents, &key("primary"), fallback.accent, 255),
+            on_accent: palette_color(&contents, &key("on_primary"), fallback.on_accent, 255),
+            outline: palette_color(&contents, &key("outline"), fallback.outline, 255),
 
             text: palette_color(&contents, &key("on_surface"), fallback.text, 255),
 
@@ -185,6 +191,8 @@ impl ThemeColors {
                 active_text: Color::rgb(255, 219, 213),
 
                 accent: Color::rgb(137, 180, 250),
+                on_accent: Color::rgb(12, 48, 91),
+                outline: Color::rgb(145, 152, 175),
                 text: Color::rgb(205, 214, 244),
                 muted: Color::rgb(166, 173, 200),
                 divider: Color::rgb(88, 91, 112),
@@ -202,6 +210,8 @@ impl ThemeColors {
                 active_text: Color::rgb(96, 43, 34),
 
                 accent: Color::rgb(30, 102, 245),
+                on_accent: Color::WHITE,
+                outline: Color::rgb(114, 117, 138),
                 text: Color::rgb(76, 79, 105),
                 muted: Color::rgb(108, 111, 133),
                 divider: Color::rgb(172, 176, 190),
@@ -231,6 +241,8 @@ impl Theme {
             active_text: theme.active_text.value(),
 
             accent: theme.accent.value(),
+            on_accent: theme.on_accent.value(),
+            outline: theme.outline.value(),
             text: theme.text.value(),
             muted: theme.muted.value(),
             divider: theme.divider.value(),
@@ -260,6 +272,8 @@ impl Theme {
         retarget_color(&mut self.active_text, colors.active_text, duration);
 
         retarget_color(&mut self.accent, colors.accent, duration);
+        retarget_color(&mut self.on_accent, colors.on_accent, duration);
+        retarget_color(&mut self.outline, colors.outline, duration);
 
         retarget_color(&mut self.text, colors.text, duration);
 
@@ -332,6 +346,8 @@ impl Service for Theme {
             active_text: animated_color(colors.active_text),
 
             accent: animated_color(colors.accent),
+            on_accent: animated_color(colors.on_accent),
+            outline: animated_color(colors.outline),
             text: animated_color(colors.text),
             muted: animated_color(colors.muted),
             divider: animated_color(colors.divider),

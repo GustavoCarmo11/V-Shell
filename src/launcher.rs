@@ -1,6 +1,6 @@
 use amane::{
     Apps, Center, Column, DesktopApp, Image, Key, Parent, Pointer, Rectangle, Row, ScrollArea,
-    Service, Stack, Start, Text, TextInput, Widget,
+    Service, Stack, Start, Text, TextInput, Transform, Widget,
 };
 
 use crate::material::{
@@ -180,7 +180,10 @@ impl LauncherState {
         }
     }
 
-    pub fn panel(theme: ThemeColors, build_app_list: bool) -> Rectangle {
+    pub fn panel(theme: ThemeColors, build_app_list: bool, deformation: Transform) -> Rectangle {
+        // Counter the stretch around each element's own center. Those centers
+        // still travel with the panel, while text keeps its native scale.
+        let keep_glyph_scale = deformation.invert().unwrap_or(Transform::IDENTITY);
         let (query, selected) = Self::query_and_selected();
         let app_list: Box<dyn Widget> = if build_app_list {
             let needle = query.trim().to_lowercase();
@@ -202,6 +205,7 @@ impl LauncherState {
                     Rectangle::new()
                         .width(Parent)
                         .height(LIST_HEIGHT)
+                        .transform_matrix(keep_glyph_scale)
                         .align_child(Center, Center)
                         .child(
                             Text::new(message)
@@ -237,9 +241,21 @@ impl LauncherState {
                     .skip(first_visible)
                     .take(visible_rows)
                 {
+                    let row_top = index as f32 * ROW_PITCH;
+                    // The inverse preserves the text and icon size. Cancel
+                    // the remaining spring displacement for the icon only.
+                    let row_center_y =
+                        PANEL_PADDING + SEARCH_HEIGHT + CONTENT_GAP + row_top + ROW_HEIGHT * 0.5
+                            - offset
+                            - PANEL_HEIGHT * 0.5;
+                    let icon_offset = (
+                        -deformation.kx * row_center_y,
+                        (1.0 - deformation.sy) * row_center_y,
+                    );
                     layers.push(Box::new(
-                        app_row(app.clone(), theme, index == selected)
-                            .translate(0.0, index as f32 * ROW_PITCH),
+                        app_row(app.clone(), theme, index == selected, icon_offset)
+                            .transform_matrix(keep_glyph_scale)
+                            .translate(0.0, row_top),
                     ));
                 }
 
@@ -294,6 +310,7 @@ impl LauncherState {
             .width(Parent)
             .height(SEARCH_HEIGHT)
             .radius(material_shape::CONTROL)
+            .transform_matrix(keep_glyph_scale)
             .clip()
             .child(
                 Stack::new(vec![Box::new(search_background), Box::new(search_input)])
@@ -307,6 +324,7 @@ impl LauncherState {
             .width(PANEL_WIDTH)
             .height(PANEL_HEIGHT)
             .radius(material_shape::PANEL)
+            .transform_matrix(deformation)
             .clip()
             .on_click(|_| {})
             .padding(PANEL_PADDING)
@@ -322,7 +340,13 @@ impl LauncherState {
     }
 }
 
-fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool) -> Rectangle {
+fn app_row(
+    app: DesktopApp,
+    theme: ThemeColors,
+    selected: bool,
+    icon_offset: (f32, f32),
+) -> Rectangle {
+    const ICON_SIZE: f32 = material::component::ICON_BUTTON;
     let name = compact_name(app.name(), 56);
     let description = app.description().map(str::to_owned);
     let launch_app = app.clone();
@@ -331,21 +355,24 @@ fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool) -> Rectangle {
     let icon: Box<dyn Widget> = if let Some(path) = app.icon_path() {
         Box::new(
             Rectangle::new()
-                .width(40.0)
-                .height(40.0)
+                .width(ICON_SIZE)
+                .height(ICON_SIZE)
+                .translate(icon_offset.0, icon_offset.1)
                 .align_child(Center, Center)
-                .child(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(Parent)
-                        .fill(Image::contain(path.to_path_buf())),
-                ),
+                .child(Rectangle::new().width(Parent).height(Parent).fill(
+                    crate::image_preview::thumbnail(
+                        Image::contain(path.to_path_buf()),
+                        ICON_SIZE,
+                        ICON_SIZE,
+                    ),
+                )),
         )
     } else {
         Box::new(
             Rectangle::new()
-                .width(40.0)
-                .height(40.0)
+                .width(ICON_SIZE)
+                .height(ICON_SIZE)
+                .translate(icon_offset.0, icon_offset.1)
                 .align_child(Center, Center)
                 .child(material_icon(
                     material::icon::EXPAND_MORE,

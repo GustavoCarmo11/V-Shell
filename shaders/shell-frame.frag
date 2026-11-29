@@ -13,6 +13,8 @@
 // values[8] = Status pop-out x, y, width, height
 // values[9] = Status pop-out radius, progress, merge radius, reserved
 // values[10] = Status pop-out affine deformation matrix: m00, m01, m10, m11
+// values[11..12] = Power and right-side controls x, y, width, height
+// values[13] = right panel progress and shared outer/seam radii
 
 float sdRoundedBoxPerCorner(
     vec2 p,
@@ -179,7 +181,24 @@ void main() {
         shapeDistance = smoothMin(shapeDistance, statusDistance, statusStyle.z);
     }
 
-    float aa = max(fwidth(shapeDistance), 0.65);
-    float coverage = 1.0 - smoothstep(-aa, aa, shapeDistance);
+    for (int i = 0; i < 2; ++i) {
+        if (values[13][i] <= 0.001) {
+            continue;
+        }
+        vec4 rightPanel = values[11 + i];
+        vec2 halfSize = rightPanel.zw * 0.5;
+        float radius = values[13].z;
+        float rightDistance = sdRoundedBoxPerCorner(
+            p - rightPanel.xy - halfSize,
+            halfSize,
+            radius, 0.0, 0.0, radius
+        );
+        shapeDistance = smoothMin(shapeDistance, rightDistance, values[13].w);
+    }
+
+    // Keep a uniform surface alpha inside and feather only the outer half pixel.
+    vec2 gradient = vec2(dFdx(shapeDistance), dFdy(shapeDistance));
+    float halfPixel = max(0.5 * length(gradient), 0.0001);
+    float coverage = 1.0 - smoothstep(0.0, halfPixel, shapeDistance);
     color = vec4(surface.rgb, surface.a * coverage);
 }

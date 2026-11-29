@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use amane::{
-    Argument, Bus, Canvas, Cap, Center, Color, Column, Image, Key, Media, Parent, Path, Rectangle,
-    Row, ScrollArea, Service, Shape, Stack, Start, Text, Widget,
+    Argument, Bus, Canvas, Center, Color, Column, Image, Key, Media, Parent, Path, Rectangle, Row,
+    ScrollArea, Service, Shape, Stack, Start, Text, Widget,
 };
 
 use crate::material::{
@@ -21,9 +21,9 @@ use crate::theme::ThemeColors;
 use super::visualizer;
 
 const COVER_SIZE: f32 = 250.0;
-const COVER_DIAMETER: f32 = 192.0;
-const WAVE_RADIUS: f32 = 110.0;
-const WAVE_AMPLITUDE: f32 = 12.0;
+const COVER_DIAMETER: f32 = 168.0;
+const WAVE_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
+const WAVE_AMPLITUDE: f32 = COVER_SIZE * 0.5 - material_space::XS - WAVE_RADIUS;
 const DETAILS_WIDTH: f32 = 252.0;
 const LYRICS_WIDTH: f32 = 270.0;
 const CONTENT_WIDTH: f32 = 804.0;
@@ -249,8 +249,8 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     let artwork_path = extras_match.then(|| extras.artwork.clone()).flatten();
     drop(extras);
 
-    let waveform = visualizer::snapshot();
-    let art = artwork_view(theme, artwork_path, waveform.as_ref());
+    let spectrum = visualizer::snapshot();
+    let art = artwork_view(theme, artwork_path, spectrum.as_ref());
     let cover_column = Rectangle::new()
         .width(COVER_SIZE)
         .height(CONTENT_HEIGHT)
@@ -264,10 +264,10 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
                 Box::new(
                     Text::new(if !player.playing {
                         "VISUALIZADOR PAUSADO"
-                    } else if waveform.is_some() {
-                        "FORMA DE ONDA"
+                    } else if spectrum.is_some() {
+                        "VISUALIZADOR DE ÁUDIO"
                     } else {
-                        "FORMA DE ONDA INDISPONÍVEL"
+                        "VISUALIZADOR INDISPONÍVEL"
                     })
                     .size(material::type_size::LABEL_SMALL)
                     .color(theme.muted),
@@ -474,36 +474,33 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
 fn artwork_view(
     theme: ThemeColors,
     artwork: Option<PathBuf>,
-    waveform: Option<&visualizer::Waveform>,
+    spectrum: Option<&visualizer::BandLevels>,
 ) -> Rectangle {
-    let center = COVER_SIZE / 2.0;
-    let mut shapes: Vec<Box<dyn Shape>> = vec![Box::new(
-        Path::new()
-            .arc(center, center, WAVE_RADIUS, 0.0, 360.0)
-            .stroke(1.0, theme.divider),
-    )];
-    if let Some(samples) = waveform {
-        shapes.push(Box::new(
-            waveform_path(samples)
-                .stroke(2.0, theme.accent)
-                .cap(Cap::Round),
-        ));
-    }
-
     let visualizer_canvas = Canvas::new()
         .width(COVER_SIZE)
         .height(COVER_SIZE)
-        .shapes(shapes);
+        .shapes(vec![Box::new(polar_wave(spectrum).fill(theme.accent))]);
     let disc = Rectangle::new()
         .width(COVER_DIAMETER)
         .height(COVER_DIAMETER)
-        .radius(material_shape::FULL);
+        .radius(material_shape::FULL)
+        .fill(theme.workspace_group_surface)
+        .align_child(Center, Center)
+        .clip();
     let cover = if let Some(path) = artwork.filter(|path| path.is_file()) {
-        disc.fill(Image::cover(path))
+        disc.child(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .radius(material_shape::FULL)
+                .fill(crate::image_preview::thumbnail(
+                    Image::cover(path),
+                    COVER_DIAMETER,
+                    COVER_DIAMETER,
+                )),
+        )
     } else {
-        disc.fill(theme.workspace_group_surface)
-            .align_child(Center, Center)
-            .child(material_icon(material::icon::ALBUM, 54.0, theme.muted))
+        disc.child(material_icon(material::icon::ALBUM, 54.0, theme.muted))
     };
 
     let cover_center = Rectangle::new()
@@ -520,27 +517,32 @@ fn artwork_view(
         .child(Stack::new(layers).width(Parent).height(Parent))
 }
 
-fn waveform_path(samples: &visualizer::Waveform) -> Path {
-    let center = COVER_SIZE / 2.0;
-    let count = samples.len();
-    let points: Vec<_> = samples
-        .iter()
-        .enumerate()
-        .map(|(index, &sample)| {
-            let signal = f32::from(sample) / 50.0;
-            // Boost quiet passages and damp the ends where the time window wraps.
-            let seam = index.min(count - 1 - index) as f32;
-            let taper = (seam / 4.0).min(1.0);
-            let radius =
-                WAVE_RADIUS + signal.signum() * signal.abs().sqrt() * taper * WAVE_AMPLITUDE;
-            let angle = std::f32::consts::PI + index as f32 / count as f32 * std::f32::consts::TAU;
+fn polar_wave(spectrum: Option<&visualizer::BandLevels>) -> Path {
+    let center = COVER_SIZE * 0.5;
+    let Some(bands) = spectrum else {
+        return Path::new()
+            .arc(center, center, WAVE_RADIUS, 0.0, 360.0)
+            .close();
+    };
+
+    // Mirror bass-to-treble around the second half so both ends meet cleanly.
+    let last_band = bands.len() - 1;
+    let count = last_band * 2;
+    let points: Vec<_> = (0..count)
+        .map(|index| {
+            let band = index.min(count - index);
+            let previous = bands[band.saturating_sub(1)];
+            let next = bands[(band + 1).min(last_band)];
+            let level =
+                (f32::from(previous) + 2.0 * f32::from(bands[band]) + f32::from(next)) / 400.0;
+            let radius = WAVE_RADIUS + level.sqrt() * WAVE_AMPLITUDE;
+            let angle = (index as f32 / count as f32 - 0.125) * std::f32::consts::TAU;
             let (sin, cos) = angle.sin_cos();
             (center + sin * radius, center - cos * radius)
         })
         .collect();
 
-    // Curves meet at the midpoint between samples, keeping the trace smooth
-    // around the seam and within the cover and canvas margins.
+    // Each quadratic shares a tangent with its neighbor at their midpoint.
     let midpoint = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
     let (start_x, start_y) = midpoint(points[count - 1], points[0]);
     let mut path = Path::new().move_to(start_x, start_y);

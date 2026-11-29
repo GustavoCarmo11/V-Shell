@@ -6,17 +6,17 @@ use std::time::{Duration, Instant};
 
 use amane::Service;
 
-const SAMPLE_COUNT: usize = 96;
+const BAND_COUNT: usize = 32;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
-pub(super) type Waveform = [i8; SAMPLE_COUNT];
+pub(super) type BandLevels = [u8; BAND_COUNT];
 
 #[derive(Default)]
-struct WaveformState {
+struct SpectrumState {
     enabled: bool,
-    frame: Option<Waveform>,
+    frame: Option<BandLevels>,
 }
 
-impl Service for WaveformState {
+impl Service for SpectrumState {
     fn new() -> Self {
         Self::default()
     }
@@ -70,7 +70,7 @@ fn capture(child: &mut Child) {
         });
 
         let mut last_frame = Instant::now();
-        while WaveformState::read().enabled && last_frame.elapsed() < FRAME_TIMEOUT {
+        while SpectrumState::read().enabled && last_frame.elapsed() < FRAME_TIMEOUT {
             match receive.recv_timeout(Duration::from_millis(200)) {
                 Ok(frame) => {
                     last_frame = Instant::now();
@@ -89,26 +89,30 @@ fn cava_config() -> String {
     format!(
         r#"[general]
 framerate = 30
-bars = {SAMPLE_COUNT}
+bars = {BAND_COUNT}
+lower_cutoff_freq = 50
+higher_cutoff_freq = 12000
 sleep_timer = 0
 
 [output]
 method = raw
-waveform = 1
 raw_target = /dev/stdout
 channels = mono
 data_format = ascii
 ascii_max_range = 100
 bar_delimiter = 59
 frame_delimiter = 10
+
+[smoothing]
+noise_reduction = 55
 "#
     )
 }
 
 pub(super) fn set_enabled(enabled: bool) {
-    let current = WaveformState::read().enabled;
+    let current = SpectrumState::read().enabled;
     if current != enabled {
-        let mut state = WaveformState::write();
+        let mut state = SpectrumState::write();
         state.enabled = enabled;
         if !enabled {
             state.frame = None;
@@ -116,49 +120,27 @@ pub(super) fn set_enabled(enabled: bool) {
     }
 }
 
-pub(super) fn snapshot() -> Option<Waveform> {
-    WaveformState::read().frame
+pub(super) fn snapshot() -> Option<BandLevels> {
+    SpectrumState::read().frame
 }
 
-fn publish(frame: Option<Waveform>) {
-    let state = WaveformState::read();
+fn publish(frame: Option<BandLevels>) {
+    let state = SpectrumState::read();
     if !state.enabled || state.frame == frame {
         return;
     }
     drop(state);
-    let mut state = WaveformState::write();
+    let mut state = SpectrumState::write();
     if state.enabled {
         state.frame = frame;
     }
 }
 
-fn parse_frame(line: &str) -> Option<Waveform> {
-    let mut values = [0i8; SAMPLE_COUNT * 2];
-    let mut len = 0;
-    for (index, value) in line.trim().split_terminator(';').enumerate() {
-        let raw = value.trim().parse::<u8>().ok()?;
-        *values.get_mut(index)? = raw.min(100) as i8 - 50;
-        len += 1;
+fn parse_frame(line: &str) -> Option<BandLevels> {
+    let mut fields = line.trim().split_terminator(';');
+    let mut frame = [0; BAND_COUNT];
+    for band in &mut frame {
+        *band = fields.next()?.trim().parse::<u8>().ok()?.min(100);
     }
-
-    let mut frame = [0; SAMPLE_COUNT];
-    if len == SAMPLE_COUNT {
-        // Cava 1.0 emits the most recent sample first.
-        for (sample, value) in frame.iter_mut().zip(values[..len].iter().rev()) {
-            *sample = *value;
-        }
-    } else if len == values.len() {
-        // Newer Cava sends a minimum and maximum per interval. Keep the
-        // signed peak so excursions on either side of zero stay visible.
-        for (sample, pair) in frame.iter_mut().zip(values.chunks_exact(2)) {
-            *sample = if pair[0].abs() > pair[1].abs() {
-                pair[0]
-            } else {
-                pair[1]
-            };
-        }
-    } else {
-        return None;
-    }
-    Some(frame)
+    fields.next().is_none().then_some(frame)
 }

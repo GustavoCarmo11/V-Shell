@@ -5,6 +5,9 @@
 
 use amane::{Color, Text};
 
+pub mod interaction;
+pub mod vectors;
+
 pub const ICON_FONT: &str = "Material Symbols Rounded";
 /// Material 3's default UI typeface. The host provides this system font.
 pub const FONT_BODY: &str = "Roboto";
@@ -31,6 +34,9 @@ pub mod icon {
     pub const STORAGE: &str = "\u{e1db}";
     pub const BATTERY_FULL: &str = "\u{e1a4}";
     pub const DARK_MODE: &str = "\u{e518}";
+    pub const BRIGHTNESS_LOW: &str = "\u{e1ad}";
+    pub const BRIGHTNESS_MEDIUM: &str = "\u{e1ae}";
+    pub const BRIGHTNESS_HIGH: &str = "\u{e1ac}";
     pub const LIGHT_MODE: &str = "\u{e51c}";
     pub const WIFI: &str = "\u{e63e}";
     pub const WIFI_OFF: &str = "\u{e648}";
@@ -52,12 +58,12 @@ pub mod icon {
     pub const BATTERY_FRAME_ALERT: &str = "\u{f251}";
     pub const BATTERY_FRAME_BOLT: &str = "\u{f250}";
     pub const BOLT: &str = "\u{e0e0}";
-    pub const STAR_RATE: &str = "\u{f0ec}";
+    pub const RESTART: &str = "\u{f053}";
+    pub const POWER_SETTINGS: &str = "\u{f8c7}";
     pub const LOCK: &str = "\u{e897}";
     pub const LINK: &str = "\u{e157}";
     pub const SEARCH: &str = "\u{e8b6}";
     pub const CHECK: &str = "\u{e5ca}";
-    pub const CLOSE: &str = "\u{e5cd}";
     pub const RADIO_CHECKED: &str = "\u{e837}";
     pub const RADIO_UNCHECKED: &str = "\u{e836}";
     pub const SIGNAL_WIFI: &str = "\u{e1e1}";
@@ -127,16 +133,22 @@ pub mod component {
     pub const SWITCH_TRACK_WIDTH: f32 = 52.0;
     pub const SWITCH_TRACK_HEIGHT: f32 = 32.0;
     pub const SWITCH_THUMB: f32 = 24.0;
+    pub const SWITCH_OFF_THUMB: f32 = 16.0;
+    pub const SWITCH_OUTLINE: f32 = 2.0;
+    pub const SWITCH_ICON: f32 = 16.0;
     pub const SLIDER_TRACK_HEIGHT: f32 = 4.0;
     pub const SLIDER_THUMB: f32 = 20.0;
     pub const SLIDER_CONTROL_HEIGHT: f32 = 40.0;
 }
+
+pub const GLASS_SURFACE_OPACITY: f32 = 0.82;
 
 #[allow(dead_code)] // Tokens are consumed as components adopt the shared motion system.
 pub mod motion {
     use std::time::Duration;
 
     /// Effects such as color and opacity use fast, non-overshooting motion.
+    pub const EFFECTS_SHORT: Duration = Duration::from_millis(120);
     pub const EFFECTS_FAST: Duration = Duration::from_millis(180);
     pub const EFFECTS_DEFAULT: Duration = Duration::from_millis(300);
     pub const EFFECTS_SLOW: Duration = Duration::from_millis(700);

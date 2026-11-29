@@ -290,7 +290,6 @@ fn wallpaper_card(
     theme: ThemeColors,
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
-    let source = path.to_string_lossy().into_owned();
     let filename = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -321,12 +320,13 @@ fn wallpaper_card(
                 .elide(),
         );
 
+    let preview = crate::image_preview::thumbnail(Image::cover(path), width, height);
     let image = Rectangle::new()
         .width(width)
         .height(height)
         .radius(material_shape::CARD)
         .clip()
-        .fill(Image::cover(source.as_str()))
+        .fill(preview)
         .child(Stack::new(vec![Box::new(overlay)]))
         .cursor(Pointer)
         .on_click(move |_| on_select());
