@@ -161,7 +161,7 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
         .width(LEFT_COLUMN_WIDTH)
         .height(180.0)
         .radius(material_shape::CARD)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
             Row::new(vec![
@@ -205,7 +205,7 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
         .width(LEFT_COLUMN_WIDTH)
         .height(194.0)
         .radius(material_shape::CARD)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
             Column::new(vec![
@@ -339,7 +339,7 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
         .width(CALENDAR_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::PANEL)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
             Column::new(vec![

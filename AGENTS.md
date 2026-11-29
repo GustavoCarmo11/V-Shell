@@ -10,7 +10,7 @@ V-Shell is a Caelestia-inspired Rust Wayland shell built with Amane, Vello/WGPU 
 
 Rail status pop-outs share `PanelId::QuickSettings`; keep their animated bounds and deformation uniforms synchronized between `src/status_popouts.rs`, `src/main.rs` and `shaders/shell-frame.frag` so the pop-out remains joined to the shell surface.
 
-`src/right_panels.rs` builds the IPC-only power menu and the volume/brightness controls. Keep their input regions aligned with the shared shader. `src/monitor_brightness.rs` uses backlight for internal panels and optional DDC/CI for external displays. Hyprland blurs the translucent `caelestia-rs-bar` layer.
+`src/right_panels.rs` builds the power menu opened by the rail button or IPC and the volume/brightness controls. Keep their input regions aligned with the shared shader. `src/monitor_brightness.rs` uses backlight for internal panels and optional DDC/CI for external displays. Hyprland blurs the translucent `caelestia-rs-bar` layer.
 
 Use Amane widgets for UI and `Service` implementations for reactive state. Keep state updates distinct from rendering. Hyprland events use Unix sockets.
 

@@ -1,20 +1,98 @@
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Audio, Center, Column, InputArea, Monitor, Parent, Pointer, Rectangle, Service,
-    Stack, Start, Text, Widget, request_frame,
+    Animation, Audio, Blend, Center, Color, Column, InputArea, Key, Monitor, Padding, Parent,
+    Pointer, Rectangle, Service, Stack, Start, Text, Widget, request_frame,
 };
 
-use crate::material::{self, component, icon, shape, space, type_size};
+use crate::material::{self, component, icon, interaction, shape, space, type_size};
 use crate::motion::{Motion, PanelId};
 use crate::theme::ThemeColors;
 
-const POWER_WIDTH: f32 = 248.0;
-const POWER_HEIGHT: f32 = 200.0;
+const POWER_BUTTON_SIZE: f32 = 56.0;
+const POWER_WIDTH: f32 = POWER_BUTTON_SIZE + space::LG + space::XS;
+const POWER_HEIGHT: f32 = 2.0 * space::LG
+    + POWER_ACTIONS.len() as f32 * POWER_BUTTON_SIZE
+    + (POWER_ACTIONS.len() - 1) as f32 * space::MD;
+
+const POWER_ACTIONS: [PowerAction; 4] = [
+    PowerAction {
+        key: "logout",
+        glyph: icon::LOGOUT,
+        method: None,
+    },
+    PowerAction {
+        key: "shutdown",
+        glyph: icon::POWER_SETTINGS,
+        method: Some("PowerOff"),
+    },
+    PowerAction {
+        key: "hibernate",
+        glyph: icon::BEDTIME,
+        method: Some("Hibernate"),
+    },
+    PowerAction {
+        key: "reboot",
+        glyph: icon::RESTART,
+        method: Some("Reboot"),
+    },
+];
+static POWER_FOCUS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy)]
+struct PowerAction {
+    key: &'static str,
+    glyph: &'static str,
+    method: Option<&'static str>,
+}
+
+impl PowerAction {
+    fn run(self) {
+        if !power_is_open() {
+            return;
+        }
+        close_power();
+        thread::spawn(move || {
+            let result = if let Some(method) = self.method {
+                Command::new("busctl")
+                    .args([
+                        "--system",
+                        "--timeout=30s",
+                        "call",
+                        "org.freedesktop.login1",
+                        "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager",
+                        method,
+                        "b",
+                        "true",
+                    ])
+                    .status()
+            } else {
+                let result = Command::new("timeout")
+                    .args(["30s", "hyprshutdown"])
+                    .status();
+                if result
+                    .as_ref()
+                    .is_ok_and(|status| status.code() == Some(127))
+                {
+                    Command::new("timeout")
+                        .args(["5s", "hyprctl", "dispatch", "hl.dsp.exit()"])
+                        .status()
+                } else {
+                    result
+                }
+            };
+            if !result.is_ok_and(|status| status.success()) {
+                eprintln!("V-Shell: ação de energia indisponível: {}", self.key);
+            }
+        });
+    }
+}
 const SLIDER_WIDTH: f32 = 44.0;
 const SLIDER_HEIGHT: f32 = 136.0;
 const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
@@ -29,11 +107,96 @@ struct Levels {
     brightness: Option<u8>,
 }
 
+struct SliderState {
+    target: u8,
+    pending_until: Option<Instant>,
+    position: Animation<f32>,
+    percentage: Animation<f32>,
+    show_until: Instant,
+    glyph: &'static str,
+    previous_glyph: &'static str,
+    glyph_slide: Animation<f32>,
+}
+
+impl SliderState {
+    fn new(value: u8, glyph: &'static str, now: Instant) -> Self {
+        Self {
+            target: value,
+            pending_until: None,
+            position: Animation::new(value.into()).duration(material::motion::SPATIAL_FAST),
+            percentage: Animation::new(0.0).duration(material::motion::EFFECTS_SHORT),
+            show_until: now,
+            glyph,
+            previous_glyph: glyph,
+            glyph_slide: Animation::new(1.0).duration(material::motion::EFFECTS_SHORT),
+        }
+    }
+
+    fn sync(&mut self, actual: u8, now: Instant) -> bool {
+        if let Some(deadline) = self.pending_until {
+            if self.target == actual {
+                self.pending_until = None;
+                return false;
+            }
+            if now < deadline {
+                request_frame();
+                return false;
+            }
+            self.pending_until = None;
+        }
+        self.retarget(actual, now)
+    }
+
+    fn retarget(&mut self, target: u8, now: Instant) -> bool {
+        if target == self.target {
+            return false;
+        }
+        self.target = target;
+        self.position.to(target.into());
+        self.show_until = now + Duration::from_millis(500);
+        true
+    }
+
+    fn set_glyph(&mut self, glyph: &'static str) {
+        if self.glyph != glyph {
+            self.previous_glyph = self.glyph;
+            self.glyph = glyph;
+            self.glyph_slide = Animation::new(0.0).duration(material::motion::EFFECTS_SHORT);
+            self.glyph_slide.to(1.0);
+        }
+    }
+
+    fn sample(&mut self, now: Instant) -> SliderView {
+        let show = now < self.show_until;
+        self.percentage.to(if show { 1.0 } else { 0.0 });
+        if show {
+            request_frame();
+        }
+        SliderView {
+            value: self.target,
+            position: self.position.value(),
+            percentage: self.percentage.value(),
+            glyph: self.glyph,
+            previous_glyph: self.previous_glyph,
+            glyph_slide: self.glyph_slide.value(),
+        }
+    }
+}
+
+struct SliderView {
+    value: u8,
+    position: f32,
+    percentage: f32,
+    glyph: &'static str,
+    previous_glyph: &'static str,
+    glyph_slide: f32,
+}
+
 struct ControlState {
-    levels: Levels,
-    volume: Animation<f32>,
-    brightness: Animation<f32>,
-    last_change: [Option<Instant>; 2],
+    muted: bool,
+    brightness_available: bool,
+    volume: SliderState,
+    brightness: SliderState,
     hide_at: Instant,
     hovered: bool,
     reveal: Animation<f32>,
@@ -41,43 +204,96 @@ struct ControlState {
 
 impl ControlState {
     fn new(levels: Levels, now: Instant) -> Self {
+        let brightness = levels.brightness.unwrap_or_default();
         Self {
-            levels,
-            volume: Animation::new(levels.volume.into()).duration(material::motion::EFFECTS_FAST),
-            brightness: Animation::new(levels.brightness.unwrap_or_default().into())
-                .duration(material::motion::EFFECTS_FAST),
-            last_change: [None; 2],
+            muted: levels.muted,
+            brightness_available: levels.brightness.is_some(),
+            volume: SliderState::new(levels.volume, volume_icon(levels.volume, levels.muted), now),
+            brightness: SliderState::new(brightness, brightness_icon(brightness), now),
             hide_at: now,
             hovered: false,
-            reveal: Animation::new(0.0).duration(material::motion::SPATIAL_FAST),
+            reveal: Animation::new(0.0).duration(material::motion::SPATIAL_DEFAULT),
         }
     }
 
     fn update(&mut self, levels: Levels, now: Instant, power_visible: bool) {
-        if levels != self.levels {
-            if levels.volume != self.levels.volume || levels.muted != self.levels.muted {
-                self.last_change[0] = Some(now);
-                self.volume.to(levels.volume.into());
+        if self.volume.sync(levels.volume, now) || self.muted != levels.muted {
+            self.hide_at = now + HIDE_DELAY;
+        }
+        self.muted = levels.muted;
+        self.volume
+            .set_glyph(volume_icon(self.volume.target, self.muted));
+
+        if let Some(level) = levels.brightness {
+            if self.brightness.sync(level, now) && self.brightness_available {
                 self.hide_at = now + HIDE_DELAY;
             }
-            if let Some(level) = levels
-                .brightness
-                .filter(|_| levels.brightness != self.levels.brightness)
-            {
-                self.last_change[1] = Some(now);
-                self.brightness.to(level.into());
-                if self.levels.brightness.is_some() {
-                    self.hide_at = now + HIDE_DELAY;
-                }
-            }
-            self.levels = levels;
+            self.brightness
+                .set_glyph(brightness_icon(self.brightness.target));
         }
+        self.brightness_available = levels.brightness.is_some();
 
         let visible = !power_visible && (self.hovered || now < self.hide_at);
         self.reveal.to(if visible { 1.0 } else { 0.0 });
         if visible && !self.hovered {
             request_frame();
         }
+    }
+}
+
+fn volume_icon(value: u8, muted: bool) -> &'static str {
+    match (muted, value) {
+        (true, _) => icon::VOLUME_OFF,
+        (_, 0) => icon::VOLUME_MUTE,
+        (_, 1..=49) => icon::VOLUME_DOWN,
+        _ => icon::VOLUME_UP,
+    }
+}
+
+fn brightness_icon(value: u8) -> &'static str {
+    let index = (usize::from(value.min(100)) * 6 + 50) / 100;
+    icon::BRIGHTNESS_LEVELS[index]
+}
+
+#[derive(Clone, Copy)]
+enum Controller {
+    Volume,
+    Brightness,
+}
+
+enum SliderInput {
+    Set(u8),
+    Step(i16),
+}
+
+fn adjust_slider(output: &str, controller: Controller, input: SliderInput) {
+    let now = Instant::now();
+    let controls = Controls::write();
+    let mut states = controls.0.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(state) = states.get_mut(output) else {
+        return;
+    };
+    let (slider, min) = match controller {
+        Controller::Volume => (&mut state.volume, 0),
+        Controller::Brightness if state.brightness_available => (&mut state.brightness, 1),
+        Controller::Brightness => return,
+    };
+    let value = match input {
+        SliderInput::Set(value) => value.max(min),
+        SliderInput::Step(step) => {
+            (i16::from(slider.target) + step).clamp(i16::from(min), 100) as u8
+        }
+    };
+    if !slider.retarget(value, now) {
+        return;
+    }
+    slider.pending_until = Some(now + Duration::from_secs(2));
+    state.hide_at = now + HIDE_DELAY;
+    drop(states);
+    drop(controls);
+    match controller {
+        Controller::Volume => Audio::set_volume(value),
+        Controller::Brightness => crate::monitor_brightness::set(output, value),
     }
 }
 
@@ -96,7 +312,7 @@ pub fn power_is_open() -> bool {
     Motion::is_open(PanelId::PowerMenu)
 }
 
-pub fn close_power() {
+fn close_power() {
     Motion::close(PanelId::PowerMenu);
 }
 
@@ -104,6 +320,7 @@ pub fn toggle_power() {
     if power_is_open() {
         close_power();
     } else {
+        POWER_FOCUS.store(0, Ordering::Relaxed);
         crate::launcher::LauncherState::close();
         crate::drawer::DrawerState::close();
         crate::status_popouts::clear_wifi_focus();
@@ -165,68 +382,74 @@ fn panel(
     }
 }
 
+pub fn power_key(key: Key) {
+    let focused = POWER_FOCUS.load(Ordering::Relaxed);
+    let next = match key {
+        Key::Escape => return close_power(),
+        Key::Enter | Key::Space => return POWER_ACTIONS[focused].run(),
+        Key::Up => (focused + POWER_ACTIONS.len() - 1) % POWER_ACTIONS.len(),
+        Key::Down | Key::Tab => (focused + 1) % POWER_ACTIONS.len(),
+        _ => return,
+    };
+    POWER_FOCUS.store(next, Ordering::Relaxed);
+    request_frame();
+}
+
 pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
     let progress = Motion::progress(PanelId::PowerMenu).max(0.0);
+    let content = Rectangle::new().width(Parent).height(Parent);
     if progress <= 0.001 {
-        return panel(
-            monitor,
-            POWER_WIDTH,
-            POWER_HEIGHT,
-            progress,
-            Rectangle::new().width(Parent).height(Parent),
-        );
+        return panel(monitor, POWER_WIDTH, POWER_HEIGHT, progress, content);
     }
-    let mut children: Vec<Box<dyn Widget>> = vec![Box::new(
-        Text::new("Energia")
-            .color(theme.text)
-            .size(type_size::TITLE_LARGE),
-    )];
-    for (title, glyph, method) in [
-        ("Suspender", icon::DARK_MODE, "Suspend"),
-        ("Reiniciar", icon::RESTART, "Reboot"),
-        ("Desligar", icon::POWER_SETTINGS, "PowerOff"),
-    ] {
-        children.push(Box::new(material::interaction::filled_button(
-            method,
-            title,
-            glyph,
-            theme,
-            move || {
-                if !power_is_open() {
-                    return;
-                }
-                close_power();
-                thread::spawn(move || {
-                    let result = Command::new("busctl")
-                        .args([
-                            "--system",
-                            "--timeout=30s",
-                            "call",
-                            "org.freedesktop.login1",
-                            "/org/freedesktop/login1",
-                            "org.freedesktop.login1.Manager",
-                            method,
-                            "b",
-                            "true",
-                        ])
-                        .status();
-                    if !result.is_ok_and(|status| status.success()) {
-                        eprintln!("V-Shell: não foi possível executar a ação de energia: {title}");
-                    }
-                });
-            },
-        )));
-    }
-    let content = Rectangle::new()
-        .width(Parent)
-        .height(Parent)
-        .padding(space::LG)
-        .child(
-            Column::new(children)
+    let focused = POWER_FOCUS.load(Ordering::Relaxed);
+    let buttons = POWER_ACTIONS
+        .into_iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let progress = interaction::selection(action.key, index == focused);
+            let radius = f32::blend(shape::CARD, shape::PANEL, progress);
+            let button = Rectangle::new()
                 .width(Parent)
                 .height(Parent)
-                .gap(space::SM)
-                .align(Start)
+                .radius(radius)
+                .fill(Color::blend(
+                    theme.workspace_group_surface,
+                    theme.active_surface,
+                    progress,
+                ))
+                .align_child(Center, Center)
+                .child(material::icon(
+                    action.glyph,
+                    component::ICON_LARGE,
+                    Color::blend(theme.text, theme.active_text, progress),
+                ));
+            Box::new(interaction::action(
+                button,
+                POWER_BUTTON_SIZE,
+                action.key.to_owned(),
+                interaction::StateLayer {
+                    color: theme.text,
+                    radius: radius.into(),
+                },
+                move || action.run(),
+            )) as Box<dyn Widget>
+        })
+        .collect();
+
+    let content = content
+        .align_child(Start, Center)
+        .padding(Padding {
+            top: space::LG,
+            right: space::XS,
+            bottom: space::LG,
+            left: space::LG,
+        })
+        .child(
+            Column::new(buttons)
+                .width(POWER_BUTTON_SIZE)
+                .height(Parent)
+                .gap(space::MD)
+                .align(Center)
                 .justify(Center),
         );
     panel(monitor, POWER_WIDTH, POWER_HEIGHT, progress, content)
@@ -254,39 +477,17 @@ pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool
     };
     let mut controls: Vec<Box<dyn Widget>> = Vec::new();
     if progress > 0.001 {
-        let volume_icon = if levels.muted || levels.volume == 0 {
-            icon::VOLUME_OFF
-        } else if levels.volume < 50 {
-            icon::VOLUME_DOWN
-        } else {
-            icon::VOLUME_UP
-        };
-        let volume_moved = recent_change(state.last_change[0], now);
+        let output = monitor.name.clone();
         controls.push(Box::new(filled_slider(
             theme,
-            levels.volume,
-            state.volume.value(),
-            volume_icon,
-            volume_moved,
-            Audio::set_volume,
+            state.volume.sample(now),
+            move |input| adjust_slider(&output, Controller::Volume, input),
         )));
-        controls.push(Box::new(if let Some(level) = levels.brightness {
-            let glyph = match level {
-                0..=32 => icon::BRIGHTNESS_LOW,
-                33..=66 => icon::BRIGHTNESS_MEDIUM,
-                _ => icon::BRIGHTNESS_HIGH,
-            };
+        controls.push(Box::new(if state.brightness_available {
             let output = monitor.name.clone();
-            filled_slider(
-                theme,
-                level,
-                state.brightness.value(),
-                glyph,
-                recent_change(state.last_change[1], now),
-                move |value| {
-                    crate::monitor_brightness::set(&output, value);
-                },
-            )
+            filled_slider(theme, state.brightness.sample(now), move |input| {
+                adjust_slider(&output, Controller::Brightness, input);
+            })
         } else {
             Rectangle::new()
                 .width(SLIDER_WIDTH)
@@ -315,15 +516,6 @@ pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool
                 .justify(Center),
         );
     panel(monitor, CONTROLS_WIDTH, CONTROLS_HEIGHT, progress, content)
-}
-
-fn recent_change(changed: Option<Instant>, now: Instant) -> bool {
-    let recent =
-        changed.is_some_and(|value| now.duration_since(value) < Duration::from_millis(500));
-    if recent {
-        request_frame();
-    }
-    recent
 }
 
 pub fn controls_hover_area(
@@ -367,21 +559,44 @@ pub fn controls_hover_area(
 
 fn filled_slider(
     theme: ThemeColors,
-    value: u8,
-    displayed: f32,
-    glyph: &'static str,
-    show_value: bool,
-    update: impl Fn(u8) + Clone + 'static,
+    slider: SliderView,
+    update: impl Fn(SliderInput) + Clone + 'static,
 ) -> Rectangle {
-    let handle_y = SLIDER_TRAVEL * (1.0 - displayed.clamp(0.0, 100.0) / 100.0);
+    let handle_y = SLIDER_TRAVEL * (1.0 - slider.position.clamp(0.0, 100.0) / 100.0);
     let drag = update.clone();
-    let indicator = if show_value {
-        Text::new(format!("{value}%"))
-            .size(type_size::LABEL_MEDIUM)
-            .color(theme.on_accent)
-    } else {
-        material::icon(glyph, component::ICON, theme.on_accent)
+    let icon_opacity = 1.0 - slider.percentage;
+    let indicator = |label: Text, y, opacity| {
+        Rectangle::new()
+            .width(Parent)
+            .height(Parent)
+            .align_child(Center, Center)
+            .translate(0.0, y)
+            .opacity(opacity)
+            .child(label)
     };
+    let icon = |glyph| material::icon(glyph, component::ICON, theme.bar_surface);
+    let contents = Stack::new(vec![
+        Box::new(indicator(
+            icon(slider.previous_glyph),
+            -space::SM * (slider.percentage + slider.glyph_slide),
+            icon_opacity * (1.0 - slider.glyph_slide),
+        )),
+        Box::new(indicator(
+            icon(slider.glyph),
+            space::SM * (1.0 - slider.glyph_slide - slider.percentage),
+            icon_opacity * slider.glyph_slide,
+        )),
+        Box::new(indicator(
+            Text::new(format!("{}%", slider.value))
+                .size(type_size::LABEL_MEDIUM)
+                .color(theme.bar_surface),
+            space::SM * (1.0 - slider.percentage),
+            slider.percentage,
+        )),
+    ])
+    .width(Parent)
+    .height(Parent);
+
     Rectangle::new()
         .width(SLIDER_WIDTH)
         .height(SLIDER_HEIGHT)
@@ -390,12 +605,14 @@ fn filled_slider(
         .cursor(Pointer)
         .on_drag(move |point| {
             let fraction = (SLIDER_HEIGHT - point.y - SLIDER_WIDTH * 0.5) / SLIDER_TRAVEL;
-            drag((fraction.clamp(0.0, 1.0) * 100.0).round() as u8);
+            drag(SliderInput::Set(
+                (fraction.clamp(0.0, 1.0) * 100.0).round() as u8
+            ));
         })
         .on_scroll(move |scroll| {
             if scroll.y != 0.0 {
-                let step = if scroll.y > 0.0 { 5 } else { -5 };
-                update((i16::from(value) + step).clamp(0, 100) as u8);
+                let step = if scroll.y < 0.0 { 5 } else { -5 };
+                update(SliderInput::Step(step));
             }
         })
         .child(
@@ -406,7 +623,7 @@ fn filled_slider(
                         .height(SLIDER_HEIGHT - handle_y)
                         .translate(0.0, handle_y)
                         .radius(shape::FULL)
-                        .fill(theme.active_surface),
+                        .fill(Color::blend(theme.active_surface, theme.accent, 0.55)),
                 ),
                 Box::new(
                     Rectangle::new()
@@ -414,12 +631,45 @@ fn filled_slider(
                         .height(SLIDER_WIDTH)
                         .translate(0.0, handle_y)
                         .radius(shape::FULL)
-                        .fill(theme.accent)
-                        .align_child(Center, Center)
-                        .child(indicator),
+                        .fill(theme.text)
+                        .clip()
+                        .child(contents),
                 ),
             ])
             .width(Parent)
             .height(Parent),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_keeps_requested_level_until_the_backend_replies() {
+        let now = Instant::now();
+        let mut slider = SliderState::new(45, volume_icon(45, false), now);
+        assert!(slider.retarget(46, now));
+        slider.pending_until = Some(now + Duration::from_secs(2));
+
+        assert!(!slider.sync(45, now));
+        assert_eq!(slider.target, 46);
+        assert!(slider.pending_until.is_some());
+
+        assert!(!slider.sync(46, now));
+        assert_eq!(slider.target, 46);
+        assert!(slider.pending_until.is_none());
+    }
+
+    #[test]
+    fn slider_restores_the_device_level_when_the_request_times_out() {
+        let now = Instant::now();
+        let mut slider = SliderState::new(42, brightness_icon(42), now);
+        slider.retarget(60, now);
+        slider.pending_until = Some(now + Duration::from_secs(2));
+
+        assert!(slider.sync(42, now + Duration::from_secs(2)));
+        assert_eq!(slider.target, 42);
+        assert!(slider.pending_until.is_none());
+    }
 }

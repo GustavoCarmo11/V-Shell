@@ -21,6 +21,10 @@ const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
 const BLUETOOTH_DEVICE_LIMIT: usize = 7;
 const BLUETOOTH_OFF_HEIGHT: f32 = 196.0;
 const CONTENT_FADE_DURATION: Duration = material::motion::EFFECTS_DEFAULT;
+const SECTION_RESIZE: SpringConfig = SpringConfig {
+    damping: 27.0,
+    ..SpringConfig::panel_resize()
+};
 const SLIDER_TRAVEL: f32 =
     POPOUT_WIDTH - 2.0 * material_space::LG - material::component::SLIDER_THUMB;
 
@@ -358,9 +362,14 @@ pub fn status_popout(
             state.size_motion = Spring::new(desired_height, SpringConfig::panel_resize());
             state.target_height = desired_height;
         } else if (desired_height - state.target_height).abs() > 1.0 {
+            let spring = if previous != current && motion.is_open && motion.progress >= 0.9 {
+                SECTION_RESIZE
+            } else {
+                SpringConfig::panel_resize()
+            };
             state
                 .size_motion
-                .set_target_with_config(desired_height, SpringConfig::panel_resize());
+                .set_target_with_config(desired_height, spring);
             state.target_height = desired_height;
         }
         let size_sample = state.size_motion.sample();

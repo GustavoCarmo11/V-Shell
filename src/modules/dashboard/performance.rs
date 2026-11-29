@@ -266,7 +266,7 @@ fn hero_card(
         .width(CARD_WIDTH)
         .height(CARD_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
             Column::new(vec![
@@ -321,7 +321,7 @@ fn small_metric_card(
         .width(CARD_WIDTH)
         .height(CARD_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
             Column::new(vec![
@@ -446,7 +446,7 @@ fn battery_tank_card(
         .width(BATTERY_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
             Column::new(vec![

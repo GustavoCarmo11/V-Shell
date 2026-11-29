@@ -12,6 +12,7 @@ hl.bind("SUPER + SHIFT + W", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-powe
 
 - **Launcher** — digite para buscar, use ↑/↓ para selecionar e Enter para abrir.
 - **Dashboard** — Tab alterna as seções. Em Música, ←/→ selecionam os controles de reprodução e ↑/↓ rolam as letras sem sincronização. Em Wallpapers, ←/→ escolhem uma imagem e ↑/↓ alternam entre a atualização da biblioteca e o carrossel. Enter ou Espaço aciona a seleção.
+- **Energia** — o atalho ou o último ícone da barra abre o menu de sessão. Use ↑/↓ para escolher e Enter para acionar.
 - **Esc** fecha o painel aberto e devolve o foco ao compositor.
 
 O painel de volume e brilho abre pelo centro da borda direita ou quando um desses níveis muda. O brilho usa o backlight do sistema ou DDC/CI em monitores compatíveis com `ddcutil`.

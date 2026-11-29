@@ -22,6 +22,10 @@ use crate::theme::ThemeColors;
 
 pub use size_motion::{sample as dashboard_size_sample, set_target as set_dashboard_size_target};
 
+fn card_surface(theme: ThemeColors) -> Color {
+    material::with_alpha(theme.button_surface, 230)
+}
+
 // Material 3 Navigation Rail's standard indicator width.
 const NAVIGATION_WIDTH: f32 = 56.0;
 const NAVIGATION_ITEM_HEIGHT: f32 = 42.0;

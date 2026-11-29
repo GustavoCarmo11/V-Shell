@@ -24,13 +24,17 @@ const COVER_SIZE: f32 = 250.0;
 const COVER_DIAMETER: f32 = 168.0;
 const WAVE_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const WAVE_AMPLITUDE: f32 = COVER_SIZE * 0.5 - material_space::XS - WAVE_RADIUS;
-const DETAILS_WIDTH: f32 = 252.0;
-const LYRICS_WIDTH: f32 = 270.0;
-const CONTENT_WIDTH: f32 = 804.0;
-const CONTENT_HEIGHT: f32 = 410.0;
+const PLAYER_WIDTH: f32 = 352.0;
+const LYRICS_WIDTH: f32 = 320.0;
 const COLUMN_GAP: f32 = material_space::LG;
+const CONTENT_WIDTH: f32 = PLAYER_WIDTH + COLUMN_GAP + LYRICS_WIDTH;
+const CONTENT_HEIGHT: f32 = 520.0;
+const DETAILS_HEIGHT: f32 =
+    CONTENT_HEIGHT - COVER_SIZE - 2.0 * material_space::LG - material_space::SM;
+const LYRICS_HEADER_HEIGHT: f32 = 22.0;
 const LYRICS_SCROLL_ID: &str = "vshell-dashboard-media-lyrics";
-const LYRICS_VIEWPORT_HEIGHT: f32 = 300.0;
+const LYRICS_VIEWPORT_HEIGHT: f32 =
+    CONTENT_HEIGHT - 2.0 * material_space::LG - LYRICS_HEADER_HEIGHT - material_space::MD;
 const LYRICS_TEXT_WIDTH: f32 = LYRICS_WIDTH - 2.0 * material_space::LG;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -205,7 +209,7 @@ pub(super) fn content_size() -> (f32, f32) {
     if Media::read().active().is_some() {
         (CONTENT_WIDTH, CONTENT_HEIGHT)
     } else {
-        // Keep a spacious empty state without reserving the full three-column player layout.
+        // Keep the empty state compact.
         (600.0, 276.0)
     }
 }
@@ -251,36 +255,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
 
     let spectrum = visualizer::snapshot();
     let art = artwork_view(theme, artwork_path, spectrum.as_ref());
-    let cover_column = Rectangle::new()
-        .width(COVER_SIZE)
-        .height(CONTENT_HEIGHT)
-        .radius(material_shape::CARD)
-        .fill(theme.button_surface)
-        .clip()
-        .align_child(Center, Center)
-        .child(
-            Column::new(vec![
-                Box::new(art),
-                Box::new(
-                    Text::new(if !player.playing {
-                        "VISUALIZADOR PAUSADO"
-                    } else if spectrum.is_some() {
-                        "VISUALIZADOR DE ÁUDIO"
-                    } else {
-                        "VISUALIZADOR INDISPONÍVEL"
-                    })
-                    .size(material::type_size::LABEL_SMALL)
-                    .color(theme.muted),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent)
-            .gap(material_space::SM)
-            .align(Center)
-            .justify(Center),
-        );
-
-    let inner_details_width = DETAILS_WIDTH - 36.0;
+    let inner_details_width = PLAYER_WIDTH - 2.0 * material_space::LG;
     let progress = if player.length.as_secs() > 0 {
         (player.position.as_secs_f32() / player.length.as_secs_f32()).clamp(0.0, 1.0)
     } else {
@@ -362,52 +337,59 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     .align(Center)
     .justify(Center);
 
-    let details_panel = Rectangle::new()
-        .width(DETAILS_WIDTH)
+    let details = Column::new(vec![
+        Box::new(
+            Text::new("TOCANDO AGORA")
+                .size(material::type_size::LABEL_SMALL)
+                .color(theme.accent),
+        ),
+        Box::new(
+            Text::new(player.title.clone())
+                .size(material_type::TITLE_LARGE)
+                .color(theme.text)
+                .elide(),
+        ),
+        Box::new(
+            Text::new(player.artist.clone())
+                .size(material::type_size::BODY_LARGE)
+                .color(theme.muted)
+                .elide(),
+        ),
+        Box::new(
+            Text::new(album)
+                .size(material::type_size::BODY_SMALL)
+                .color(theme.accent)
+                .elide(),
+        ),
+        Box::new(progress_bar),
+        Box::new(time_row),
+        Box::new(controls),
+        Box::new(
+            Text::new(player.identity)
+                .size(material::type_size::LABEL_SMALL)
+                .color(theme.muted)
+                .elide(),
+        ),
+    ])
+    .width(Parent)
+    .height(DETAILS_HEIGHT)
+    .gap(material_space::SM)
+    .align(Start)
+    .justify(Center);
+
+    let player_panel = Rectangle::new()
+        .width(PLAYER_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
-            Column::new(vec![
-                Box::new(
-                    Text::new("TOCANDO AGORA")
-                        .size(material::type_size::LABEL_SMALL)
-                        .color(theme.accent),
-                ),
-                Box::new(
-                    Text::new(player.title.clone())
-                        .size(material_type::TITLE_LARGE)
-                        .color(theme.text)
-                        .elide(),
-                ),
-                Box::new(
-                    Text::new(player.artist.clone())
-                        .size(material::type_size::BODY_LARGE)
-                        .color(theme.muted)
-                        .elide(),
-                ),
-                Box::new(
-                    Text::new(album)
-                        .size(material::type_size::BODY_SMALL)
-                        .color(theme.accent)
-                        .elide(),
-                ),
-                Box::new(progress_bar),
-                Box::new(time_row),
-                Box::new(controls),
-                Box::new(
-                    Text::new(player.identity)
-                        .size(material::type_size::LABEL_SMALL)
-                        .color(theme.muted)
-                        .elide(),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent)
-            .gap(material_space::MD)
-            .align(Start)
-            .justify(Center),
+            Column::new(vec![Box::new(art), Box::new(details)])
+                .width(Parent)
+                .height(Parent)
+                .gap(material_space::SM)
+                .align(Center)
+                .justify(Start),
         );
 
     let lyrics_panel = lyrics_panel(
@@ -423,16 +405,12 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
         .height(CONTENT_HEIGHT)
         .fill(Color::TRANSPARENT)
         .child(
-            Row::new(vec![
-                Box::new(cover_column),
-                Box::new(details_panel),
-                Box::new(lyrics_panel),
-            ])
-            .width(CONTENT_WIDTH)
-            .height(CONTENT_HEIGHT)
-            .gap(COLUMN_GAP)
-            .align(Start)
-            .justify(Start),
+            Row::new(vec![Box::new(player_panel), Box::new(lyrics_panel)])
+                .width(CONTENT_WIDTH)
+                .height(CONTENT_HEIGHT)
+                .gap(COLUMN_GAP)
+                .align(Start)
+                .justify(Start),
         )
 }
 
@@ -447,7 +425,7 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
                 .width(420.0)
                 .height(210.0)
                 .radius(material_shape::PANEL)
-                .fill(theme.button_surface)
+                .fill(super::card_surface(theme))
                 .padding(material_space::XL)
                 .align_child(Center, Center)
                 .child(
@@ -525,30 +503,43 @@ fn polar_wave(spectrum: Option<&visualizer::BandLevels>) -> Path {
             .close();
     };
 
-    // Mirror bass-to-treble around the second half so both ends meet cleanly.
+    // Keep each measured band at its own radius. Tangential handles join
+    // adjacent bands smoothly without averaging away peaks or valleys.
     let last_band = bands.len() - 1;
     let count = last_band * 2;
-    let points: Vec<_> = (0..count)
-        .map(|index| {
-            let band = index.min(count - index);
-            let previous = bands[band.saturating_sub(1)];
-            let next = bands[(band + 1).min(last_band)];
-            let level =
-                (f32::from(previous) + 2.0 * f32::from(bands[band]) + f32::from(next)) / 400.0;
-            let radius = WAVE_RADIUS + level.sqrt() * WAVE_AMPLITUDE;
-            let angle = (index as f32 / count as f32 - 0.125) * std::f32::consts::TAU;
-            let (sin, cos) = angle.sin_cos();
-            (center + sin * radius, center - cos * radius)
-        })
-        .collect();
+    let step = std::f32::consts::TAU / count as f32;
+    let arc_handle = 4.0 / 3.0 * (step * 0.25).tan();
+    let point = |index: usize| {
+        let band = index.min(count - index);
+        let level = (f32::from(bands[band]) - 4.0).max(0.0) / 96.0;
+        let radius = WAVE_RADIUS + level.powf(1.15) * WAVE_AMPLITUDE;
+        let angle = index as f32 * step - std::f32::consts::FRAC_PI_4;
+        let (sin, cos) = angle.sin_cos();
+        let handle = radius * arc_handle;
+        (
+            center + sin * radius,
+            center - cos * radius,
+            cos * handle,
+            sin * handle,
+        )
+    };
 
-    // Each quadratic shares a tangent with its neighbor at their midpoint.
-    let midpoint = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
-    let (start_x, start_y) = midpoint(points[count - 1], points[0]);
-    let mut path = Path::new().move_to(start_x, start_y);
-    for (index, &(x, y)) in points.iter().enumerate() {
-        let (end_x, end_y) = midpoint((x, y), points[(index + 1) % count]);
-        path = path.quad_to(x, y, end_x, end_y);
+    let first = point(0);
+    let mut previous = first;
+    let mut path = Path::new().move_to(first.0, first.1);
+    for index in 1..=count {
+        let next = if index < count { point(index) } else { first };
+        let (x, y, dx, dy) = previous;
+        let (next_x, next_y, next_dx, next_dy) = next;
+        path = path.cubic_to(
+            x + dx,
+            y + dy,
+            next_x - next_dx,
+            next_y - next_dy,
+            next_x,
+            next_y,
+        );
+        previous = next;
     }
     path.close()
 }
@@ -676,7 +667,7 @@ fn lyrics_panel(
                 ),
             ])
             .width(Parent)
-            .height(300.0)
+            .height(LYRICS_VIEWPORT_HEIGHT)
             .gap(material_space::MD)
             .align(Center)
             .justify(Center),
@@ -704,7 +695,7 @@ fn lyrics_panel(
         Box::new(
             Column::new(visible)
                 .width(Parent)
-                .height(300.0)
+                .height(LYRICS_VIEWPORT_HEIGHT)
                 .gap(material_space::MD)
                 .align(Start)
                 .justify(Center),
@@ -729,7 +720,7 @@ fn lyrics_panel(
         .width(LYRICS_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(theme.button_surface)
+        .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
             Column::new(vec![
@@ -749,7 +740,7 @@ fn lyrics_panel(
                         ),
                     ])
                     .width(Parent)
-                    .height(22.0)
+                    .height(LYRICS_HEADER_HEIGHT)
                     .gap(material_space::SM)
                     .align(Center)
                     .justify(amane::SpaceBetween),

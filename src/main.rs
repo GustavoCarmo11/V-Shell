@@ -528,9 +528,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         )
         .on_key(|key| {
             if right_panels::power_is_open() {
-                if key == Key::Escape {
-                    right_panels::close_power();
-                }
+                right_panels::power_key(key);
             } else if LauncherState::is_open() {
                 if key == Key::Escape {
                     LauncherState::close();
@@ -669,8 +667,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
 
     let mut workspace_layers: Vec<Box<dyn Widget>> = Vec::new();
 
-    // A subtly translucent surface expands and contracts with the workspace
-    // count. Its height is independent of the special-workspace crossfade.
+    // The opaque capsule is independent of the special-workspace crossfade.
     workspace_layers.push(Box::new(
         Rectangle::new()
             .width(Parent)
@@ -681,8 +678,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
                     .width(40.0)
                     .height(Parent)
                     .radius(material_shape::FULL)
-                    .fill(theme.workspace_group_surface)
-                    .opacity(1.0),
+                    .fill(material::with_alpha(theme.button_surface, 255)),
             ),
     ));
 
@@ -803,9 +799,18 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
             battery_indicator(battery.percent, battery.charging, battery.plugged_in, theme),
         )));
     }
-    bottom_action_widgets.push(Box::new(rail_icons::frame(
-        material::vectors::power_settings_new(material::component::ICON_COMPACT, theme.accent),
-    )));
+    bottom_action_widgets.push(Box::new(
+        rail_icons::frame(material::vectors::power_settings_new(
+            material::component::ICON_COMPACT,
+            theme.accent,
+        ))
+        .cursor(Pointer)
+        .on_click(|button| {
+            if button == amane::Button::Left {
+                right_panels::toggle_power();
+            }
+        }),
+    ));
     let bottom_actions = Column::new(bottom_action_widgets)
         .width(Parent)
         .height(Parent)
