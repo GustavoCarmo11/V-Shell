@@ -273,7 +273,11 @@ fn hero_card(
                 Box::new(
                     Row::new(vec![
                         Box::new(material_icon(icon, 19.0, accent)),
-                        Box::new(Text::new(label.to_owned()).size(12.0).color(accent)),
+                        Box::new(
+                            Text::new(label.to_owned())
+                                .size(material::type_size::LABEL_MEDIUM)
+                                .color(accent),
+                        ),
                     ])
                     .width(Parent)
                     .height(22.0)
@@ -283,14 +287,14 @@ fn hero_card(
                 ),
                 Box::new(
                     Text::new(value.to_owned())
-                        .size(37.0)
+                        .size(material::type_size::METRIC)
                         .color(theme.text)
                         .elide(),
                 ),
                 Box::new(progress_bar),
                 Box::new(
                     Text::new(detail.to_owned())
-                        .size(11.0)
+                        .size(material::type_size::LABEL_SMALL)
                         .color(theme.muted)
                         .elide(),
                 ),
@@ -324,7 +328,11 @@ fn small_metric_card(
                 Box::new(
                     Row::new(vec![
                         Box::new(material_icon(icon, 18.0, theme.accent)),
-                        Box::new(Text::new(label.to_owned()).size(11.0).color(theme.muted)),
+                        Box::new(
+                            Text::new(label.to_owned())
+                                .size(material::type_size::LABEL_SMALL)
+                                .color(theme.muted),
+                        ),
                     ])
                     .width(Parent)
                     .height(22.0)
@@ -334,13 +342,13 @@ fn small_metric_card(
                 ),
                 Box::new(
                     Text::new(value.to_owned())
-                        .size(23.0)
+                        .size(material::type_size::HEADLINE_SMALL)
                         .color(theme.text)
                         .elide(),
                 ),
                 Box::new(
                     Text::new(detail.to_owned())
-                        .size(10.0)
+                        .size(material::type_size::LABEL_SMALL)
                         .color(theme.muted)
                         .elide(),
                 ),
@@ -449,7 +457,11 @@ fn battery_tank_card(
                             18.0,
                             theme.accent,
                         )),
-                        Box::new(Text::new("BATERIA").size(11.0).color(theme.muted)),
+                        Box::new(
+                            Text::new("BATERIA")
+                                .size(material::type_size::LABEL_SMALL)
+                                .color(theme.muted),
+                        ),
                     ])
                     .width(Parent)
                     .height(22.0)
@@ -462,7 +474,12 @@ fn battery_tank_card(
                         .size(crate::material::type_size::HEADLINE_MEDIUM)
                         .color(theme.text),
                 ),
-                Box::new(Text::new(status).size(10.0).color(theme.muted).elide()),
+                Box::new(
+                    Text::new(status)
+                        .size(material::type_size::LABEL_SMALL)
+                        .color(theme.muted)
+                        .elide(),
+                ),
                 Box::new(gauge),
             ])
             .width(Parent)

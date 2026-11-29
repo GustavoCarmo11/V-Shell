@@ -175,11 +175,15 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
                         ),
                         Box::new(
                             Text::new(user.to_owned())
-                                .size(18.0)
+                                .size(material::type_size::TITLE_MEDIUM)
                                 .color(theme.text)
                                 .elide(),
                         ),
-                        Box::new(Text::new("Sua sessão").size(11.0).color(theme.muted)),
+                        Box::new(
+                            Text::new("Sua sessão")
+                                .size(material::type_size::LABEL_SMALL)
+                                .color(theme.muted),
+                        ),
                     ])
                     .width(84.0)
                     .height(Parent)
@@ -210,7 +214,11 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
                         .size(material_type::LABEL_SMALL)
                         .color(theme.accent),
                 ),
-                Box::new(Text::new(clock.time.clone()).size(48.0).color(theme.text)),
+                Box::new(
+                    Text::new(clock.time.clone())
+                        .size(material::type_size::CLOCK)
+                        .color(theme.text),
+                ),
                 Box::new(
                     Text::new(format!(
                         "{} · {} de {}",
@@ -224,7 +232,7 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
             ])
             .width(Parent)
             .height(Parent)
-            .gap(1.0)
+            .gap(material_space::XS)
             .align(Start)
             .justify(Center),
         )
@@ -262,7 +270,11 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
                     .width(CELL_WIDTH)
                     .height(24.0)
                     .align_child(Center, Center)
-                    .child(Text::new(*day).size(12.0).color(theme.muted)),
+                    .child(
+                        Text::new(*day)
+                            .size(material::type_size::LABEL_MEDIUM)
+                            .color(theme.muted),
+                    ),
             ) as Box<dyn Widget>
         })
         .collect();
@@ -298,11 +310,15 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
                     Color::TRANSPARENT
                 })
                 .align_child(Center, Center)
-                .child(Text::new(day.to_string()).size(14.0).color(if is_today {
-                    theme.active_text
-                } else {
-                    theme.text
-                }));
+                .child(
+                    Text::new(day.to_string())
+                        .size(material::type_size::BODY_MEDIUM)
+                        .color(if is_today {
+                            theme.active_text
+                        } else {
+                            theme.text
+                        }),
+                );
             cells.push(Box::new(cell));
         }
         rows.push(Box::new(

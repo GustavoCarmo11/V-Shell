@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use amane::{
-    Center, Color, Column, Image, Parent, Pointer, Rectangle, Row, Service, SpaceBetween, Stack,
-    Text,
+    Center, Color, Column, Image, Key, Parent, Pointer, Rectangle, Row, Service, SpaceBetween,
+    Stack, Text,
 };
 
 use crate::material::{
@@ -43,35 +43,77 @@ pub(super) fn content_size() -> (f32, f32) {
     (CONTENT_WIDTH, CONTENT_HEIGHT)
 }
 
-pub(super) fn view(theme: ThemeColors) -> Rectangle {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Focus {
+    #[default]
+    Carousel,
+    Refresh,
+}
+
+pub(super) fn handle_key(key: Key, focus: Focus) -> Focus {
+    let files = WallpaperService::wallpapers();
+    let Some(index) = selected_index(&files, WallpaperService::current().as_ref()) else {
+        if matches!(key, Key::Enter | Key::Space) {
+            refresh_library();
+        }
+        return Focus::Refresh;
+    };
+    match key {
+        Key::Up => Focus::Refresh,
+        Key::Down => Focus::Carousel,
+        Key::Left | Key::Right => {
+            let next = if key == Key::Left {
+                (index + files.len() - 1) % files.len()
+            } else {
+                (index + 1) % files.len()
+            };
+            WallpaperPickerState::write().selected = Some(files[next].clone());
+            Focus::Carousel
+        }
+        Key::Enter | Key::Space => {
+            match focus {
+                Focus::Carousel => apply_wallpaper(files[index].clone()),
+                Focus::Refresh => refresh_library(),
+            }
+            focus
+        }
+        _ => focus,
+    }
+}
+
+fn selected_index(files: &[PathBuf], current: Option<&PathBuf>) -> Option<usize> {
+    let state = WallpaperPickerState::read();
+    state
+        .selected
+        .as_ref()
+        .and_then(|path| files.iter().position(|candidate| candidate == path))
+        .or_else(|| current.and_then(|path| files.iter().position(|candidate| candidate == path)))
+        .or_else(|| (!files.is_empty()).then_some(0))
+}
+
+pub(super) fn view(theme: ThemeColors, focus: Focus) -> Rectangle {
     let files = WallpaperService::wallpapers();
     let current = WallpaperService::current();
 
     if files.is_empty() {
-        return empty_view(theme);
+        return empty_view(theme, focus);
     }
 
-    let selected = WallpaperPickerState::read()
-        .selected
-        .clone()
-        .filter(|path| files.contains(path))
-        .or_else(|| current.clone().filter(|path| files.contains(path)))
-        .unwrap_or_else(|| files[0].clone());
-
-    let selected_index = files.iter().position(|path| path == &selected).unwrap_or(0);
+    let selected_index = selected_index(&files, current.as_ref()).unwrap_or(0);
+    let selected = files[selected_index].clone();
 
     let previous = if files.len() >= 3 {
         Some(files[(selected_index + files.len() - 1) % files.len()].clone())
     } else {
         None
     };
-    let next = if files.len() >= 3 {
+    let next = if files.len() >= 2 {
         Some(files[(selected_index + 1) % files.len()].clone())
     } else {
         None
     };
 
-    let header = header(&files, selected_index, theme);
+    let header = header(&files, selected_index, theme, focus == Focus::Refresh);
     let carousel = carousel(previous, selected.clone(), next, current.as_ref(), theme);
 
     Rectangle::new()
@@ -87,7 +129,12 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         )
 }
 
-fn header(files: &[PathBuf], selected_index: usize, theme: ThemeColors) -> Rectangle {
+fn header(
+    files: &[PathBuf],
+    selected_index: usize,
+    theme: ThemeColors,
+    refresh_focused: bool,
+) -> Rectangle {
     let directory = WallpaperService::directory();
     let directory_label = if let Ok(home) = std::env::var("HOME") {
         directory
@@ -116,7 +163,7 @@ fn header(files: &[PathBuf], selected_index: usize, theme: ThemeColors) -> Recta
     .justify(Center);
 
     let counter = Text::new(format!("{:02} / {:02}", selected_index + 1, files.len()))
-        .size(12.0)
+        .size(material::type_size::LABEL_MEDIUM)
         .color(theme.muted);
 
     let refresh = Rectangle::new()
@@ -127,16 +174,12 @@ fn header(files: &[PathBuf], selected_index: usize, theme: ThemeColors) -> Recta
         .cursor(Pointer)
         .align_child(Center, Center)
         .child(material_icon(material::icon::REFRESH, 18.0, theme.muted))
-        .on_click(|_| {
-            let count = WallpaperService::refresh();
-            let current = WallpaperService::current();
-            let files = WallpaperService::wallpapers();
-            let mut state = WallpaperPickerState::write();
-            state.selected = current
-                .filter(|path| files.contains(path))
-                .or_else(|| files.first().cloned());
-            println!("Wallpaper: biblioteca atualizada ({count} imagens)");
-        });
+        .on_click(|_| refresh_library());
+    let refresh = if refresh_focused {
+        refresh.border(2.0, theme.accent)
+    } else {
+        refresh
+    };
 
     Rectangle::new()
         .width(CONTENT_WIDTH)
@@ -269,9 +312,14 @@ fn wallpaper_card(
         .fill(theme.bar_surface)
         .opacity(0.88)
         .translate(0.0, height - 34.0)
-        .padding(8.0)
+        .padding(material_space::SM)
         .align_child(amane::Start, Center)
-        .child(Text::new(caption).size(11.0).color(theme.text).elide());
+        .child(
+            Text::new(caption)
+                .size(material::type_size::LABEL_SMALL)
+                .color(theme.text)
+                .elide(),
+        );
 
     let image = Rectangle::new()
         .width(width)
@@ -289,7 +337,7 @@ fn wallpaper_card(
             .height(height + 6.0)
             .radius(material_shape::CARD)
             .fill(theme.accent)
-            .padding(3.0)
+            .padding(material_space::XS)
             .child(image)
     } else {
         image.opacity(0.76)
@@ -308,32 +356,25 @@ fn navigation_button(
         .fill(theme.button_surface)
         .cursor(Pointer)
         .align_child(Center, Center)
-        .child(
-            Text::new(icon)
-                .font("Material Symbols Rounded")
-                .size(19.0)
-                .color(theme.text),
-        )
+        .child(crate::material::icon(
+            icon,
+            material::component::ICON,
+            theme.text,
+        ))
         .on_click(move |_| action())
 }
 
-fn move_selection(direction: isize) {
+fn refresh_library() {
+    let count = WallpaperService::refresh();
+    let current = WallpaperService::current();
     let files = WallpaperService::wallpapers();
-    if files.is_empty() {
-        return;
-    }
-
-    let selected = WallpaperPickerState::read().selected.clone();
-    let index = selected
-        .as_ref()
-        .and_then(|path| files.iter().position(|candidate| candidate == path))
-        .unwrap_or(0);
-    let next = (index as isize + direction).rem_euclid(files.len() as isize) as usize;
-
-    WallpaperPickerState::write().selected = Some(files[next].clone());
+    WallpaperPickerState::write().selected = current
+        .filter(|path| files.contains(path))
+        .or_else(|| files.first().cloned());
+    println!("Wallpaper: biblioteca atualizada ({count} imagens)");
 }
 
-fn empty_view(theme: ThemeColors) -> Rectangle {
+fn empty_view(theme: ThemeColors, focus: Focus) -> Rectangle {
     let directory = WallpaperService::directory();
     let message = format!("Nenhum wallpaper encontrado em {}", directory.display());
     let refresh = Rectangle::new()
@@ -343,10 +384,17 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
         .fill(theme.active_surface)
         .cursor(Pointer)
         .align_child(Center, Center)
-        .child(Text::new("ATUALIZAR").size(11.0).color(theme.active_text))
-        .on_click(|_| {
-            WallpaperService::refresh();
-        });
+        .child(
+            Text::new("ATUALIZAR")
+                .size(material::type_size::LABEL_SMALL)
+                .color(theme.active_text),
+        )
+        .on_click(|_| refresh_library());
+    let refresh = if focus == Focus::Refresh {
+        refresh.border(2.0, theme.accent)
+    } else {
+        refresh
+    };
 
     Rectangle::new()
         .width(CONTENT_WIDTH)
@@ -358,10 +406,15 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
                 Box::new(material_icon(material::icon::WALLPAPER, 44.0, theme.muted)),
                 Box::new(
                     Text::new("Nenhum wallpaper disponível")
-                        .size(18.0)
+                        .size(material::type_size::TITLE_MEDIUM)
                         .color(theme.text),
                 ),
-                Box::new(Text::new(message).size(11.0).color(theme.muted).elide()),
+                Box::new(
+                    Text::new(message)
+                        .size(material::type_size::LABEL_SMALL)
+                        .color(theme.muted)
+                        .elide(),
+                ),
                 Box::new(refresh),
             ])
             .width(Parent)

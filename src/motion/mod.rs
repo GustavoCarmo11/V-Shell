@@ -96,13 +96,7 @@ impl Service for MotionState {
 pub struct Motion;
 
 impl Motion {
-    /// Binds a complete module surface to the shared hover lifecycle.
-    /// Entering cancels a pending close; leaving starts a short grace period.
-    pub fn panel_hover(panel: PanelId, widget: Rectangle) -> Rectangle {
-        Self::panel_hover_with_exit(panel, widget, || {})
-    }
-
-    /// Same panel lifecycle, with cleanup when the pointer leaves the panel.
+    /// Binds panel hover and runs cleanup when the pointer leaves.
     /// The close is delayed so the cursor can cross a gap into another target.
     pub fn panel_hover_with_exit(
         panel: PanelId,
@@ -115,28 +109,6 @@ impl Motion {
             } else {
                 Self::schedule_close(panel, PANEL_HOVER_LEAVE_GRACE);
                 on_exit();
-            }
-        })
-    }
-
-    /// Binds a hover trigger that opens a panel and leaves dismissal to an
-    /// explicit action, such as clicking outside the Launcher.
-    pub fn trigger_hover_latched(panel: PanelId, widget: Rectangle) -> Rectangle {
-        widget.on_hover(move |inside| {
-            if inside {
-                Self::open(panel);
-            }
-        })
-    }
-
-    /// Binds a rail trigger to a panel. Leaving the trigger schedules a close,
-    /// but does not close immediately; entering the panel cancels that close.
-    pub fn trigger_hover(panel: PanelId, widget: Rectangle) -> Rectangle {
-        widget.on_hover(move |inside| {
-            if inside {
-                Self::open(panel);
-            } else {
-                Self::schedule_close(panel, TRIGGER_HOVER_LEAVE_GRACE);
             }
         })
     }

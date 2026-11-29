@@ -15,8 +15,13 @@ use crate::motion::{Motion, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_G
 use crate::rail_battery::RailBattery;
 use crate::theme::ThemeColors;
 
-const POPOUT_WIDTH: f32 = 300.0;
-const CONTENT_FADE_DURATION: Duration = Duration::from_millis(300);
+const POPOUT_WIDTH: f32 = 320.0;
+const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
+const BLUETOOTH_DEVICE_LIMIT: usize = 7;
+const BLUETOOTH_OFF_HEIGHT: f32 = 196.0;
+const CONTENT_FADE_DURATION: Duration = material::motion::EFFECTS_DEFAULT;
+const SLIDER_TRAVEL: f32 =
+    POPOUT_WIDTH - 2.0 * material_space::LG - material::component::SLIDER_THUMB;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusSection {
@@ -54,6 +59,7 @@ static AUDIO_DEVICES: OnceLock<Mutex<AudioDevices>> = OnceLock::new();
 static AUDIO_DEVICES_WORKER: AtomicBool = AtomicBool::new(false);
 static POWER_PROFILE: OnceLock<Mutex<String>> = OnceLock::new();
 static CONTROL_MOTIONS: OnceLock<Mutex<HashMap<&'static str, ControlMotion>>> = OnceLock::new();
+static CONTROL_SPRINGS: OnceLock<Mutex<HashMap<&'static str, Spring>>> = OnceLock::new();
 
 struct ControlMotion {
     animation: Animation<f32>,
@@ -173,6 +179,10 @@ pub fn active_section() -> StatusSection {
         .current
 }
 
+pub fn clear_wifi_focus() {
+    TextInput::clear_focus(WIFI_PASSWORD_ID);
+}
+
 fn control_motion_value(key: &'static str, actual: f32) -> f32 {
     let mut motions = CONTROL_MOTIONS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -180,7 +190,7 @@ fn control_motion_value(key: &'static str, actual: f32) -> f32 {
         .unwrap_or_else(|error| error.into_inner());
     let motion = motions.entry(key).or_insert_with(|| ControlMotion {
         animation: Animation::new(actual)
-            .duration(Duration::from_millis(180))
+            .duration(material::motion::EFFECTS_FAST)
             .easing(Easing::Out),
         target: actual,
         pending_since: None,
@@ -205,6 +215,32 @@ fn control_motion_value(key: &'static str, actual: f32) -> f32 {
     motion.animation.value()
 }
 
+fn control_motion_position(key: &'static str, actual: f32) -> f32 {
+    let (target, pending) = CONTROL_MOTIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(key)
+        .map(|motion| (motion.target, motion.pending_since.is_some()))
+        .unwrap_or((actual, false));
+    let requested = if pending { target } else { actual };
+    let mut springs = CONTROL_SPRINGS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let spring = springs
+        .entry(key)
+        .or_insert_with(|| Spring::new(actual, SpringConfig::component()));
+    if (requested - spring.target()).abs() > 0.005 {
+        spring.set_target_with_config(requested, SpringConfig::component());
+    }
+    let sample = spring.sample();
+    if !sample.settled {
+        request_frame();
+    }
+    sample.position
+}
+
 fn request_control_value(key: &'static str, actual: f32, target: f32) {
     let mut motions = CONTROL_MOTIONS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -212,7 +248,7 @@ fn request_control_value(key: &'static str, actual: f32, target: f32) {
         .unwrap_or_else(|error| error.into_inner());
     let motion = motions.entry(key).or_insert_with(|| ControlMotion {
         animation: Animation::new(actual)
-            .duration(Duration::from_millis(180))
+            .duration(material::motion::EFFECTS_FAST)
             .easing(Easing::Out),
         target: actual,
         pending_since: None,
@@ -220,6 +256,15 @@ fn request_control_value(key: &'static str, actual: f32, target: f32) {
     motion.target = target;
     motion.pending_since = Some(Instant::now());
     motion.animation.to(target);
+    drop(motions);
+    let mut springs = CONTROL_SPRINGS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let spring = springs
+        .entry(key)
+        .or_insert_with(|| Spring::new(actual, SpringConfig::component()));
+    spring.set_target_with_config(target, SpringConfig::component());
     request_frame();
 }
 
@@ -250,6 +295,9 @@ pub fn status_trigger(section: StatusSection, widget: Rectangle) -> Rectangle {
                 request_frame();
             }
             drop(state);
+            if section != StatusSection::Wifi {
+                clear_wifi_focus();
+            }
             Motion::open(PanelId::QuickSettings);
         } else {
             STATUS_TRIGGER_HOVERED.store(false, Ordering::Relaxed);
@@ -438,7 +486,7 @@ fn section_height(
                     .is_empty()
             }));
             let children = 4 + networks + empty_message + password_prompt;
-            let rows_height = networks as f32 * 36.0;
+            let rows_height = networks as f32 * material::component::LIST_ITEM_COMPACT;
             let empty_height = empty_message as f32 * 16.0;
             let password_height = password_prompt as f32 * 44.0;
             (32.0
@@ -452,13 +500,17 @@ fn section_height(
                 + children.saturating_sub(1) as f32 * material_space::SM)
                 .max(180.0)
         }
+        StatusSection::Bluetooth if !bluetooth.powered() => BLUETOOTH_OFF_HEIGHT,
         StatusSection::Bluetooth => {
-            let devices = bluetooth.devices().len().min(7) as f32;
-            (280.0 + devices * 36.0).clamp(300.0, 560.0)
+            let devices = bluetooth.devices().len().min(BLUETOOTH_DEVICE_LIMIT) as f32;
+            BLUETOOTH_OFF_HEIGHT
+                + material::component::BUTTON_HEIGHT
+                + material_space::SM
+                + devices * (material::component::LIST_ITEM_COMPACT + material_space::SM)
         }
         StatusSection::Audio => {
             let devices = audio.outputs.len().min(4) + audio.inputs.len().min(4);
-            (270.0 + devices as f32 * 30.0).clamp(300.0, 540.0)
+            (270.0 + devices as f32 * material::component::LIST_ITEM_COMPACT).clamp(300.0, 600.0)
         }
     }
 }
@@ -484,7 +536,11 @@ fn section_content(
 fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
     if !battery.present {
         return card_content(
-            vec![Box::new(label("Bateria indisponível", theme.text, 18.0))],
+            vec![Box::new(label(
+                "Bateria indisponível",
+                theme.text,
+                material::type_size::TITLE_MEDIUM,
+            ))],
             theme,
         );
     }
@@ -501,7 +557,11 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
         theme.text,
         18.0,
     ))];
-    children.push(Box::new(label(battery_detail, theme.text, 18.0)));
+    children.push(Box::new(label(
+        battery_detail,
+        theme.text,
+        material::type_size::TITLE_MEDIUM,
+    )));
     children.push(Box::new(profile_picker(
         theme,
         !battery.plugged_in && !battery.charging,
@@ -553,7 +613,11 @@ fn profile_picker(theme: ThemeColors, selectable: bool) -> Rectangle {
                         .fill(Color::TRANSPARENT)
                         .opacity(1.0 - progress)
                         .align_child(Center, Center)
-                        .child(crate::material::icon(icon, 27.0, theme.muted)),
+                        .child(crate::material::icon(
+                            icon,
+                            material::component::ICON,
+                            theme.muted,
+                        )),
                 ),
                 Box::new(
                     Rectangle::new()
@@ -562,7 +626,11 @@ fn profile_picker(theme: ThemeColors, selectable: bool) -> Rectangle {
                         .fill(Color::TRANSPARENT)
                         .opacity(progress)
                         .align_child(Center, Center)
-                        .child(crate::material::icon(icon, 27.0, theme.active_text)),
+                        .child(crate::material::icon(
+                            icon,
+                            material::component::ICON,
+                            theme.active_text,
+                        )),
                 ),
             ])
             .width(Parent)
@@ -570,7 +638,7 @@ fn profile_picker(theme: ThemeColors, selectable: bool) -> Rectangle {
             Box::new(
                 Rectangle::new()
                     .width(Parent)
-                    .height(56.0)
+                    .height(material::component::BUTTON_HEIGHT)
                     .radius(material_shape::FULL)
                     .fill(Color::TRANSPARENT)
                     .cursor(if selectable {
@@ -619,7 +687,7 @@ fn profile_picker(theme: ThemeColors, selectable: bool) -> Rectangle {
 
     Rectangle::new()
         .width(Parent)
-        .height(68.0)
+        .height(material::component::BUTTON_HEIGHT + material_space::SM)
         .radius(material_shape::FULL)
         .fill(theme.workspace_group_surface)
         .padding(material_space::XS)
@@ -634,7 +702,11 @@ fn profile_picker(theme: ThemeColors, selectable: bool) -> Rectangle {
 }
 
 fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangle {
-    let mut children: Vec<Box<dyn Widget>> = vec![Box::new(label("Wireless", theme.text, 19.0))];
+    let mut children: Vec<Box<dyn Widget>> = vec![Box::new(label(
+        "Wireless",
+        theme.text,
+        material::type_size::TITLE_LARGE,
+    ))];
     let wifi_enabled = network.wifi_enabled();
     children.push(Box::new(toggle_row(
         "wifi-enabled",
@@ -675,7 +747,7 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
                         .get_or_init(|| Mutex::new(String::new()))
                         .lock()
                         .unwrap_or_else(|error| error.into_inner()) = selected_ssid.clone();
-                    TextInput::set_text("rail-wifi-password", "");
+                    TextInput::set_text(WIFI_PASSWORD_ID, "");
                 }
             },
         )));
@@ -688,6 +760,22 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
                 .is_empty()
         })
     {
+        let password_input = TextInput::new(WIFI_PASSWORD_ID)
+            .width(Parent)
+            .size(material::type_size::BODY_MEDIUM)
+            .color(theme.text)
+            .placeholder("Digite a senha e pressione Enter")
+            .password()
+            .on_submit(|password| {
+                let ssid = WIFI_SELECTION
+                    .get_or_init(|| Mutex::new(String::new()))
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                if !ssid.is_empty() {
+                    Network::connect(&ssid, Some(&password));
+                }
+            });
         children.push(Box::new(
             Rectangle::new()
                 .width(Parent)
@@ -696,25 +784,11 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
                 .fill(theme.button_surface)
                 .padding(material_space::SM)
                 .align_child(amane::Start, Center)
-                .child(
-                    TextInput::new("rail-wifi-password")
-                        .width(Parent)
-                        .size(14.0)
-                        .color(theme.text)
-                        .placeholder("Digite a senha e pressione Enter")
-                        .password()
-                        .focused()
-                        .on_submit(|password| {
-                            let ssid = WIFI_SELECTION
-                                .get_or_init(|| Mutex::new(String::new()))
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner())
-                                .clone();
-                            if !ssid.is_empty() {
-                                Network::connect(&ssid, Some(&password));
-                            }
-                        }),
-                ),
+                .child(if Motion::is_open(PanelId::QuickSettings) {
+                    password_input.focused()
+                } else {
+                    password_input
+                }),
         ));
     }
     children.push(Box::new(primary_action(
@@ -727,7 +801,11 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
 }
 
 fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
-    let mut children: Vec<Box<dyn Widget>> = vec![Box::new(label("Bluetooth", theme.text, 19.0))];
+    let mut children: Vec<Box<dyn Widget>> = vec![Box::new(label(
+        "Bluetooth",
+        theme.text,
+        material::type_size::TITLE_LARGE,
+    ))];
     let powered = bluetooth.powered();
     children.push(Box::new(toggle_row(
         "bluetooth-enabled",
@@ -752,13 +830,23 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
             },
         )));
     }
-    let visible_devices = bluetooth.devices().len();
+    let devices = bluetooth.devices();
+    let availability = if !powered {
+        "Bluetooth desativado".to_owned()
+    } else if devices.is_empty() {
+        "Nenhum dispositivo disponível".to_owned()
+    } else {
+        format!("{} dispositivos disponíveis", devices.len())
+    };
     children.push(Box::new(label(
-        format!("{visible_devices} dispositivos disponíveis"),
+        availability,
         theme.muted,
-        12.0,
+        material::type_size::BODY_SMALL,
     )));
-    for device in bluetooth.devices().iter().take(7) {
+    for device in devices
+        .iter()
+        .take(if powered { BLUETOOTH_DEVICE_LIMIT } else { 0 })
+    {
         let path = device.path().to_owned();
         let connected = device.connected();
         let paired = device.paired();
@@ -787,13 +875,6 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
             },
         )));
     }
-    if powered && bluetooth.devices().is_empty() {
-        children.push(Box::new(label(
-            "Nenhum dispositivo disponível",
-            theme.muted,
-            13.0,
-        )));
-    }
     children.push(Box::new(primary_action(
         "Abrir configurações",
         material::icon::SETTINGS,
@@ -802,12 +883,20 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
             let _ = Command::new("blueman-manager").spawn();
         },
     )));
-    card_content(children, theme)
+    let justification = if powered {
+        amane::Start.into()
+    } else {
+        amane::SpaceBetween
+    };
+    card_content_with_justify(children, justification)
 }
 
 fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> Rectangle {
-    let mut children: Vec<Box<dyn Widget>> =
-        vec![Box::new(label("Dispositivo de saída", theme.text, 17.0))];
+    let mut children: Vec<Box<dyn Widget>> = vec![Box::new(label(
+        "Dispositivo de saída",
+        theme.text,
+        material::type_size::TITLE_MEDIUM,
+    ))];
     if devices.outputs.is_empty() {
         children.push(Box::new(label(
             "Nenhum dispositivo de saída encontrado",
@@ -826,7 +915,11 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
         )));
     }
 
-    children.push(Box::new(label("Dispositivo de entrada", theme.text, 17.0)));
+    children.push(Box::new(label(
+        "Dispositivo de entrada",
+        theme.text,
+        material::type_size::TITLE_MEDIUM,
+    )));
     if devices.inputs.is_empty() {
         children.push(Box::new(label(
             "Nenhum dispositivo de entrada encontrado",
@@ -901,7 +994,7 @@ fn audio_device_row(
     };
     Rectangle::new()
         .width(Parent)
-        .height(34.0)
+        .height(material::component::LIST_ITEM_COMPACT)
         .fill(Color::TRANSPARENT)
         .cursor(amane::Pointer)
         .child(
@@ -913,7 +1006,7 @@ fn audio_device_row(
                 )),
                 Box::new(
                     Text::new(title.to_owned())
-                        .size(14.0)
+                        .size(material::type_size::BODY_MEDIUM)
                         .color(if selected { theme.accent } else { theme.text })
                         .elide(),
                 ),
@@ -928,44 +1021,43 @@ fn audio_device_row(
 }
 
 fn volume_slider(level: u8, input: bool, theme: ThemeColors) -> Rectangle {
-    const TRAVEL: f32 = 250.0;
     let control_key = if input {
         "microphone-volume"
     } else {
         "output-volume"
     };
     let progress = control_motion_value(control_key, level as f32 / 100.0).clamp(0.0, 1.0);
-    let fill_width = 9.0 + TRAVEL * progress;
-    let thumb_x = TRAVEL * progress;
+    let fill_width = material::component::SLIDER_THUMB * 0.5 + SLIDER_TRAVEL * progress;
+    let thumb_x = SLIDER_TRAVEL * progress;
     Rectangle::new()
         .width(Parent)
-        .height(36.0)
+        .height(material::component::SLIDER_CONTROL_HEIGHT)
         .fill(Color::TRANSPARENT)
         .child(
             Stack::new(vec![
                 Box::new(
                     Rectangle::new()
                         .width(Parent)
-                        .height(8.0)
+                        .height(material::component::SLIDER_TRACK_HEIGHT)
                         .radius(material_shape::FULL)
                         .fill(theme.workspace_group_surface)
-                        .translate(0.0, 14.0),
+                        .translate(0.0, 18.0),
                 ),
                 Box::new(
                     Rectangle::new()
                         .width(fill_width)
-                        .height(8.0)
+                        .height(material::component::SLIDER_TRACK_HEIGHT)
                         .radius(material_shape::FULL)
                         .fill(theme.accent)
-                        .translate(0.0, 14.0),
+                        .translate(0.0, 18.0),
                 ),
                 Box::new(
                     Rectangle::new()
-                        .width(18.0)
-                        .height(18.0)
+                        .width(material::component::SLIDER_THUMB)
+                        .height(material::component::SLIDER_THUMB)
                         .radius(material_shape::FULL)
                         .fill(theme.accent)
-                        .translate(thumb_x, 9.0),
+                        .translate(thumb_x, 10.0),
                 ),
             ])
             .width(Parent)
@@ -973,7 +1065,8 @@ fn volume_slider(level: u8, input: bool, theme: ThemeColors) -> Rectangle {
         )
         .cursor(amane::Pointer)
         .on_drag(move |point| {
-            let value = (((point.x - 9.0) / TRAVEL) * 100.0)
+            let value = (((point.x - material::component::SLIDER_THUMB * 0.5) / SLIDER_TRAVEL)
+                * 100.0)
                 .round()
                 .clamp(0.0, 100.0);
             request_control_value(control_key, level as f32 / 100.0, value / 100.0);
@@ -1027,7 +1120,7 @@ fn wifi_network_row(
     }
     row.push(Box::new(
         Text::new(ssid.to_owned())
-            .size(14.0)
+            .size(material::type_size::BODY_MEDIUM)
             .color(foreground)
             .elide(),
     ));
@@ -1038,7 +1131,7 @@ fn wifi_network_row(
     )));
     Rectangle::new()
         .width(Parent)
-        .height(36.0)
+        .height(material::component::LIST_ITEM_COMPACT)
         .fill(Color::TRANSPARENT)
         .cursor(amane::Pointer)
         .child(
@@ -1062,7 +1155,7 @@ fn device_row(
 ) -> Rectangle {
     Rectangle::new()
         .width(Parent)
-        .height(36.0)
+        .height(material::component::LIST_ITEM_COMPACT)
         .fill(Color::TRANSPARENT)
         .cursor(amane::Pointer)
         .child(
@@ -1072,11 +1165,15 @@ fn device_row(
                     Column::new(vec![
                         Box::new(
                             Text::new(title.to_owned())
-                                .size(14.0)
+                                .size(material::type_size::BODY_MEDIUM)
                                 .color(if connected { theme.accent } else { theme.text })
                                 .elide(),
                         ),
-                        Box::new(Text::new(detail.to_owned()).size(11.0).color(theme.muted)),
+                        Box::new(
+                            Text::new(detail.to_owned())
+                                .size(material::type_size::LABEL_SMALL)
+                                .color(theme.muted),
+                        ),
                     ])
                     .width(Parent)
                     .height(Parent)
@@ -1110,11 +1207,18 @@ fn toggle_row(
     theme: ThemeColors,
     on_toggle: impl Fn(bool) + 'static,
 ) -> Rectangle {
-    let progress = control_motion_value(key, if enabled { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
-    let knob_x = 4.0 + progress * 20.0;
+    let actual = if enabled { 1.0 } else { 0.0 };
+    let progress = control_motion_value(key, actual).clamp(0.0, 1.0);
+    let position = control_motion_position(key, actual).clamp(0.0, 1.0);
+    let switch_inset = material_space::XS;
+    let knob_x = switch_inset
+        + position
+            * (material::component::SWITCH_TRACK_WIDTH
+                - material::component::SWITCH_THUMB
+                - switch_inset * 2.0);
     let track = Rectangle::new()
-        .width(50.0)
-        .height(30.0)
+        .width(material::component::SWITCH_TRACK_WIDTH)
+        .height(material::component::SWITCH_TRACK_HEIGHT)
         .fill(Color::TRANSPARENT)
         .child(
             Stack::new(vec![
@@ -1135,10 +1239,10 @@ fn toggle_row(
                 ),
                 Box::new(
                     Rectangle::new()
-                        .width(22.0)
-                        .height(22.0)
+                        .width(material::component::SWITCH_THUMB)
+                        .height(material::component::SWITCH_THUMB)
                         .fill(Color::TRANSPARENT)
-                        .translate(knob_x, 4.0)
+                        .translate(knob_x, switch_inset)
                         .child(
                             Stack::new(vec![
                                 Box::new(
@@ -1193,13 +1297,17 @@ fn toggle_row(
         );
     Rectangle::new()
         .width(Parent)
-        .height(42.0)
+        .height(material::component::BUTTON_HEIGHT)
         .fill(Color::TRANSPARENT)
         .cursor(amane::Pointer)
         .align_child(amane::Start, Center)
         .child(
             amane::Row::new(vec![
-                Box::new(Text::new(title.to_owned()).size(14.0).color(theme.text)),
+                Box::new(
+                    Text::new(title.to_owned())
+                        .size(material::type_size::BODY_MEDIUM)
+                        .color(theme.text),
+                ),
                 Box::new(track),
             ])
             .width(Parent)
@@ -1221,17 +1329,21 @@ fn primary_action(
 ) -> Rectangle {
     Rectangle::new()
         .width(Parent)
-        .height(42.0)
+        .height(material::component::BUTTON_HEIGHT)
         .radius(material_shape::FULL)
         .fill(theme.active_surface)
         .cursor(amane::Pointer)
         .align_child(Center, Center)
         .child(
             amane::Row::new(vec![
-                Box::new(crate::material::icon(icon, 20.0, theme.active_text)),
+                Box::new(crate::material::icon(
+                    icon,
+                    material::component::ICON,
+                    theme.active_text,
+                )),
                 Box::new(
                     Text::new(title.to_owned())
-                        .size(14.0)
+                        .size(material::type_size::BODY_MEDIUM)
                         .color(theme.active_text),
                 ),
             ])
@@ -1244,6 +1356,13 @@ fn primary_action(
 }
 
 fn card_content(children: Vec<Box<dyn Widget>>, _theme: ThemeColors) -> Rectangle {
+    card_content_with_justify(children, amane::Start.into())
+}
+
+fn card_content_with_justify(
+    children: Vec<Box<dyn Widget>>,
+    justification: amane::Justify,
+) -> Rectangle {
     Rectangle::new()
         .width(Parent)
         .height(Parent)
@@ -1254,7 +1373,7 @@ fn card_content(children: Vec<Box<dyn Widget>>, _theme: ThemeColors) -> Rectangl
                 .height(Parent)
                 .gap(material_space::SM)
                 .align(amane::Start)
-                .justify(amane::Start),
+                .justify(justification),
         )
 }
 

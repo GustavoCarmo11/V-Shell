@@ -65,9 +65,9 @@ pub struct Theme {
 // ANIMATION CONFIGURATION
 // --------------------------------------------------
 
-const MODE_TRANSITION_DURATION: Duration = Duration::from_millis(300);
+const MODE_TRANSITION_DURATION: Duration = crate::material::motion::EFFECTS_DEFAULT;
 
-const WALLPAPER_TRANSITION_DURATION: Duration = Duration::from_millis(700);
+const WALLPAPER_TRANSITION_DURATION: Duration = crate::material::motion::EFFECTS_SLOW;
 
 fn animated_color(color: Color) -> Animation<Color> {
     Animation::new(color)
@@ -95,6 +95,10 @@ impl ThemeColors {
 
         let contents = fs::read_to_string(palette_path()).unwrap_or_default();
 
+        // M3 elevation is expressed with tonal surface-container roles in this
+        // desktop shell. The merged shell surface itself is rendered in GLSL,
+        // so components use these roles instead of layering drop shadows.
+
         let prefix = match mode {
             ThemeMode::Dark => "dark",
             ThemeMode::Light => "light",
@@ -117,7 +121,7 @@ impl ThemeColors {
 
             button_surface: palette_color(
                 &contents,
-                &key("surface_container"),
+                &key("surface_container_low"),
                 fallback.button_surface,
                 255,
             ),

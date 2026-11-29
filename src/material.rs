@@ -6,6 +6,8 @@
 use amane::{Color, Text};
 
 pub const ICON_FONT: &str = "Material Symbols Rounded";
+/// Material 3's default UI typeface. The host provides this system font.
+pub const FONT_BODY: &str = "Roboto";
 
 pub mod icon {
     pub const HOME: &str = "\u{e871}";
@@ -50,7 +52,7 @@ pub mod icon {
     pub const BATTERY_FRAME_ALERT: &str = "\u{f251}";
     pub const BATTERY_FRAME_BOLT: &str = "\u{f250}";
     pub const BOLT: &str = "\u{e0e0}";
-    pub const STAR: &str = "\u{e838}";
+    pub const STAR_RATE: &str = "\u{f0ec}";
     pub const LOCK: &str = "\u{e897}";
     pub const LINK: &str = "\u{e157}";
     pub const SEARCH: &str = "\u{e8b6}";
@@ -90,15 +92,64 @@ pub mod space {
     pub const XL: f32 = 24.0;
 }
 
+#[allow(dead_code)] // Keep the full scale available as shared design tokens.
 pub mod type_size {
-    /// Material 3 type scale sizes, in logical pixels.
+    /// Material 3 baseline type scale, in logical pixels.
+    pub const DISPLAY_LARGE: f32 = 57.0;
+    pub const DISPLAY_MEDIUM: f32 = 45.0;
+    pub const DISPLAY_SMALL: f32 = 36.0;
+    pub const HEADLINE_LARGE: f32 = 32.0;
+    pub const HEADLINE_MEDIUM: f32 = 28.0;
+    pub const HEADLINE_SMALL: f32 = 24.0;
+    pub const TITLE_LARGE: f32 = 22.0;
+    pub const TITLE_MEDIUM: f32 = 16.0;
+    pub const TITLE_SMALL: f32 = 14.0;
+    pub const BODY_LARGE: f32 = 16.0;
+    pub const BODY_MEDIUM: f32 = 14.0;
+    pub const BODY_SMALL: f32 = 12.0;
+    pub const LABEL_LARGE: f32 = 14.0;
     pub const LABEL_SMALL: f32 = 11.0;
     pub const LABEL_MEDIUM: f32 = 12.0;
-    pub const BODY_MEDIUM: f32 = 14.0;
-    pub const BODY_LARGE: f32 = 16.0;
-    pub const TITLE_MEDIUM: f32 = 16.0;
-    pub const TITLE_LARGE: f32 = 22.0;
-    pub const HEADLINE_MEDIUM: f32 = 28.0;
+    /// Larger changing numerals use tabular digits where supported by the font.
+    pub const METRIC: f32 = 36.0;
+    pub const CLOCK: f32 = 48.0;
+}
+
+#[allow(dead_code)] // Keep shared component metrics available to all shell views.
+pub mod component {
+    /// Material 3 icon-button container and minimum comfortable hit area.
+    pub const ICON_BUTTON: f32 = 40.0;
+    pub const ICON: f32 = 24.0;
+    pub const ICON_COMPACT: f32 = 20.0;
+    pub const ICON_LARGE: f32 = 40.0;
+    pub const BUTTON_HEIGHT: f32 = 40.0;
+    pub const LIST_ITEM_COMPACT: f32 = 40.0;
+    pub const SWITCH_TRACK_WIDTH: f32 = 52.0;
+    pub const SWITCH_TRACK_HEIGHT: f32 = 32.0;
+    pub const SWITCH_THUMB: f32 = 24.0;
+    pub const SLIDER_TRACK_HEIGHT: f32 = 4.0;
+    pub const SLIDER_THUMB: f32 = 20.0;
+    pub const SLIDER_CONTROL_HEIGHT: f32 = 40.0;
+}
+
+#[allow(dead_code)] // Tokens are consumed as components adopt the shared motion system.
+pub mod motion {
+    use std::time::Duration;
+
+    /// Effects such as color and opacity use fast, non-overshooting motion.
+    pub const EFFECTS_FAST: Duration = Duration::from_millis(180);
+    pub const EFFECTS_DEFAULT: Duration = Duration::from_millis(300);
+    pub const EFFECTS_SLOW: Duration = Duration::from_millis(700);
+    /// Small spatial controls such as switches use a brief spring response.
+    pub const SPATIAL_FAST: Duration = Duration::from_millis(240);
+    /// Panels and section changes use the standard spatial time scale.
+    pub const SPATIAL_DEFAULT: Duration = Duration::from_millis(320);
+    /// Spring parameters for compact spatial controls such as switch thumbs.
+    pub const CONTROL_STIFFNESS: f32 = 420.0;
+    pub const CONTROL_DAMPING: f32 = 32.0;
+    /// Shared spatial spring for the independently animated workspace pills.
+    pub const WORKSPACE_OMEGA: f32 = 20.0;
+    pub const WORKSPACE_DAMPING: f32 = 0.82;
 }
 
 /// Builds a consistently styled Material Symbols glyph.

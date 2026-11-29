@@ -8,8 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use amane::{
-    Argument, Bus, Canvas, Cap, Center, Color, Column, Image, Media, Parent, Path, Rectangle, Row,
-    ScrollArea, Service, Shape, Stack, Start, Text, Widget,
+    Argument, Bus, Canvas, Cap, Center, Color, Column, Image, Key, Media, Parent, Path, Rectangle,
+    Row, ScrollArea, Service, Shape, Stack, Start, Text, Widget,
 };
 
 use crate::material::{
@@ -21,11 +21,91 @@ use crate::theme::ThemeColors;
 use super::visualizer;
 
 const COVER_SIZE: f32 = 250.0;
+const COVER_DIAMETER: f32 = 192.0;
+const WAVE_RADIUS: f32 = 110.0;
+const WAVE_AMPLITUDE: f32 = 12.0;
 const DETAILS_WIDTH: f32 = 252.0;
 const LYRICS_WIDTH: f32 = 270.0;
 const CONTENT_WIDTH: f32 = 804.0;
 const CONTENT_HEIGHT: f32 = 410.0;
 const COLUMN_GAP: f32 = material_space::LG;
+const LYRICS_SCROLL_ID: &str = "vshell-dashboard-media-lyrics";
+const LYRICS_VIEWPORT_HEIGHT: f32 = 300.0;
+const LYRICS_TEXT_WIDTH: f32 = LYRICS_WIDTH - 2.0 * material_space::LG;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Control {
+    Previous,
+    PlayPause,
+    Next,
+}
+
+impl Control {
+    fn activate(self) {
+        match self {
+            Self::Previous => Media::previous(),
+            Self::PlayPause => Media::play_pause(),
+            Self::Next => Media::next(),
+        }
+    }
+}
+
+pub(super) fn handle_key(key: Key, focus: Option<Control>) -> Option<Control> {
+    if Media::read().active().is_none() {
+        return None;
+    }
+    let current = focus.unwrap_or(Control::PlayPause);
+    match key {
+        Key::Left => Some(match current {
+            Control::Previous | Control::PlayPause => Control::Previous,
+            Control::Next => Control::PlayPause,
+        }),
+        Key::Right => Some(match current {
+            Control::Previous => Control::PlayPause,
+            Control::PlayPause | Control::Next => Control::Next,
+        }),
+        Key::Enter | Key::Space => {
+            current.activate();
+            Some(current)
+        }
+        Key::Up | Key::Down => {
+            let step = material_space::XL * if key == Key::Up { -1.0 } else { 1.0 };
+            scroll_lyrics(step);
+            focus
+        }
+        _ => focus,
+    }
+}
+
+fn plain_lyrics_text(lines: &[LyricLine]) -> Text {
+    let contents = lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Text::new(contents).size(material_type::BODY_SMALL).wrap()
+}
+
+fn scroll_lyrics(step: f32) {
+    let media = Media::read();
+    let Some(player) = media.active() else {
+        return;
+    };
+    let key = lyrics_key(player.title(), player.artist());
+    drop(media);
+    let extras = TrackExtras::read();
+    if extras.lyrics_key != key {
+        return;
+    }
+    let lines = parse_lyrics(&extras.lyrics);
+    if lines.is_empty() || lines.iter().any(|line| line.at.is_some()) {
+        return;
+    }
+    let farthest =
+        (plain_lyrics_text(&lines).height_in(LYRICS_TEXT_WIDTH) - LYRICS_VIEWPORT_HEIGHT).max(0.0);
+    let current = ScrollArea::offset(LYRICS_SCROLL_ID).min(farthest);
+    ScrollArea::set_offset(LYRICS_SCROLL_ID, (current + step).clamp(0.0, farthest));
+}
 
 #[derive(Default)]
 struct TrackExtras {
@@ -130,7 +210,7 @@ pub(super) fn content_size() -> (f32, f32) {
     }
 }
 
-pub(super) fn view(theme: ThemeColors) -> Rectangle {
+pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     let snapshot = {
         let media = Media::read();
         media.active().map(|player| PlayerSnapshot {
@@ -169,8 +249,8 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
     let artwork_path = extras_match.then(|| extras.artwork.clone()).flatten();
     drop(extras);
 
-    let (bars, cava_available) = visualizer::snapshot();
-    let art = artwork_view(theme, artwork_path, bars);
+    let waveform = visualizer::snapshot();
+    let art = artwork_view(theme, artwork_path, waveform.as_ref());
     let cover_column = Rectangle::new()
         .width(COVER_SIZE)
         .height(CONTENT_HEIGHT)
@@ -184,12 +264,12 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
                 Box::new(
                     Text::new(if !player.playing {
                         "VISUALIZADOR PAUSADO"
-                    } else if cava_available {
-                        "VISUALIZADOR DE ÁUDIO"
+                    } else if waveform.is_some() {
+                        "FORMA DE ONDA"
                     } else {
-                        "INSTALE CAVA PARA O ESPECTRO"
+                        "FORMA DE ONDA INDISPONÍVEL"
                     })
-                    .size(9.0)
+                    .size(material::type_size::LABEL_SMALL)
                     .color(theme.muted),
                 ),
             ])
@@ -228,13 +308,17 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
     let time_row = Row::new(vec![
         Box::new(
             Text::new(format_duration(player.position))
-                .size(11.0)
+                .size(material::type_size::LABEL_SMALL)
                 .color(theme.muted),
         ),
-        Box::new(Text::new("/").size(11.0).color(theme.muted)),
+        Box::new(
+            Text::new("/")
+                .size(material::type_size::LABEL_SMALL)
+                .color(theme.muted),
+        ),
         Box::new(
             Text::new(format_duration(player.length))
-                .size(11.0)
+                .size(material::type_size::LABEL_SMALL)
                 .color(theme.muted),
         ),
     ])
@@ -253,19 +337,22 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         Box::new(control_button(
             material::icon::SKIP_PREVIOUS,
             theme,
-            Media::previous,
+            Control::Previous,
+            focus,
             42.0,
         )),
         Box::new(control_button(
             play_pause_icon,
             theme,
-            Media::play_pause,
+            Control::PlayPause,
+            focus,
             48.0,
         )),
         Box::new(control_button(
             material::icon::SKIP_NEXT,
             theme,
-            Media::next,
+            Control::Next,
+            focus,
             42.0,
         )),
     ])
@@ -283,7 +370,11 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         .padding(material_space::LG)
         .child(
             Column::new(vec![
-                Box::new(Text::new("TOCANDO AGORA").size(10.0).color(theme.accent)),
+                Box::new(
+                    Text::new("TOCANDO AGORA")
+                        .size(material::type_size::LABEL_SMALL)
+                        .color(theme.accent),
+                ),
                 Box::new(
                     Text::new(player.title.clone())
                         .size(material_type::TITLE_LARGE)
@@ -292,17 +383,22 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
                 ),
                 Box::new(
                     Text::new(player.artist.clone())
-                        .size(16.0)
+                        .size(material::type_size::BODY_LARGE)
                         .color(theme.muted)
                         .elide(),
                 ),
-                Box::new(Text::new(album).size(13.0).color(theme.accent).elide()),
+                Box::new(
+                    Text::new(album)
+                        .size(material::type_size::BODY_SMALL)
+                        .color(theme.accent)
+                        .elide(),
+                ),
                 Box::new(progress_bar),
                 Box::new(time_row),
                 Box::new(controls),
                 Box::new(
                     Text::new(player.identity)
-                        .size(10.0)
+                        .size(material::type_size::LABEL_SMALL)
                         .color(theme.muted)
                         .elide(),
                 ),
@@ -359,10 +455,10 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
                         Box::new(
                             material_icon(material::icon::MUSIC_OFF, 58.0, theme.accent),
                         ),
-                        Box::new(Text::new("Nenhum player ativo").size(21.0).color(theme.text)),
+                        Box::new(Text::new("Nenhum player ativo").size(material::type_size::TITLE_LARGE).color(theme.text)),
                         Box::new(
                             Text::new("Abra um player compatível com MPRIS para ver capa, controles e letras.")
-                                .size(13.0)
+                                .size(material::type_size::BODY_SMALL)
                                 .color(theme.muted)
                                 .wrap(),
                         ),
@@ -375,55 +471,37 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
         )
 }
 
-fn artwork_view(theme: ThemeColors, artwork: Option<PathBuf>, bars: Vec<u8>) -> Rectangle {
+fn artwork_view(
+    theme: ThemeColors,
+    artwork: Option<PathBuf>,
+    waveform: Option<&visualizer::Waveform>,
+) -> Rectangle {
     let center = COVER_SIZE / 2.0;
-    let radius = COVER_SIZE * 0.455;
-    let inner = COVER_SIZE * 0.395;
-    let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
-    shapes.push(Box::new(
+    let mut shapes: Vec<Box<dyn Shape>> = vec![Box::new(
         Path::new()
-            .arc(center, center, radius, 0.0, 360.0)
-            .stroke(1.4, theme.divider),
-    ));
-
-    let count = bars.len().max(48);
-    for index in 0..count {
-        let value = bars.get(index).copied().unwrap_or(0) as f32 / 100.0;
-        let angle = index as f32 / count as f32 * std::f32::consts::TAU;
-        let outer = inner + 5.0 + value * 19.0;
-        let x1 = center + angle.sin() * inner;
-        let y1 = center - angle.cos() * inner;
-        let x2 = center + angle.sin() * outer;
-        let y2 = center - angle.cos() * outer;
-        if value > 0.01 {
-            shapes.push(Box::new(
-                Path::new()
-                    .move_to(x1, y1)
-                    .line_to(x2, y2)
-                    .stroke(3.0, theme.accent)
-                    .cap(Cap::Round),
-            ));
-        }
+            .arc(center, center, WAVE_RADIUS, 0.0, 360.0)
+            .stroke(1.0, theme.divider),
+    )];
+    if let Some(samples) = waveform {
+        shapes.push(Box::new(
+            waveform_path(samples)
+                .stroke(2.0, theme.accent)
+                .cap(Cap::Round),
+        ));
     }
 
     let visualizer_canvas = Canvas::new()
         .width(COVER_SIZE)
         .height(COVER_SIZE)
         .shapes(shapes);
-    let cover_size = COVER_SIZE * 0.72;
+    let disc = Rectangle::new()
+        .width(COVER_DIAMETER)
+        .height(COVER_DIAMETER)
+        .radius(material_shape::FULL);
     let cover = if let Some(path) = artwork.filter(|path| path.is_file()) {
-        Rectangle::new()
-            .width(cover_size)
-            .height(cover_size)
-            .radius(material_shape::CARD)
-            .clip()
-            .fill(Image::cover(path))
+        disc.fill(Image::cover(path))
     } else {
-        Rectangle::new()
-            .width(cover_size)
-            .height(cover_size)
-            .radius(material_shape::CARD)
-            .fill(theme.button_surface)
+        disc.fill(theme.workspace_group_surface)
             .align_child(Center, Center)
             .child(material_icon(material::icon::ALBUM, 54.0, theme.muted))
     };
@@ -442,8 +520,45 @@ fn artwork_view(theme: ThemeColors, artwork: Option<PathBuf>, bars: Vec<u8>) -> 
         .child(Stack::new(layers).width(Parent).height(Parent))
 }
 
-fn control_button(icon: &'static str, theme: ThemeColors, action: fn(), size: f32) -> Rectangle {
-    Rectangle::new()
+fn waveform_path(samples: &visualizer::Waveform) -> Path {
+    let center = COVER_SIZE / 2.0;
+    let count = samples.len();
+    let points: Vec<_> = samples
+        .iter()
+        .enumerate()
+        .map(|(index, &sample)| {
+            let signal = f32::from(sample) / 50.0;
+            // Boost quiet passages and damp the ends where the time window wraps.
+            let seam = index.min(count - 1 - index) as f32;
+            let taper = (seam / 4.0).min(1.0);
+            let radius =
+                WAVE_RADIUS + signal.signum() * signal.abs().sqrt() * taper * WAVE_AMPLITUDE;
+            let angle = std::f32::consts::PI + index as f32 / count as f32 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            (center + sin * radius, center - cos * radius)
+        })
+        .collect();
+
+    // Curves meet at the midpoint between samples, keeping the trace smooth
+    // around the seam and within the cover and canvas margins.
+    let midpoint = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+    let (start_x, start_y) = midpoint(points[count - 1], points[0]);
+    let mut path = Path::new().move_to(start_x, start_y);
+    for (index, &(x, y)) in points.iter().enumerate() {
+        let (end_x, end_y) = midpoint((x, y), points[(index + 1) % count]);
+        path = path.quad_to(x, y, end_x, end_y);
+    }
+    path.close()
+}
+
+fn control_button(
+    icon: &'static str,
+    theme: ThemeColors,
+    action: Control,
+    focus: Option<Control>,
+    size: f32,
+) -> Rectangle {
+    let button = Rectangle::new()
         .width(size)
         .height(size)
         .radius(size / 2.0)
@@ -455,7 +570,12 @@ fn control_button(icon: &'static str, theme: ThemeColors, action: fn(), size: f3
             if size > 44.0 { 24.0 } else { 20.0 },
             theme.text,
         ))
-        .on_click(move |_| action())
+        .on_click(move |_| action.activate());
+    if focus == Some(action) {
+        button.border(2.0, theme.accent)
+    } else {
+        button
+    }
 }
 
 fn format_duration(duration: Duration) -> String {
@@ -546,7 +666,12 @@ fn lyrics_panel(
                     30.0,
                     theme.muted,
                 )),
-                Box::new(Text::new(message).size(13.0).color(theme.muted).wrap()),
+                Box::new(
+                    Text::new(message)
+                        .size(material::type_size::BODY_SMALL)
+                        .color(theme.muted)
+                        .wrap(),
+                ),
             ])
             .width(Parent)
             .height(300.0)
@@ -583,18 +708,18 @@ fn lyrics_panel(
                 .justify(Center),
         )
     } else {
-        let text = lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = plain_lyrics_text(&lines).color(theme.text);
+        let text_height = text.height_in(LYRICS_TEXT_WIDTH);
         Box::new(
             ScrollArea::new(
-                "vshell-dashboard-media-lyrics",
-                Text::new(text).size(13.0).color(theme.text).wrap(),
+                LYRICS_SCROLL_ID,
+                Rectangle::new()
+                    .width(Parent)
+                    .height(text_height)
+                    .child(text),
             )
             .width(Parent)
-            .height(300.0),
+            .height(LYRICS_VIEWPORT_HEIGHT),
         )
     };
 
@@ -609,10 +734,14 @@ fn lyrics_panel(
                 Box::new(
                     Row::new(vec![
                         Box::new(material_icon(material::icon::LYRICS, 17.0, theme.accent)),
-                        Box::new(Text::new("LETRAS").size(12.0).color(theme.text)),
+                        Box::new(
+                            Text::new("LETRAS")
+                                .size(material::type_size::LABEL_MEDIUM)
+                                .color(theme.text),
+                        ),
                         Box::new(
                             Text::new(source.to_owned())
-                                .size(9.0)
+                                .size(material::type_size::LABEL_SMALL)
                                 .color(theme.muted)
                                 .elide(),
                         ),

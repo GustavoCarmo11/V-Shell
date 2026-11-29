@@ -2,16 +2,14 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::material::motion as material_motion;
 use amane::{Service, request_frame};
 
-// Previous Waybar CSS:
-// transition: all 0.3s cubic-bezier(.55, -.04, .3, 1.44);
-// Each workspace button now morphs independently with this same timing curve.
-const WORKSPACE_DURATION: Duration = Duration::from_millis(300);
-const BEZIER_X1: f32 = 0.55;
-const BEZIER_Y1: f32 = -0.04;
-const BEZIER_X2: f32 = 0.30;
-const BEZIER_Y2: f32 = 1.44;
+// Each workspace pill uses the shared M3 expressive spatial spring.
+const WORKSPACE_OMEGA: f32 = material_motion::WORKSPACE_OMEGA;
+const WORKSPACE_DAMPING: f32 = material_motion::WORKSPACE_DAMPING;
+const WORKSPACE_REST_DELTA: f32 = 0.001;
+const WORKSPACE_REST_SPEED: f32 = 0.02;
 
 // The special-workspace transition remains a restrained physical spring.
 const SPECIAL_OMEGA: f32 = 17.0;
@@ -40,104 +38,6 @@ struct ScalarSample {
     position: f32,
     velocity: f32,
     settled: bool,
-}
-
-/// A CSS-compatible per-workspace style transition.
-///
-/// The old active button shrinks to a circle while the new active button grows
-/// into a capsule. Re-targeting starts from the currently rendered progress,
-/// so rapid workspace changes do not snap back to either endpoint.
-struct BezierTrack {
-    start: f32,
-    target: f32,
-    started: Instant,
-}
-
-impl BezierTrack {
-    fn resting(value: f32) -> Self {
-        Self {
-            start: value,
-            target: value,
-            started: Instant::now(),
-        }
-    }
-
-    fn retarget(&mut self, target: f32) -> bool {
-        if !target.is_finite() || (target - self.target).abs() < 0.001 {
-            return false;
-        }
-
-        self.start = self.sample().position;
-        self.target = target;
-        self.started = Instant::now();
-        true
-    }
-
-    fn sample(&self) -> ScalarSample {
-        if (self.target - self.start).abs() < 0.001 {
-            return ScalarSample {
-                position: self.target,
-                velocity: 0.0,
-                settled: true,
-            };
-        }
-
-        let elapsed = self.started.elapsed();
-        let duration = WORKSPACE_DURATION.as_secs_f32();
-        let progress = (elapsed.as_secs_f32() / duration).clamp(0.0, 1.0);
-
-        if progress >= 1.0 {
-            return ScalarSample {
-                position: self.target,
-                velocity: 0.0,
-                settled: true,
-            };
-        }
-
-        let (eased, slope) = css_cubic_bezier(progress);
-        let delta = self.target - self.start;
-
-        ScalarSample {
-            position: self.start + delta * eased,
-            velocity: delta * slope / duration,
-            settled: false,
-        }
-    }
-}
-
-fn bezier_component(t: f32, p1: f32, p2: f32) -> f32 {
-    let inverse = 1.0 - t;
-    3.0 * inverse * inverse * t * p1 + 3.0 * inverse * t * t * p2 + t * t * t
-}
-
-fn bezier_derivative(t: f32, p1: f32, p2: f32) -> f32 {
-    let inverse = 1.0 - t;
-    3.0 * inverse * inverse * p1 + 6.0 * inverse * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
-}
-
-/// Returns eased progress and dy/dx for cubic-bezier(.55, -.04, .3, 1.44).
-/// Bisection solves x(t) because the CSS curve is parameterized by x, not t.
-fn css_cubic_bezier(progress: f32) -> (f32, f32) {
-    let mut low = 0.0;
-    let mut high = 1.0;
-
-    for _ in 0..18 {
-        let middle = (low + high) * 0.5;
-        let x = bezier_component(middle, BEZIER_X1, BEZIER_X2);
-        if x < progress {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-
-    let t = (low + high) * 0.5;
-    let y = bezier_component(t, BEZIER_Y1, BEZIER_Y2);
-    let dx = bezier_derivative(t, BEZIER_X1, BEZIER_X2);
-    let dy = bezier_derivative(t, BEZIER_Y1, BEZIER_Y2);
-    let slope = if dx.abs() > 0.0001 { dy / dx } else { 0.0 };
-
-    (y, slope)
 }
 
 struct SpringTrack {
@@ -240,7 +140,7 @@ struct WorkspaceTransition {
     group_height: SpringTrack,
     // Keyed by the stable Hyprland workspace ID. The filtered list's position
     // is not stable when workspaces appear or disappear.
-    workspaces: HashMap<String, BezierTrack>,
+    workspaces: HashMap<String, SpringTrack>,
     special: SpringTrack,
     special_active: bool,
     special_started: Option<Instant>,
@@ -268,7 +168,16 @@ impl WorkspaceTransition {
                         0.0
                     };
 
-                (workspace_id.clone(), BezierTrack::resting(progress))
+                (
+                    workspace_id.clone(),
+                    SpringTrack::resting(
+                        progress,
+                        WORKSPACE_OMEGA,
+                        WORKSPACE_DAMPING,
+                        WORKSPACE_REST_DELTA,
+                        WORKSPACE_REST_SPEED,
+                    ),
+                )
             })
             .collect();
 
@@ -326,7 +235,13 @@ impl WorkspaceTransition {
         // it directly at its target made the active capsule appear abruptly.
         for workspace_id in workspace_ids {
             if !self.workspaces.contains_key(workspace_id) {
-                let mut track = BezierTrack::resting(0.0);
+                let mut track = SpringTrack::resting(
+                    0.0,
+                    WORKSPACE_OMEGA,
+                    WORKSPACE_DAMPING,
+                    WORKSPACE_REST_DELTA,
+                    WORKSPACE_REST_SPEED,
+                );
                 let target =
                     if !special_active && active_workspace_id == Some(workspace_id.as_str()) {
                         1.0
@@ -419,7 +334,7 @@ impl Service for WorkspaceMotionService {
     fn listen() {}
 }
 
-/// Drives independent CSS-style workspace transitions for every monitor.
+/// Drives independent Material 3 spring transitions for every monitor.
 pub struct WorkspaceMotion;
 
 impl WorkspaceMotion {
@@ -491,7 +406,7 @@ impl WorkspaceMotion {
     }
 
     /// Returns the current active-state progress for a workspace (0..1, with
-    /// the CSS curve's small overshoot retained for the shape interpolation).
+    /// the spring's restrained overshoot retained for shape interpolation).
     pub fn workspace_progress(output: &str, workspace_id: &str) -> f32 {
         let service = WorkspaceMotionService::read();
         let outputs = service

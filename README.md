@@ -1,4 +1,19 @@
-# V-Shell rail compile fix
+# V-Shell
+
+## Atalhos no Hyprland
+
+No `hyprland.lua`, associe as teclas às ações IPC do V-Shell. Se essas teclas já estiverem associadas a outro shell, substitua as entradas existentes.
+
+```lua
+hl.bind("SUPER + R", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-launcher"))
+hl.bind("SUPER + K", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-dashboard"))
+```
+
+- **Launcher** — digite para buscar, use ↑/↓ para selecionar e Enter para abrir.
+- **Dashboard** — Tab alterna as seções. Em Música, ←/→ selecionam os controles de reprodução e ↑/↓ rolam as letras sem sincronização. Em Wallpapers, ←/→ escolhem uma imagem e ↑/↓ alternam entre a atualização da biblioteca e o carrossel. Enter ou Espaço aciona a seleção.
+- **Esc** fecha o painel aberto e devolve o foco ao compositor.
+
+## V-Shell rail compile fix
 
 This patch fixes the two Rust errors shown by `amane dev` after the rail update.
 

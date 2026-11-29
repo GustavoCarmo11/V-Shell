@@ -15,7 +15,7 @@ use crate::theme::Theme;
 // --------------------------------------------------
 
 const MAX_CACHE_ENTRIES: usize = 3;
-const CROSSFADE_DURATION: Duration = Duration::from_millis(750);
+const CROSSFADE_DURATION: Duration = crate::material::motion::EFFECTS_SLOW;
 
 // --------------------------------------------------
 // WALLPAPER SERVICE

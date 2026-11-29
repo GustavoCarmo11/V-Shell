@@ -46,23 +46,18 @@ pub struct LauncherState;
 
 impl LauncherState {
     pub fn open() {
+        crate::status_popouts::clear_wifi_focus();
         Motion::open(PanelId::Launcher);
     }
 
     pub fn close() {
         // Do not leave the hidden Launcher search field consuming keyboard input.
-        TextInput::clear_focus(SEARCH_ID);
+        Self::clear_focus();
         Motion::close(PanelId::Launcher);
     }
 
-    /// The Launcher is hover-latched: leaving its bounds does not dismiss it.
-    /// It stays open until an outside click or an explicit close action.
-    pub fn hover_area(widget: Rectangle) -> Rectangle {
-        widget.on_hover(|inside| {
-            if inside {
-                Motion::open(PanelId::Launcher);
-            }
-        })
+    pub fn clear_focus() {
+        TextInput::clear_focus(SEARCH_ID);
     }
 
     pub fn is_open() -> bool {
@@ -208,7 +203,11 @@ impl LauncherState {
                         .width(Parent)
                         .height(LIST_HEIGHT)
                         .align_child(Center, Center)
-                        .child(Text::new(message).size(14.0).color(theme.muted)),
+                        .child(
+                            Text::new(message)
+                                .size(material::type_size::BODY_MEDIUM)
+                                .color(theme.muted),
+                        ),
                 )
             } else {
                 // Only build rows inside the current viewport. The previous
@@ -365,7 +364,7 @@ fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool) -> Rectangle {
     if let Some(description) = description.filter(|value| !value.trim().is_empty()) {
         text_items.push(Box::new(
             Text::new(compact_name(&description, 84))
-                .size(12.0)
+                .size(material::type_size::LABEL_MEDIUM)
                 .color(theme.muted),
         ));
     }

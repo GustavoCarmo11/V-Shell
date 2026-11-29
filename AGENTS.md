@@ -2,7 +2,7 @@
 
 ## Project Overview and Technologies
 
-V-Shell is a Caelestia-inspired Rust Wayland shell built with Amane, Vello/WGPU and GLSL; it integrates with Hyprland IPC. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. `cava` optionally visualizes audio; `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
+V-Shell is a Caelestia-inspired Rust Wayland shell built with Amane, Vello/WGPU and GLSL; it integrates with Hyprland IPC. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. The optional waveform uses `cava` 1.0 or newer. `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
 
 ## Structure and Architecture
 
@@ -30,7 +30,7 @@ After Amane generates the root manifest, run `cargo fmt`, `cargo fmt --check`, o
 
 ## Code Style and Naming
 
-Follow `rustfmt` defaults. Use `snake_case` for functions, modules and files; `UpperCamelCase` for types and traits; and `UPPER_SNAKE_CASE` for constants. Base UI components on Material Design 3: use shared color roles, shape, spacing, typography and icon tokens from `src/material.rs` instead of introducing arbitrary values. Keep changes within the relevant module and reuse shared motion and theme behavior where applicable.
+Follow `rustfmt` defaults. Use `snake_case` for functions, modules and files; `UpperCamelCase` for types and traits; and `UPPER_SNAKE_CASE` for constants. Material Design 3 is the shell-wide UI baseline: use shared color roles, shape, spacing, typography, component metrics, Material Symbols and motion tokens from `src/material.rs`. Prefer existing M3 buttons, cards, lists, segmented controls, switches and sliders; avoid one-off style values or raw icon glyphs. Use surface-container color roles for tonal elevation in the merged GLSL shell rather than adding unrelated shadows. Keep layout geometry local when it describes content sizing, and keep state changes separate from rendering. Retarget spatial motion with shared springs; use non-overshooting effects motion for color and opacity. Keep changes within the relevant module and reuse shared theme and motion behavior.
 
 ## Security and Change Practices
 

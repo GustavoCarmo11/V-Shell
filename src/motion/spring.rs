@@ -12,6 +12,18 @@ pub struct SpringConfig {
 }
 
 impl SpringConfig {
+    /// Material 3 fast spatial response for compact interactive controls.
+    pub const fn component() -> Self {
+        Self {
+            stiffness: crate::material::motion::CONTROL_STIFFNESS,
+            damping: crate::material::motion::CONTROL_DAMPING,
+            mass: 1.0,
+            rest_delta: 0.02,
+            rest_speed: 0.2,
+            max_duration: crate::material::motion::SPATIAL_FAST,
+        }
+    }
+
     /// Responsive opening motion with a restrained overshoot.
     pub const fn panel_open() -> Self {
         Self {

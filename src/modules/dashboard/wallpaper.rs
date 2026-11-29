@@ -98,7 +98,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
             ])
             .width(Parent)
             .height(Parent)
-            .gap(12.0)
+            .gap(material_space::MD)
             .justify(SpaceBetween),
         )
 }
@@ -115,29 +115,28 @@ fn header(files: &[PathBuf], selected_index: usize, theme: ThemeColors) -> Recta
     };
 
     let title = Column::new(vec![
-        Box::new(Text::new("PAPÉIS DE PAREDE").size(13.0).color(theme.text)),
-        Box::new(Text::new(directory_label).size(10.0).color(theme.muted).elide()),
+        Box::new(Text::new("PAPÉIS DE PAREDE").size(material::type_size::BODY_SMALL).color(theme.text)),
+        Box::new(Text::new(directory_label).size(material::type_size::LABEL_SMALL).color(theme.muted).elide()),
     ])
-    .gap(3.0)
+    .gap(material_space::XS)
     .justify(Center);
 
     let counter = Text::new(format!("{:02} / {:02}", selected_index + 1, files.len()))
-        .size(12.0)
+        .size(material::type_size::LABEL_MEDIUM)
         .color(theme.muted);
 
     let refresh = Rectangle::new()
         .width(34.0)
         .height(34.0)
-        .radius(12.0)
+        .radius(material_shape::CONTROL)
         .fill(theme.button_surface)
         .cursor(Pointer)
         .align_child(Center, Center)
-        .child(
-            Text::new("\u{e5d5}")
-                .font("Material Symbols Rounded")
-                .size(18.0)
-                .color(theme.muted),
-        )
+        .child(crate::material::icon(
+            material::icon::REFRESH,
+            material::component::ICON,
+            theme.muted,
+        ))
         .on_click(|_| {
             let count = WallpaperService::refresh();
             let current = WallpaperService::current();
@@ -161,7 +160,7 @@ fn header(files: &[PathBuf], selected_index: usize, theme: ThemeColors) -> Recta
             ])
             .width(Parent)
             .height(Parent)
-            .gap(12.0)
+            .gap(material_space::MD)
             .align(Center)
             .justify(SpaceBetween),
         )
@@ -281,12 +280,12 @@ fn wallpaper_card(
         .opacity(0.98)
         .translate(0.0, height - 34.0)
         .align_child(Center, Center)
-        .child(Text::new(label).size(10.0).color(theme.text).elide());
+        .child(Text::new(label).size(material::type_size::LABEL_SMALL).color(theme.text).elide());
 
     let image = Rectangle::new()
         .width(width)
         .height(height)
-        .radius(20.0)
+        .radius(material_shape::PANEL)
         .clip()
         .fill(Image::cover(source.as_str()))
         .child(Stack::new(vec![Box::new(overlay)]))
@@ -297,9 +296,9 @@ fn wallpaper_card(
         Rectangle::new()
             .width(width + 6.0)
             .height(height + 6.0)
-            .radius(24.0)
+            .radius(material_shape::PANEL)
             .fill(theme.accent)
-            .padding(3.0)
+            .padding(material_space::XS)
             .child(image)
     } else {
         image.opacity(0.76)
@@ -328,7 +327,7 @@ fn footer(
     let apply = Rectangle::new()
         .width(126.0)
         .height(40.0)
-        .radius(14.0)
+        .radius(material_shape::CARD)
         .fill(if is_current {
             theme.button_surface
         } else {
@@ -338,7 +337,7 @@ fn footer(
         .align_child(Center, Center)
         .child(
             Text::new(if is_current { "EM USO" } else { "APLICAR" })
-                .size(11.0)
+                .size(material::type_size::LABEL_SMALL)
                 .color(if is_current {
                     theme.muted
                 } else {
@@ -356,7 +355,7 @@ fn footer(
     let next = navigation_button("\u{e5cc}", theme, || move_selection(1));
     let controls = Row::new(vec![Box::new(previous), Box::new(next), Box::new(apply)])
         .height(40.0)
-        .gap(8.0)
+        .gap(material_space::SM)
         .align(Center);
 
     Rectangle::new()
@@ -366,21 +365,21 @@ fn footer(
         .child(
             Row::new(vec![
                 Box::new(Column::new(vec![
-                    Box::new(Text::new(filename).size(14.0).color(theme.text).elide()),
-                    Box::new(Text::new(status).size(10.0).color(theme.muted).elide()),
+                    Box::new(Text::new(filename).size(material::type_size::BODY_MEDIUM).color(theme.text).elide()),
+                    Box::new(Text::new(status).size(material::type_size::LABEL_SMALL).color(theme.muted).elide()),
                     Box::new(
                         Text::new(format!("{:02} / {:02}", selected_index + 1, total))
-                            .size(9.0)
+                            .size(material::type_size::LABEL_SMALL)
                             .color(theme.muted),
                     ),
                 ])
-                .gap(2.0)
+                .gap(material_space::XS)
                 .justify(Center)),
                 Box::new(controls),
             ])
             .width(Parent)
             .height(Parent)
-            .gap(12.0)
+            .gap(material_space::MD)
             .align(Center)
             .justify(SpaceBetween),
         )
@@ -394,14 +393,14 @@ fn navigation_button(
     Rectangle::new()
         .width(40.0)
         .height(40.0)
-        .radius(13.0)
+        .radius(material_shape::CARD)
         .fill(theme.button_surface)
         .cursor(Pointer)
         .align_child(Center, Center)
         .child(
             Text::new(icon)
-                .font("Material Symbols Rounded")
-                .size(19.0)
+                .font(material::ICON_FONT)
+                .size(material::component::ICON)
                 .color(theme.text),
         )
         .on_click(move |_| action())
@@ -432,11 +431,11 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
     let refresh = Rectangle::new()
         .width(130.0)
         .height(40.0)
-        .radius(14.0)
+        .radius(material_shape::CARD)
         .fill(theme.active_surface)
         .cursor(Pointer)
         .align_child(Center, Center)
-        .child(Text::new("ATUALIZAR").size(11.0).color(theme.active_text))
+        .child(Text::new("ATUALIZAR").size(material::type_size::LABEL_SMALL).color(theme.active_text))
         .on_click(|_| {
             WallpaperService::refresh();
         });
@@ -448,20 +447,19 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
         .align_child(Center, Center)
         .child(
             Column::new(vec![
-                Box::new(
-                    Text::new("\u{e1bc}")
-                        .font("Material Symbols Rounded")
-                        .size(44.0)
-                        .color(theme.muted),
-                ),
-                Box::new(Text::new("Nenhum wallpaper disponível").size(18.0).color(theme.text)),
-                Box::new(Text::new(message).size(11.0).color(theme.muted).elide()),
+                Box::new(crate::material::icon(
+                    material::icon::WALLPAPER,
+                    material::component::ICON_LARGE,
+                    theme.muted,
+                )),
+                Box::new(Text::new("Nenhum wallpaper disponível").size(material::type_size::TITLE_MEDIUM).color(theme.text)),
+                Box::new(Text::new(message).size(material::type_size::LABEL_SMALL).color(theme.muted).elide()),
                 Box::new(refresh),
             ])
             .width(Parent)
             .align(Center)
             .justify(Center)
-            .gap(12.0),
+            .gap(material_space::MD),
         )
 }
 
