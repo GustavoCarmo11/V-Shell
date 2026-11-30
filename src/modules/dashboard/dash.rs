@@ -9,13 +9,15 @@ use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
     type_size as material_type,
 };
-use crate::theme::ThemeColors;
+use crate::theme::{SurfaceLayer, ThemeColors};
 
-const CONTENT_WIDTH: f32 = 694.0;
-const CONTENT_HEIGHT: f32 = 390.0;
-const LEFT_COLUMN_WIDTH: f32 = 240.0;
-const CALENDAR_WIDTH: f32 = 438.0;
+const CONTENT_HEIGHT: f32 = 448.0;
+const LEFT_COLUMN_WIDTH: f32 = 276.0;
+const CALENDAR_WIDTH: f32 = 520.0;
 const CARD_GAP: f32 = material_space::LG;
+const CONTENT_WIDTH: f32 = LEFT_COLUMN_WIDTH + CARD_GAP + CALENDAR_WIDTH;
+const PROFILE_HEIGHT: f32 = 204.0;
+const CLOCK_HEIGHT: f32 = CONTENT_HEIGHT - PROFILE_HEIGHT - CARD_GAP;
 
 #[derive(Clone, PartialEq, Eq)]
 struct DateClock {
@@ -159,7 +161,7 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
 
     Rectangle::new()
         .width(LEFT_COLUMN_WIDTH)
-        .height(180.0)
+        .height(PROFILE_HEIGHT)
         .radius(material_shape::CARD)
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
@@ -185,7 +187,7 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
                                 .color(theme.muted),
                         ),
                     ])
-                    .width(84.0)
+                    .width(Parent)
                     .height(Parent)
                     .gap(material_space::SM)
                     .align(Start)
@@ -203,7 +205,7 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
 fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
     Rectangle::new()
         .width(LEFT_COLUMN_WIDTH)
-        .height(194.0)
+        .height(CLOCK_HEIGHT)
         .radius(material_shape::CARD)
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
@@ -260,9 +262,11 @@ fn profile_image() -> Option<Rectangle> {
 }
 
 fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangle {
-    const CELL_WIDTH: f32 = 55.0;
-    const CELL_HEIGHT: f32 = 40.0;
-    const GRID_GAP: f32 = 2.0;
+    const GRID_GAP: f32 = material_space::XS;
+    const WEEKDAY_HEIGHT: f32 = 24.0;
+    const CELL_WIDTH: f32 = (CALENDAR_WIDTH - 2.0 * material_space::LG - 6.0 * GRID_GAP) / 7.0;
+    const CELL_HEIGHT: f32 = 48.0;
+    const GRID_HEIGHT: f32 = WEEKDAY_HEIGHT + 6.0 * (CELL_HEIGHT + GRID_GAP);
 
     let mut rows: Vec<Box<dyn Widget>> = Vec::new();
     let weekdays = ["D", "S", "T", "Q", "Q", "S", "S"];
@@ -272,7 +276,7 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
             Box::new(
                 Rectangle::new()
                     .width(CELL_WIDTH)
-                    .height(24.0)
+                    .height(WEEKDAY_HEIGHT)
                     .align_child(Center, Center)
                     .child(
                         Text::new(*day)
@@ -285,7 +289,7 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
     rows.push(Box::new(
         Row::new(weekday_cells)
             .width(Parent)
-            .height(24.0)
+            .height(WEEKDAY_HEIGHT)
             .gap(GRID_GAP)
             .align(Center)
             .justify(Start),
@@ -339,7 +343,7 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
         .width(CALENDAR_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::PANEL)
-        .fill(super::card_surface(theme))
+        .fill(theme.surface(SurfaceLayer::DashboardCalendar))
         .padding(material_space::LG)
         .child(
             Column::new(vec![
@@ -351,8 +355,8 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
                 Box::new(
                     Column::new(rows)
                         .width(Parent)
-                        .height(288.0)
-                        .gap(material_space::XS)
+                        .height(GRID_HEIGHT)
+                        .gap(GRID_GAP)
                         .align(Start)
                         .justify(Start),
                 ),

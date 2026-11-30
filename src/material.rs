@@ -145,10 +145,12 @@ pub mod component {
     pub const SLIDER_CONTROL_HEIGHT: f32 = 40.0;
 }
 
-pub const GLASS_SURFACE_OPACITY: f32 = 0.90;
-
-pub fn with_alpha(color: Color, alpha: u8) -> Color {
-    Color::rgba(color.red(), color.green(), color.blue(), alpha)
+pub mod opacity {
+    pub const SHELL: u8 = 230;
+    pub const WORKSPACES: u8 = 255;
+    pub const STATUS_ICONS: u8 = 218;
+    pub const DASHBOARD_CARD: u8 = 230;
+    pub const DASHBOARD_CALENDAR: u8 = 213;
 }
 
 #[allow(dead_code)] // Tokens are consumed as components adopt the shared motion system.

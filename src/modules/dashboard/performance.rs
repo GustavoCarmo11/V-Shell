@@ -14,11 +14,14 @@ use crate::material::{
 };
 use crate::theme::ThemeColors;
 
-const MAIN_WIDTH: f32 = 532.0;
-const BATTERY_WIDTH: f32 = 146.0;
-const CONTENT_WIDTH: f32 = 694.0;
-const CONTENT_HEIGHT: f32 = 326.0;
+const MAIN_WIDTH: f32 = 628.0;
+const BATTERY_WIDTH: f32 = 176.0;
+const COLUMN_GAP: f32 = material_space::LG;
 const ROW_GAP: f32 = material_space::MD;
+const HERO_HEIGHT: f32 = 200.0;
+const METRIC_HEIGHT: f32 = 188.0;
+const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
+const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
 
 #[derive(Default, Clone, PartialEq, Eq)]
 struct HardwareStats {
@@ -190,7 +193,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
 
     let main_top = Row::new(vec![Box::new(cpu_card), Box::new(temperature_card)])
         .width(MAIN_WIDTH)
-        .height(164.0)
+        .height(HERO_HEIGHT)
         .gap(material_space::MD)
         .align(Start)
         .justify(Start);
@@ -219,7 +222,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         )),
     ])
     .width(MAIN_WIDTH)
-    .height(150.0)
+    .height(METRIC_HEIGHT)
     .gap(material_space::MD)
     .align(Start)
     .justify(Start);
@@ -241,7 +244,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
             Row::new(vec![Box::new(main_column), Box::new(battery_card)])
                 .width(CONTENT_WIDTH)
                 .height(CONTENT_HEIGHT)
-                .gap(material_space::LG)
+                .gap(COLUMN_GAP)
                 .align(Start)
                 .justify(Start),
         )
@@ -256,15 +259,14 @@ fn hero_card(
     accent: Color,
     theme: ThemeColors,
 ) -> Rectangle {
-    const CARD_WIDTH: f32 = 260.0;
-    const CARD_HEIGHT: f32 = 164.0;
-    const INNER_WIDTH: f32 = CARD_WIDTH - 32.0;
+    const CARD_WIDTH: f32 = (MAIN_WIDTH - material_space::MD) / 2.0;
+    const INNER_WIDTH: f32 = CARD_WIDTH - 2.0 * material_space::LG;
 
     let progress_bar = progress_bar(progress, INNER_WIDTH, accent, theme.divider);
 
     Rectangle::new()
         .width(CARD_WIDTH)
-        .height(CARD_HEIGHT)
+        .height(HERO_HEIGHT)
         .radius(material_shape::CARD)
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
@@ -314,12 +316,11 @@ fn small_metric_card(
     detail: &str,
     theme: ThemeColors,
 ) -> Rectangle {
-    const CARD_WIDTH: f32 = 169.33;
-    const CARD_HEIGHT: f32 = 150.0;
+    const CARD_WIDTH: f32 = (MAIN_WIDTH - 2.0 * material_space::MD) / 3.0;
 
     Rectangle::new()
         .width(CARD_WIDTH)
-        .height(CARD_HEIGHT)
+        .height(METRIC_HEIGHT)
         .radius(material_shape::CARD)
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
@@ -389,8 +390,8 @@ fn battery_tank_card(
     full: bool,
     theme: ThemeColors,
 ) -> Rectangle {
-    const GAUGE_WIDTH: f32 = 88.0;
-    const GAUGE_HEIGHT: f32 = 154.0;
+    const GAUGE_WIDTH: f32 = 104.0;
+    const GAUGE_HEIGHT: f32 = 192.0;
 
     let percent = if present {
         percentage.clamp(0.0, 100.0) / 100.0

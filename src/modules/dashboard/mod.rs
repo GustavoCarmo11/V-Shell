@@ -18,12 +18,12 @@ use amane::{
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
 };
-use crate::theme::ThemeColors;
+use crate::theme::{SurfaceLayer, ThemeColors};
 
 pub use size_motion::{sample as dashboard_size_sample, set_target as set_dashboard_size_target};
 
 fn card_surface(theme: ThemeColors) -> Color {
-    material::with_alpha(theme.button_surface, 230)
+    theme.surface(SurfaceLayer::DashboardCard)
 }
 
 // Material 3 Navigation Rail's standard indicator width.

@@ -12,12 +12,13 @@ use crate::material::{
 use crate::theme::ThemeColors;
 use crate::wallpaper::WallpaperService;
 
-const CONTENT_WIDTH: f32 = 820.0;
-const CONTENT_HEIGHT: f32 = 410.0;
-const SIDE_CARD_WIDTH: f32 = 205.0;
-const SIDE_CARD_HEIGHT: f32 = 132.0;
-const SELECTED_CARD_WIDTH: f32 = 338.0;
-const SELECTED_CARD_HEIGHT: f32 = 216.0;
+const CONTENT_WIDTH: f32 = 912.0;
+const CONTENT_HEIGHT: f32 = 476.0;
+const HEADER_HEIGHT: f32 = 38.0;
+const SIDE_CARD_WIDTH: f32 = 226.0;
+const SIDE_CARD_HEIGHT: f32 = 144.0;
+const SELECTED_CARD_WIDTH: f32 = 400.0;
+const SELECTED_CARD_HEIGHT: f32 = 256.0;
 const CARD_GAP: f32 = material_space::MD;
 
 #[derive(Default)]
@@ -183,7 +184,7 @@ fn header(
 
     Rectangle::new()
         .width(CONTENT_WIDTH)
-        .height(38.0)
+        .height(HEADER_HEIGHT)
         .fill(Color::TRANSPARENT)
         .child(
             Row::new(vec![Box::new(title), Box::new(counter), Box::new(refresh)])
@@ -264,12 +265,9 @@ fn carousel(
         ));
     }
 
-    // Three odd-numbered carousel slots mirror Caelestia's centered picker:
-    // neighbors remain visible on either side of the current candidate.
-
     Rectangle::new()
         .width(CONTENT_WIDTH)
-        .height(SELECTED_CARD_HEIGHT + 20.0)
+        .height(CONTENT_HEIGHT - HEADER_HEIGHT - material_space::MD)
         .fill(Color::TRANSPARENT)
         .child(
             Row::new(cards)

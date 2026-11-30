@@ -2,7 +2,7 @@
 
 ## Project Overview and Technologies
 
-V-Shell is a Caelestia-inspired Rust Wayland shell built with Amane, Vello/WGPU and GLSL; it integrates with Hyprland IPC. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. `cava` supplies the bands for the optional polar audio visualizer. `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
+V-Shell is a Rust Wayland shell built with Amane, Vello/WGPU and GLSL. It integrates with Hyprland IPC and follows Material Design 3. Caelestia is a reference for behavior, while V-Shell defines its own layouts and interactions. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. `cava` supplies the bands for the optional polar audio visualizer. `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
 
 ## Structure and Architecture
 
@@ -11,6 +11,8 @@ V-Shell is a Caelestia-inspired Rust Wayland shell built with Amane, Vello/WGPU 
 Rail status pop-outs share `PanelId::QuickSettings`; keep their animated bounds and deformation uniforms synchronized between `src/status_popouts.rs`, `src/main.rs` and `shaders/shell-frame.frag` so the pop-out remains joined to the shell surface.
 
 `src/right_panels.rs` builds the power menu opened by the rail button or IPC and the volume/brightness controls. Keep their input regions aligned with the shared shader. `src/monitor_brightness.rs` uses backlight for internal panels and optional DDC/CI for external displays. Hyprland blurs the translucent `caelestia-rs-bar` layer.
+
+Use `ThemeColors::surface` for backgrounds with their own alpha. The shell, workspace capsule, status icon capsule, dashboard cards and calendar use separate opacity tokens in `src/material.rs`. The backgrounds are composited in the shared Wayland layer. Apply alpha to the fill so foreground text, icons and controls retain their contrast.
 
 Use Amane widgets for UI and `Service` implementations for reactive state. Keep state updates distinct from rendering. Hyprland events use Unix sockets.
 

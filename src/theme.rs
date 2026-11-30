@@ -12,6 +12,17 @@ pub enum ThemeMode {
     Light,
 }
 
+/// Background surfaces composited in the same Wayland layer. Each has its own
+/// tint and alpha, independent of the opacity of its foreground controls.
+#[derive(Clone, Copy)]
+pub enum SurfaceLayer {
+    Shell,
+    Workspaces,
+    StatusIcons,
+    DashboardCard,
+    DashboardCalendar,
+}
+
 // --------------------------------------------------
 // THEME COLORS
 // --------------------------------------------------
@@ -94,6 +105,19 @@ fn retarget_color(animation: &mut Animation<Color>, target: Color, duration: Dur
 // --------------------------------------------------
 
 impl ThemeColors {
+    pub fn surface(self, layer: SurfaceLayer) -> Color {
+        use crate::material::opacity;
+
+        let (color, alpha) = match layer {
+            SurfaceLayer::Shell => (self.bar_surface, opacity::SHELL),
+            SurfaceLayer::Workspaces => (self.button_surface, opacity::WORKSPACES),
+            SurfaceLayer::StatusIcons => (self.workspace_group_surface, opacity::STATUS_ICONS),
+            SurfaceLayer::DashboardCard => (self.button_surface, opacity::DASHBOARD_CARD),
+            SurfaceLayer::DashboardCalendar => (self.button_surface, opacity::DASHBOARD_CALENDAR),
+        };
+        Color::rgba(color.red(), color.green(), color.blue(), alpha)
+    }
+
     pub fn load(mode: ThemeMode) -> Self {
         let fallback = Self::fallback(mode);
 

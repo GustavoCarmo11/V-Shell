@@ -20,15 +20,17 @@ use crate::theme::ThemeColors;
 
 use super::visualizer;
 
-const COVER_SIZE: f32 = 250.0;
-const COVER_DIAMETER: f32 = 168.0;
+const COVER_SIZE: f32 = 266.0;
+const COVER_DIAMETER: f32 = 184.0;
 const WAVE_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const WAVE_AMPLITUDE: f32 = COVER_SIZE * 0.5 - material_space::XS - WAVE_RADIUS;
-const PLAYER_WIDTH: f32 = 352.0;
-const LYRICS_WIDTH: f32 = 320.0;
+const PLAYER_WIDTH: f32 = 392.0;
+const LYRICS_WIDTH: f32 = 360.0;
 const COLUMN_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = PLAYER_WIDTH + COLUMN_GAP + LYRICS_WIDTH;
-const CONTENT_HEIGHT: f32 = 520.0;
+const CONTENT_HEIGHT: f32 = 552.0;
+const EMPTY_WIDTH: f32 = 688.0;
+const EMPTY_HEIGHT: f32 = 336.0;
 const DETAILS_HEIGHT: f32 =
     CONTENT_HEIGHT - COVER_SIZE - 2.0 * material_space::LG - material_space::SM;
 const LYRICS_HEADER_HEIGHT: f32 = 22.0;
@@ -210,7 +212,7 @@ pub(super) fn content_size() -> (f32, f32) {
         (CONTENT_WIDTH, CONTENT_HEIGHT)
     } else {
         // Keep the empty state compact.
-        (600.0, 276.0)
+        (EMPTY_WIDTH, EMPTY_HEIGHT)
     }
 }
 
@@ -416,14 +418,14 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
 
 fn no_player_view(theme: ThemeColors) -> Rectangle {
     Rectangle::new()
-        .width(600.0)
-        .height(276.0)
+        .width(EMPTY_WIDTH)
+        .height(EMPTY_HEIGHT)
         .fill(Color::TRANSPARENT)
         .align_child(Center, Center)
         .child(
             Rectangle::new()
-                .width(420.0)
-                .height(210.0)
+                .width(480.0)
+                .height(244.0)
                 .radius(material_shape::PANEL)
                 .fill(super::card_surface(theme))
                 .padding(material_space::XL)

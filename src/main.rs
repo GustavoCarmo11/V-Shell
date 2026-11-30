@@ -38,7 +38,7 @@ use rail_clock::RailClock;
 use rail_icons::Slot as RailIconSlot;
 use special_workspace::SpecialWorkspace;
 use status_popouts::{StatusSection, active_section, status_popout, status_trigger};
-use theme::{Theme, ThemeColors, ThemeMode};
+use theme::{SurfaceLayer, Theme, ThemeColors, ThemeMode};
 use wallpaper::WallpaperService;
 use workspace_motion::WorkspaceMotion;
 
@@ -382,7 +382,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    let surface = theme.bar_surface;
+    let surface = theme.surface(SurfaceLayer::Shell);
 
     let shader_values = vec![
         // Rail width, frame thickness, inner-left radius, inner-right radius.
@@ -397,7 +397,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             surface.red() as f32 / 255.0,
             surface.green() as f32 / 255.0,
             surface.blue() as f32 / 255.0,
-            material::GLASS_SURFACE_OPACITY,
+            surface.alpha() as f32 / 255.0,
         ],
         // Dashboard geometry in full-window coordinates.
         [panel_left, panel_top, panel_width, panel_height],
@@ -480,7 +480,8 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .height(Parent)
         .align_child(Center, End)
         .child(
-            LauncherState::panel(theme, render_launcher_apps, launcher_deformation)
+            LauncherState::panel(theme, render_launcher_apps)
+                .transform_matrix(launcher_deformation)
                 .translate(0.0, launcher_translate_y),
         );
 
@@ -678,7 +679,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
                     .width(40.0)
                     .height(Parent)
                     .radius(material_shape::FULL)
-                    .fill(material::with_alpha(theme.button_surface, 255)),
+                    .fill(theme.surface(SurfaceLayer::Workspaces)),
             ),
     ));
 
@@ -822,8 +823,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
         .width(material::component::ICON_BUTTON)
         .height(BOTTOM_ACTIONS_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(theme.workspace_group_surface)
-        .opacity(1.0)
+        .fill(theme.surface(SurfaceLayer::StatusIcons))
         .align_child(Center, Center)
         .child(bottom_actions);
     let bottom_section = Column::new(vec![
