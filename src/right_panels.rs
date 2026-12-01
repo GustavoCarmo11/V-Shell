@@ -7,18 +7,16 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Audio, Blend, Center, Color, Column, InputArea, Key, Monitor, Padding, Parent,
-    Pointer, Rectangle, Service, Stack, Start, Text, Widget, request_frame,
+    Pointer, Rectangle, Service, Stack, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
 use crate::motion::{Motion, PanelId};
 use crate::theme::ThemeColors;
 
-const POWER_BUTTON_SIZE: f32 = 56.0;
-const POWER_WIDTH: f32 = POWER_BUTTON_SIZE + space::LG + space::XS;
-const POWER_HEIGHT: f32 = 2.0 * space::LG
-    + POWER_ACTIONS.len() as f32 * POWER_BUTTON_SIZE
-    + (POWER_ACTIONS.len() - 1) as f32 * space::MD;
+const POWER_BUTTON_SIZE: f32 = 48.0;
+const POWER_WIDTH: f32 = 104.0;
+const POWER_HEIGHT: f32 = 332.0;
 
 const POWER_ACTIONS: [PowerAction; 4] = [
     PowerAction {
@@ -93,12 +91,12 @@ impl PowerAction {
         });
     }
 }
-const SLIDER_WIDTH: f32 = 36.0;
-const SLIDER_HEIGHT: f32 = 112.0;
+const SLIDER_WIDTH: f32 = 30.0;
+const SLIDER_HEIGHT: f32 = 140.0;
 const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
-const HIDE_DELAY: Duration = Duration::from_secs(2);
+const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(1800);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Levels {
@@ -193,12 +191,11 @@ struct SliderView {
 }
 
 struct ControlState {
-    muted: bool,
     brightness_available: bool,
     volume: SliderState,
     brightness: SliderState,
-    hide_at: Instant,
     hovered: bool,
+    feedback_until: Option<Instant>,
     reveal: Animation<f32>,
 }
 
@@ -206,38 +203,52 @@ impl ControlState {
     fn new(levels: Levels, now: Instant) -> Self {
         let brightness = levels.brightness.unwrap_or_default();
         Self {
-            muted: levels.muted,
             brightness_available: levels.brightness.is_some(),
             volume: SliderState::new(levels.volume, volume_icon(levels.volume, levels.muted), now),
             brightness: SliderState::new(brightness, brightness_icon(brightness), now),
-            hide_at: now,
             hovered: false,
+            feedback_until: None,
             reveal: Animation::new(0.0).duration(material::motion::SPATIAL_DEFAULT),
         }
     }
 
     fn update(&mut self, levels: Levels, now: Instant, power_visible: bool) {
-        if self.volume.sync(levels.volume, now) || self.muted != levels.muted {
-            self.hide_at = now + HIDE_DELAY;
-        }
-        self.muted = levels.muted;
+        self.volume.sync(levels.volume, now);
         self.volume
-            .set_glyph(volume_icon(self.volume.target, self.muted));
+            .set_glyph(volume_icon(self.volume.target, levels.muted));
 
         if let Some(level) = levels.brightness {
-            if self.brightness.sync(level, now) && self.brightness_available {
-                self.hide_at = now + HIDE_DELAY;
-            }
+            self.brightness.sync(level, now);
             self.brightness
                 .set_glyph(brightness_icon(self.brightness.target));
         }
         self.brightness_available = levels.brightness.is_some();
 
-        let visible = !power_visible && (self.hovered || now < self.hide_at);
-        self.reveal.to(if visible { 1.0 } else { 0.0 });
-        if visible && !self.hovered {
+        if power_visible {
+            self.hovered = false;
+        }
+        if power_visible || self.feedback_until.is_some_and(|deadline| now >= deadline) {
+            self.feedback_until = None;
+        }
+        let showing_feedback = self.feedback_until.is_some();
+        self.reveal.to(if self.hovered || showing_feedback {
+            1.0
+        } else {
+            0.0
+        });
+        if showing_feedback && !self.hovered {
             request_frame();
         }
+    }
+
+    fn show_feedback(&mut self, controller: Controller, now: Instant) {
+        let slider = match controller {
+            Controller::Volume => &mut self.volume,
+            Controller::Brightness => &mut self.brightness,
+        };
+        slider.pending_until = None;
+        slider.show_until = now + Duration::from_millis(750);
+        self.feedback_until = Some(now + MEDIA_FEEDBACK_DURATION);
     }
 }
 
@@ -288,7 +299,6 @@ fn adjust_slider(output: &str, controller: Controller, input: SliderInput) {
         return;
     }
     slider.pending_until = Some(now + Duration::from_secs(2));
-    state.hide_at = now + HIDE_DELAY;
     drop(states);
     drop(controls);
     match controller {
@@ -306,6 +316,25 @@ impl Service for Controls {
     }
 
     fn listen() {}
+}
+
+pub fn media_feedback(args: &[String]) -> String {
+    let controller = match args.first().map(String::as_str) {
+        Some("volume") => Controller::Volume,
+        Some("brightness") => Controller::Brightness,
+        _ => return "Uso: v-shell-media-feedback volume|brightness".to_owned(),
+    };
+    let now = Instant::now();
+    let controls = Controls::write();
+    let mut states = controls.0.lock().unwrap_or_else(|error| error.into_inner());
+    for (output, state) in states.iter_mut() {
+        if matches!(controller, Controller::Volume)
+            || crate::monitor_brightness::is_internal(output)
+        {
+            state.show_feedback(controller, now);
+        }
+    }
+    String::new()
 }
 
 pub fn power_is_open() -> bool {
@@ -407,7 +436,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
         .enumerate()
         .map(|(index, action)| {
             let progress = interaction::selection(action.key, index == focused);
-            let radius = f32::blend(shape::CARD, shape::PANEL, progress);
+            let radius = f32::blend(shape::SMALL, POWER_BUTTON_SIZE * 0.5, progress);
             let button = Rectangle::new()
                 .width(Parent)
                 .height(Parent)
@@ -420,7 +449,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
                 .align_child(Center, Center)
                 .child(material::icon(
                     action.glyph,
-                    component::ICON_LARGE,
+                    component::ICON,
                     Color::blend(theme.text, theme.active_text, progress),
                 ));
             Box::new(interaction::action(
@@ -437,7 +466,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
         .collect();
 
     let content = content
-        .align_child(Start, Center)
+        .align_child(Center, Center)
         .padding(Padding {
             top: space::LG,
             right: space::XS,
@@ -448,7 +477,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
             Column::new(buttons)
                 .width(POWER_BUTTON_SIZE)
                 .height(Parent)
-                .gap(space::MD)
+                .gap(space::LG)
                 .align(Center)
                 .justify(Center),
         );
@@ -523,37 +552,36 @@ pub fn controls_hover_area(
     edge_width: f32,
     panel: &RightPanel,
     blocked: bool,
-) -> (Rectangle, InputArea) {
-    let width = if !blocked && panel.progress > 0.001 {
-        CONTROLS_WIDTH
+) -> (Rectangle, Option<InputArea>) {
+    let right = monitor.width as f32;
+    let [panel_x, panel_y, _, panel_height] = panel.bounds;
+    // Start at the right frame and let the hit area track the visible panel.
+    let left = if blocked {
+        right
     } else {
-        edge_width
+        panel_x.min(right - edge_width).max(0.0)
     };
-    let left = (monitor.width as f32 - width).max(0.0);
-    let top = panel.bounds[1].max(0.0);
-    let height = (monitor.height as f32 - top).min(CONTROLS_HEIGHT);
+    let top = panel_y.max(0.0);
+    let bottom = (panel_y + panel_height).min(monitor.height as f32);
     let output = monitor.name.clone();
     let widget = Rectangle::new()
-        .width(width)
-        .height(height)
+        .width(right - left)
+        .height((bottom - top).max(0.0))
         .translate(left, top)
         .on_hover(move |inside| {
             let controls = Controls::read();
             let mut states = controls.0.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(state) = states.get_mut(&output) {
-                state.hovered = inside && !power_is_open();
-                if state.hovered {
-                    state.hide_at = Instant::now() + HIDE_DELAY;
-                }
+                state.hovered = inside && !blocked;
             }
             request_frame();
         });
-    let input = InputArea {
+    let input = (left < right && top < bottom).then_some(InputArea {
         x: left.floor() as i32,
         y: top.floor() as i32,
         width: monitor.width as i32 - left.floor() as i32,
-        height: height.ceil() as i32,
-    };
+        height: (bottom.ceil() - top.floor()) as i32,
+    });
     (widget, input)
 }
 
@@ -587,7 +615,7 @@ fn filled_slider(
             icon_opacity * slider.glyph_slide,
         )),
         Box::new(indicator(
-            Text::new(format!("{} %", slider.value))
+            Text::new(format!("{}\u{202f}%", slider.value))
                 .size(type_size::LABEL_SMALL)
                 .color(theme.bar_surface),
             space::SM * (1.0 - slider.percentage),
@@ -644,6 +672,78 @@ fn filled_slider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_hover_follows_the_visible_panel_from_the_edge() {
+        let monitor = Monitor {
+            name: "test".into(),
+            width: 1280,
+            height: 720,
+        };
+        let hover_input = |progress, blocked| {
+            let content = Rectangle::new().width(Parent).height(Parent);
+            let controls = panel(&monitor, CONTROLS_WIDTH, CONTROLS_HEIGHT, progress, content);
+            controls_hover_area(&monitor, 14.0, &controls, blocked).1
+        };
+
+        let collapsed = hover_input(0.0, false).unwrap();
+        assert_eq!(collapsed.width, 14);
+        assert_eq!(collapsed.x, monitor.width as i32 - 14);
+
+        let opening = hover_input(0.5, false).unwrap();
+        assert_eq!(opening.width, (CONTROLS_WIDTH * 0.5) as i32);
+        assert_eq!(opening.y, collapsed.y);
+        assert_eq!(opening.height, collapsed.height);
+
+        assert_eq!(
+            hover_input(1.0, false).unwrap().width,
+            CONTROLS_WIDTH as i32
+        );
+        assert!(hover_input(1.0, true).is_none());
+    }
+
+    #[test]
+    fn level_changes_do_not_open_controls_without_hover() {
+        let now = Instant::now();
+        let levels = Levels {
+            volume: 40,
+            muted: false,
+            brightness: Some(50),
+        };
+        let mut controls = ControlState::new(levels, now);
+        controls.update(
+            Levels {
+                volume: 60,
+                brightness: Some(70),
+                ..levels
+            },
+            now,
+            false,
+        );
+
+        assert_eq!(controls.volume.target, 60);
+        assert_eq!(controls.brightness.target, 70);
+        assert_eq!(controls.reveal.value(), 0.0);
+    }
+
+    #[test]
+    fn media_key_feedback_expires_without_hover() {
+        let now = Instant::now();
+        let levels = Levels {
+            volume: 40,
+            muted: false,
+            brightness: Some(50),
+        };
+        let mut controls = ControlState::new(levels, now);
+        controls.show_feedback(Controller::Brightness, now);
+        controls.update(levels, now, false);
+        assert!(!controls.hovered);
+        assert!(controls.feedback_until.is_some());
+        assert!(controls.brightness.show_until > now);
+
+        controls.update(levels, now + MEDIA_FEEDBACK_DURATION, false);
+        assert!(controls.feedback_until.is_none());
+    }
 
     #[test]
     fn slider_keeps_requested_level_until_the_backend_replies() {

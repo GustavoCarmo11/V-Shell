@@ -54,10 +54,7 @@ enum Device {
 
 impl Device {
     fn find(output: &str) -> Option<Self> {
-        if ["eDP-", "LVDS-", "DSI-"]
-            .iter()
-            .any(|prefix| output.starts_with(prefix))
-        {
+        if is_internal(output) {
             find_backlight(output).map(Self::Backlight)
         } else {
             ddc_bus(output).map(Self::Ddc)
@@ -129,6 +126,12 @@ impl Device {
             }
         }
     }
+}
+
+pub fn is_internal(output: &str) -> bool {
+    ["eDP-", "LVDS-", "DSI-"]
+        .iter()
+        .any(|prefix| output.starts_with(prefix))
 }
 
 fn succeeds(command: &mut Command) -> bool {

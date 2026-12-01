@@ -15,7 +15,7 @@ hl.bind("SUPER + SHIFT + W", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-powe
 - **Energia** — o atalho ou o último ícone da barra abre o menu de sessão. Use ↑/↓ para escolher e Enter para acionar.
 - **Esc** fecha o painel aberto e devolve o foco ao compositor.
 
-O painel de volume e brilho abre pelo centro da borda direita ou quando um desses níveis muda. O brilho usa o backlight do sistema ou DDC/CI em monitores compatíveis com `ddcutil`.
+O painel de volume e brilho abre ao passar o cursor pelo centro da borda direita. As teclas de volume e brilho também podem exibi-lo por um instante com `amane ipc call v-shell-media-feedback volume` ou `amane ipc call v-shell-media-feedback brightness` após o ajuste. O brilho usa o backlight do sistema ou DDC/CI em monitores compatíveis com `ddcutil`.
 
 Para aplicar o desfoque por trás do fundo translúcido do shell, habilite o blur da camada no Hyprland.
 

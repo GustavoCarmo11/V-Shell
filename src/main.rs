@@ -37,7 +37,7 @@ use motion::{Motion, PanelId};
 use rail_battery::RailBattery;
 use rail_clock::RailClock;
 use rail_icons::Slot as RailIconSlot;
-use rail_locks::RailLocks;
+use rail_locks::{KeyLock, RailLocks};
 use special_workspace::SpecialWorkspace;
 use status_popouts::{StatusSection, active_section, status_popout, status_trigger};
 use theme::{SurfaceLayer, Theme, ThemeColors, ThemeMode};
@@ -53,7 +53,9 @@ const WORKSPACE_GAP: f32 = material_space::SM;
 const WORKSPACE_GROUP_VERTICAL_PADDING: f32 = 16.0;
 const BOTTOM_ACTIONS_HEIGHT: f32 = 240.0;
 const BOTTOM_CLOCK_HEIGHT: f32 = 56.0;
-const LOCK_BADGE_HEIGHT: f32 = 18.0;
+const LOCK_ICON_SIZE: f32 = 18.0;
+const LOCK_ICON_GAP: f32 = material_space::MD;
+const LOCK_CLOCK_GAP: f32 = material_space::XL;
 const BOTTOM_CLOCK_FONT_INCREMENT: f32 = 1.0;
 const BOTTOM_CLOCK_GAP: f32 = material_space::XL;
 const BOTTOM_SECTION_HEIGHT: f32 = BOTTOM_ACTIONS_HEIGHT + BOTTOM_CLOCK_HEIGHT + BOTTOM_CLOCK_GAP;
@@ -100,6 +102,7 @@ fn main() {
             right_panels::toggle_power();
             String::new()
         })
+        .ipc("v-shell-media-feedback", right_panels::media_feedback)
         .window_per_monitor(background)
         // Quatro exclusões invisíveis: esquerda (rail), topo, direita e base.
         .window_per_monitor(exclusion_left)
@@ -270,7 +273,6 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     // Dashboard emerges from the top-center edge; Launcher emerges from bottom-center.
     // These source regions remain interactive even when the panels are hidden.
     let mut input_areas = vec![
-        controls_input,
         InputArea {
             x: 0,
             y: 0,
@@ -290,6 +292,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             height: ORIGIN_HOVER_DEPTH.ceil() as i32,
         },
     ];
+    input_areas.extend(controls_input);
     input_areas.extend(power_panel.input_area(monitor));
 
     let status_panel_open =
@@ -737,13 +740,13 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
     let rail_center = rail_content_height * 0.5;
     let workspace_bottom = 18.0 + workspace_group_height;
     let locks = *RailLocks::read();
-    let lock_count = usize::from(locks.caps) + usize::from(locks.num);
-    let locks_height = lock_count as f32 * LOCK_BADGE_HEIGHT
-        + lock_count.saturating_sub(1) as f32 * material_space::XS;
+    let lock_count = locks.active().count();
+    let locks_height =
+        lock_count as f32 * LOCK_ICON_SIZE + lock_count.saturating_sub(1) as f32 * LOCK_ICON_GAP;
     let bottom_top = rail_content_height
         - BOTTOM_SECTION_HEIGHT
         - if lock_count > 0 {
-            locks_height + material_space::SM
+            locks_height + LOCK_CLOCK_GAP
         } else {
             0.0
         };
@@ -1064,22 +1067,19 @@ fn battery_indicator(
 }
 
 fn rail_lock_indicators(locks: RailLocks, height: f32, theme: ThemeColors) -> Rectangle {
-    let badges = [("CAPS", locks.caps), ("NUM", locks.num)]
-        .into_iter()
-        .filter(|(_, active)| *active)
-        .map(|(label, _)| {
+    let icons = locks
+        .active()
+        .map(|key| {
+            let glyph = match key {
+                KeyLock::Caps => material::icon::CAPS_LOCK,
+                KeyLock::Num => material::icon::NUM_LOCK,
+            };
             Box::new(
                 Rectangle::new()
-                    .width(36.0)
-                    .height(LOCK_BADGE_HEIGHT)
-                    .radius(material_shape::FULL)
-                    .fill(theme.active_surface)
+                    .width(LOCK_ICON_SIZE)
+                    .height(LOCK_ICON_SIZE)
                     .align_child(Center, Center)
-                    .child(
-                        Text::new(label)
-                            .size(material::type_size::LABEL_SMALL)
-                            .color(theme.active_text),
-                    ),
+                    .child(material::icon(glyph, LOCK_ICON_SIZE, theme.accent)),
             ) as Box<dyn Widget>
         })
         .collect();
@@ -1091,11 +1091,11 @@ fn rail_lock_indicators(locks: RailLocks, height: f32, theme: ThemeColors) -> Re
             Rectangle::new()
                 .width(material::component::ICON_BUTTON)
                 .height(height)
-                .translate(0.0, -BOTTOM_SECTION_HEIGHT - material_space::SM)
+                .translate(0.0, -BOTTOM_SECTION_HEIGHT - LOCK_CLOCK_GAP)
                 .child(
-                    Column::new(badges)
+                    Column::new(icons)
                         .width(Parent)
-                        .gap(material_space::XS)
+                        .gap(LOCK_ICON_GAP)
                         .align(Center),
                 ),
         )
