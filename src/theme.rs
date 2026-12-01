@@ -37,6 +37,8 @@ pub struct ThemeColors {
     pub workspace_group_surface: Color,
     pub workspace_occupied_surface: Color,
     pub active_surface: Color,
+    pub secondary_container: Color,
+    pub on_secondary_container: Color,
 
     // Active workspace content
     pub active_text: Color,
@@ -63,6 +65,8 @@ pub struct Theme {
     workspace_group_surface: Animation<Color>,
     workspace_occupied_surface: Animation<Color>,
     active_surface: Animation<Color>,
+    secondary_container: Animation<Color>,
+    on_secondary_container: Animation<Color>,
 
     // Active workspace
     active_text: Animation<Color>,
@@ -115,7 +119,12 @@ impl ThemeColors {
             SurfaceLayer::DashboardCard => (self.button_surface, opacity::DASHBOARD_CARD),
             SurfaceLayer::DashboardCalendar => (self.button_surface, opacity::DASHBOARD_CALENDAR),
         };
-        Color::rgba(color.red(), color.green(), color.blue(), alpha)
+        Color::rgba(
+            color.red(),
+            color.green(),
+            color.blue(),
+            (alpha * 255.0).round() as u8,
+        )
     }
 
     pub fn load(mode: ThemeMode) -> Self {
@@ -178,6 +187,30 @@ impl ThemeColors {
                 255,
             ),
 
+            secondary_container: palette_color(
+                &contents,
+                &key("secondary_container"),
+                palette_color(
+                    &contents,
+                    &key("surface_container_highest"),
+                    fallback.secondary_container,
+                    255,
+                ),
+                255,
+            ),
+
+            on_secondary_container: palette_color(
+                &contents,
+                &key("on_secondary_container"),
+                palette_color(
+                    &contents,
+                    &key("on_surface"),
+                    fallback.on_secondary_container,
+                    255,
+                ),
+                255,
+            ),
+
             active_text: palette_color(
                 &contents,
                 &key("on_primary_container"),
@@ -211,6 +244,8 @@ impl ThemeColors {
                 workspace_group_surface: Color::rgb(49, 50, 68),
                 workspace_occupied_surface: Color::rgb(85, 88, 106),
                 active_surface: Color::rgb(69, 71, 90),
+                secondary_container: Color::rgb(66, 72, 92),
+                on_secondary_container: Color::rgb(222, 226, 247),
 
                 active_text: Color::rgb(255, 219, 213),
 
@@ -230,6 +265,8 @@ impl ThemeColors {
                 workspace_group_surface: Color::rgb(220, 224, 232),
                 workspace_occupied_surface: Color::rgb(192, 196, 210),
                 active_surface: Color::rgb(204, 208, 218),
+                secondary_container: Color::rgb(217, 225, 250),
+                on_secondary_container: Color::rgb(25, 33, 51),
 
                 active_text: Color::rgb(96, 43, 34),
 
@@ -261,6 +298,8 @@ impl Theme {
             workspace_group_surface: theme.workspace_group_surface.value(),
             workspace_occupied_surface: theme.workspace_occupied_surface.value(),
             active_surface: theme.active_surface.value(),
+            secondary_container: theme.secondary_container.value(),
+            on_secondary_container: theme.on_secondary_container.value(),
 
             active_text: theme.active_text.value(),
 
@@ -292,6 +331,16 @@ impl Theme {
         );
 
         retarget_color(&mut self.active_surface, colors.active_surface, duration);
+        retarget_color(
+            &mut self.secondary_container,
+            colors.secondary_container,
+            duration,
+        );
+        retarget_color(
+            &mut self.on_secondary_container,
+            colors.on_secondary_container,
+            duration,
+        );
 
         retarget_color(&mut self.active_text, colors.active_text, duration);
 
@@ -366,6 +415,8 @@ impl Service for Theme {
             workspace_group_surface: animated_color(colors.workspace_group_surface),
             workspace_occupied_surface: animated_color(colors.workspace_occupied_surface),
             active_surface: animated_color(colors.active_surface),
+            secondary_container: animated_color(colors.secondary_container),
+            on_secondary_container: animated_color(colors.on_secondary_container),
 
             active_text: animated_color(colors.active_text),
 

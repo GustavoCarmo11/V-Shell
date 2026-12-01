@@ -241,6 +241,8 @@ fn append_scheme(output: &mut String, name: &str, scheme: &MaterializedScheme) {
         ("primary_container", scheme.primary_container),
         ("on_primary_container", scheme.on_primary_container),
         ("secondary", scheme.secondary),
+        ("secondary_container", scheme.secondary_container),
+        ("on_secondary_container", scheme.on_secondary_container),
         ("tertiary", scheme.tertiary),
         ("on_surface", scheme.on_surface),
         ("on_surface_variant", scheme.on_surface_variant),

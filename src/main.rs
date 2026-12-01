@@ -9,6 +9,7 @@ mod motion;
 mod rail_battery;
 mod rail_clock;
 mod rail_icons;
+mod rail_locks;
 mod right_panels;
 mod special_workspace;
 mod status_popouts;
@@ -36,6 +37,7 @@ use motion::{Motion, PanelId};
 use rail_battery::RailBattery;
 use rail_clock::RailClock;
 use rail_icons::Slot as RailIconSlot;
+use rail_locks::RailLocks;
 use special_workspace::SpecialWorkspace;
 use status_popouts::{StatusSection, active_section, status_popout, status_trigger};
 use theme::{SurfaceLayer, Theme, ThemeColors, ThemeMode};
@@ -51,6 +53,7 @@ const WORKSPACE_GAP: f32 = material_space::SM;
 const WORKSPACE_GROUP_VERTICAL_PADDING: f32 = 16.0;
 const BOTTOM_ACTIONS_HEIGHT: f32 = 240.0;
 const BOTTOM_CLOCK_HEIGHT: f32 = 56.0;
+const LOCK_BADGE_HEIGHT: f32 = 18.0;
 const BOTTOM_CLOCK_FONT_INCREMENT: f32 = 1.0;
 const BOTTOM_CLOCK_GAP: f32 = material_space::XL;
 const BOTTOM_SECTION_HEIGHT: f32 = BOTTOM_ACTIONS_HEIGHT + BOTTOM_CLOCK_HEIGHT + BOTTOM_CLOCK_GAP;
@@ -397,7 +400,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             surface.red() as f32 / 255.0,
             surface.green() as f32 / 255.0,
             surface.blue() as f32 / 255.0,
-            surface.alpha() as f32 / 255.0,
+            material::opacity::SHELL,
         ],
         // Dashboard geometry in full-window coordinates.
         [panel_left, panel_top, panel_width, panel_height],
@@ -733,7 +736,17 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
     let rail_content_height = (height - 12.0).max(0.0);
     let rail_center = rail_content_height * 0.5;
     let workspace_bottom = 18.0 + workspace_group_height;
-    let bottom_top = rail_content_height - BOTTOM_SECTION_HEIGHT;
+    let locks = *RailLocks::read();
+    let lock_count = usize::from(locks.caps) + usize::from(locks.num);
+    let locks_height = lock_count as f32 * LOCK_BADGE_HEIGHT
+        + lock_count.saturating_sub(1) as f32 * material_space::XS;
+    let bottom_top = rail_content_height
+        - BOTTOM_SECTION_HEIGHT
+        - if lock_count > 0 {
+            locks_height + material_space::SM
+        } else {
+            0.0
+        };
     let centered_title_span = (2.0
         * (rail_center - workspace_bottom)
             .min(bottom_top - rail_center)
@@ -858,6 +871,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
                             .justify(SpaceBetween),
                         ),
                         Box::new(window_section),
+                        Box::new(rail_lock_indicators(locks, locks_height, theme)),
                     ])
                     .width(Parent)
                     .height(Parent),
@@ -1047,6 +1061,44 @@ fn battery_indicator(
         material::icon::BATTERY_FRAME_6
     };
     rail_icons::button(RailIconSlot::Battery, icon, charging, theme.accent)
+}
+
+fn rail_lock_indicators(locks: RailLocks, height: f32, theme: ThemeColors) -> Rectangle {
+    let badges = [("CAPS", locks.caps), ("NUM", locks.num)]
+        .into_iter()
+        .filter(|(_, active)| *active)
+        .map(|(label, _)| {
+            Box::new(
+                Rectangle::new()
+                    .width(36.0)
+                    .height(LOCK_BADGE_HEIGHT)
+                    .radius(material_shape::FULL)
+                    .fill(theme.active_surface)
+                    .align_child(Center, Center)
+                    .child(
+                        Text::new(label)
+                            .size(material::type_size::LABEL_SMALL)
+                            .color(theme.active_text),
+                    ),
+            ) as Box<dyn Widget>
+        })
+        .collect();
+    Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .align_child(Center, End)
+        .child(
+            Rectangle::new()
+                .width(material::component::ICON_BUTTON)
+                .height(height)
+                .translate(0.0, -BOTTOM_SECTION_HEIGHT - material_space::SM)
+                .child(
+                    Column::new(badges)
+                        .width(Parent)
+                        .gap(material_space::XS)
+                        .align(Center),
+                ),
+        )
 }
 
 fn rail_clock(theme: ThemeColors) -> Rectangle {

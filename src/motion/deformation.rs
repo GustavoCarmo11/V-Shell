@@ -29,8 +29,16 @@ impl DeformationMatrix {
     };
 
     /// Builds the linear part of the centered affine transform.
-    pub fn as_transform(self) -> Transform {
-        Transform::from_row(self.m00, self.m01, self.m01, self.m11, 0.0, 0.0)
+    pub fn as_transform(self, strength: f32) -> Transform {
+        let shear = self.m01 * strength;
+        Transform::from_row(
+            1.0 + (self.m00 - 1.0) * strength,
+            shear,
+            shear,
+            1.0 + (self.m11 - 1.0) * strength,
+            0.0,
+            0.0,
+        )
     }
 
     pub fn inverse_point(self, x: f32, y: f32) -> (f32, f32) {

@@ -10,9 +10,10 @@ use amane::{
     Service, Stack, Text, TextInput, Widget, request_frame,
 };
 
+use crate::material::component;
 use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
-use crate::motion::{Motion, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE};
+use crate::motion::{Motion, PanelId, Spring, SpringConfig};
 use crate::rail_battery::RailBattery;
 use crate::theme::ThemeColors;
 
@@ -21,12 +22,14 @@ const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
 const BLUETOOTH_DEVICE_LIMIT: usize = 7;
 const BLUETOOTH_OFF_HEIGHT: f32 = 196.0;
 const CONTENT_FADE_DURATION: Duration = material::motion::EFFECTS_DEFAULT;
+const STATUS_TRIGGER_LEAVE_GRACE: Duration = Duration::from_millis(350);
 const SECTION_RESIZE: SpringConfig = SpringConfig {
-    damping: 27.0,
+    damping: 23.5,
     ..SpringConfig::panel_resize()
 };
-const SLIDER_TRAVEL: f32 =
-    POPOUT_WIDTH - 2.0 * material_space::LG - material::component::SLIDER_THUMB;
+const SLIDER_WIDTH: f32 = POPOUT_WIDTH - 2.0 * material_space::LG;
+const SLIDER_TRAVEL: f32 = SLIDER_WIDTH - component::SLIDER_HANDLE_WIDTH;
+const VOLUME_CONTROL: &str = "output-volume";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusSection {
@@ -273,6 +276,20 @@ fn request_control_value(key: &'static str, actual: f32, target: f32) {
     request_frame();
 }
 
+fn requested_control_value(key: &'static str, actual: f32) -> f32 {
+    CONTROL_MOTIONS
+        .get()
+        .and_then(|motions| {
+            motions
+                .lock()
+                .ok()?
+                .get(key)
+                .filter(|motion| motion.pending_since.is_some())
+                .map(|motion| motion.target)
+        })
+        .unwrap_or(actual)
+}
+
 fn flip_control_value(key: &'static str, actual: f32) -> bool {
     let current_target = CONTROL_MOTIONS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -293,7 +310,7 @@ pub fn status_trigger(section: StatusSection, widget: Rectangle) -> Rectangle {
             open_section(section);
         } else {
             STATUS_TRIGGER_HOVERED.store(false, Ordering::Relaxed);
-            Motion::schedule_close(PanelId::QuickSettings, TRIGGER_HOVER_LEAVE_GRACE);
+            Motion::schedule_close(PanelId::QuickSettings, STATUS_TRIGGER_LEAVE_GRACE);
         }
     })
 }
@@ -964,16 +981,20 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
         )));
     }
 
+    let actual = f32::from(audio.volume().min(100)) / 100.0;
+    let slider_position = control_motion_value(VOLUME_CONTROL, actual).clamp(0.0, 1.0);
+    let requested = (requested_control_value(VOLUME_CONTROL, actual) * 100.0).round() as u8;
+    let volume_label = if audio.muted() {
+        format!("Volume · {requested} % · mudo")
+    } else {
+        format!("Volume · {requested} %")
+    };
     children.push(Box::new(label(
-        if audio.muted() {
-            "Volume (mudo)".to_owned()
-        } else {
-            format!("Volume ({}%)", audio.volume())
-        },
+        volume_label,
         theme.text,
-        17.0,
+        material::type_size::TITLE_MEDIUM,
     )));
-    children.push(Box::new(volume_slider(audio.volume(), false, theme)));
+    children.push(Box::new(volume_slider(actual, slider_position, theme)));
     children.push(Box::new(interaction::filled_button(
         "audio-settings",
         "Abrir configurações",
@@ -1066,97 +1087,92 @@ fn audio_device_row(
     )
 }
 
-fn volume_slider(level: u8, input: bool, theme: ThemeColors) -> Rectangle {
-    let control_key = if input {
-        "microphone-volume"
-    } else {
-        "output-volume"
+fn volume_slider(actual: f32, progress: f32, theme: ThemeColors) -> Rectangle {
+    let handle_left = SLIDER_TRAVEL * progress;
+    let active_width = (handle_left - component::SLIDER_HANDLE_GAP).max(0.0);
+    let inactive_start =
+        (handle_left + component::SLIDER_HANDLE_WIDTH + component::SLIDER_HANDLE_GAP)
+            .min(SLIDER_WIDTH);
+    let inactive_width = SLIDER_WIDTH - inactive_start;
+    let track_y = (component::SLIDER_CONTROL_HEIGHT - component::SLIDER_MEDIUM_TRACK) * 0.5;
+    let handle_y =
+        (component::SLIDER_CONTROL_HEIGHT - component::SLIDER_MEDIUM_HANDLE_HEIGHT) * 0.5;
+
+    let outer = component::SLIDER_MEDIUM_RADIUS;
+    let inner = component::SLIDER_INSIDE_RADIUS;
+    let active_track = Rectangle::new()
+        .width(active_width)
+        .height(component::SLIDER_MEDIUM_TRACK)
+        .radius_top_left(outer)
+        .radius_bottom_left(outer)
+        .radius_top_right(inner)
+        .radius_bottom_right(inner)
+        .fill(theme.accent)
+        .translate(0.0, track_y);
+    let inactive_track = Rectangle::new()
+        .width(inactive_width)
+        .height(component::SLIDER_MEDIUM_TRACK)
+        .radius_top_left(inner)
+        .radius_bottom_left(inner)
+        .radius_top_right(outer)
+        .radius_bottom_right(outer)
+        .fill(theme.secondary_container)
+        .translate(inactive_start, track_y);
+    let stop = Rectangle::new()
+        .width(component::SLIDER_STOP_SIZE)
+        .height(component::SLIDER_STOP_SIZE)
+        .radius(material_shape::FULL)
+        .fill(theme.on_secondary_container)
+        .opacity(if inactive_width > outer { 1.0 } else { 0.0 })
+        .translate(
+            SLIDER_WIDTH - outer,
+            (component::SLIDER_CONTROL_HEIGHT - component::SLIDER_STOP_SIZE) * 0.5,
+        );
+    let handle = Rectangle::new()
+        .width(component::SLIDER_HANDLE_WIDTH)
+        .height(component::SLIDER_MEDIUM_HANDLE_HEIGHT)
+        .radius(material_shape::FULL)
+        .fill(Color::blend(
+            theme.accent,
+            theme.on_accent,
+            interaction::opacity(VOLUME_CONTROL),
+        ))
+        .translate(handle_left, handle_y);
+
+    let set = move |value: u8| {
+        let target = f32::from(value) / 100.0;
+        if (requested_control_value(VOLUME_CONTROL, actual) - target).abs() > 0.005 {
+            request_control_value(VOLUME_CONTROL, actual, target);
+            Audio::set_volume(value);
+        }
     };
-    let progress = control_motion_value(control_key, level as f32 / 100.0).clamp(0.0, 1.0);
-    let fill_width = material::component::SLIDER_THUMB * 0.5 + SLIDER_TRAVEL * progress;
-    let thumb_x = SLIDER_TRAVEL * progress;
-    let handle_hover = interaction::opacity(control_key);
     Rectangle::new()
-        .width(Parent)
-        .height(material::component::SLIDER_CONTROL_HEIGHT)
-        .fill(Color::TRANSPARENT)
+        .width(SLIDER_WIDTH)
+        .height(component::SLIDER_CONTROL_HEIGHT)
         .child(
             Stack::new(vec![
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(material::component::SLIDER_TRACK_HEIGHT)
-                        .radius(material_shape::FULL)
-                        .fill(theme.workspace_group_surface)
-                        .translate(0.0, 18.0),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(fill_width)
-                        .height(material::component::SLIDER_TRACK_HEIGHT)
-                        .radius(material_shape::FULL)
-                        .fill(theme.accent)
-                        .translate(0.0, 18.0),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(material::component::SLIDER_THUMB)
-                        .height(material::component::SLIDER_THUMB)
-                        .radius(material_shape::FULL)
-                        .fill(theme.accent)
-                        .translate(thumb_x, 10.0),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(material::component::SLIDER_CONTROL_HEIGHT)
-                        .height(Parent)
-                        .radius(material_shape::FULL)
-                        .fill(theme.accent)
-                        .opacity(handle_hover)
-                        .translate(thumb_x - material::component::SLIDER_THUMB * 0.5, 0.0),
-                ),
+                Box::new(active_track),
+                Box::new(inactive_track),
+                Box::new(stop),
+                Box::new(handle),
             ])
             .width(Parent)
             .height(Parent),
         )
         .cursor(amane::Pointer)
-        .on_hover(move |inside| interaction::hover(control_key, inside))
+        .on_hover(|inside| interaction::hover(VOLUME_CONTROL, inside))
         .on_drag(move |point| {
-            let value = (((point.x - material::component::SLIDER_THUMB * 0.5) / SLIDER_TRAVEL)
-                * 100.0)
-                .round()
-                .clamp(0.0, 100.0);
-            request_control_value(control_key, level as f32 / 100.0, value / 100.0);
-            set_audio_level(input, value as u8);
+            let fraction = (point.x - component::SLIDER_HANDLE_WIDTH * 0.5) / SLIDER_TRAVEL;
+            set((fraction.clamp(0.0, 1.0) * 100.0).round() as u8);
         })
         .on_scroll(move |scroll| {
-            if scroll.y == 0.0 {
-                return;
+            if scroll.y != 0.0 {
+                let step = if scroll.y < 0.0 { 5 } else { -5 };
+                let requested =
+                    (requested_control_value(VOLUME_CONTROL, actual) * 100.0).round() as i16;
+                set((requested + step).clamp(0, 100) as u8);
             }
-            let step = if scroll.y > 0.0 { 5 } else { -5 };
-            let actual = f32::from(level) / 100.0;
-            let requested = CONTROL_MOTIONS
-                .get()
-                .and_then(|motions| {
-                    motions
-                        .lock()
-                        .ok()?
-                        .get(control_key)
-                        .map(|motion| motion.target)
-                })
-                .unwrap_or(actual);
-            let value = ((requested * 100.0).round() as i16 + step).clamp(0, 100) as u8;
-            request_control_value(control_key, level as f32 / 100.0, value as f32 / 100.0);
-            set_audio_level(input, value);
         })
-}
-
-fn set_audio_level(input: bool, value: u8) {
-    if input {
-        Audio::set_microphone_volume(value);
-    } else {
-        Audio::set_volume(value);
-    }
 }
 
 fn wifi_network_row(

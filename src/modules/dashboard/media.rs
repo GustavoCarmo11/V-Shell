@@ -20,17 +20,17 @@ use crate::theme::ThemeColors;
 
 use super::visualizer;
 
-const COVER_SIZE: f32 = 266.0;
-const COVER_DIAMETER: f32 = 184.0;
+const COVER_SIZE: f32 = 290.0;
+const COVER_DIAMETER: f32 = 208.0;
 const WAVE_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const WAVE_AMPLITUDE: f32 = COVER_SIZE * 0.5 - material_space::XS - WAVE_RADIUS;
-const PLAYER_WIDTH: f32 = 392.0;
-const LYRICS_WIDTH: f32 = 360.0;
+const PLAYER_WIDTH: f32 = 448.0;
+const LYRICS_WIDTH: f32 = 416.0;
 const COLUMN_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = PLAYER_WIDTH + COLUMN_GAP + LYRICS_WIDTH;
-const CONTENT_HEIGHT: f32 = 552.0;
-const EMPTY_WIDTH: f32 = 688.0;
-const EMPTY_HEIGHT: f32 = 336.0;
+const CONTENT_HEIGHT: f32 = 592.0;
+const EMPTY_WIDTH: f32 = 752.0;
+const EMPTY_HEIGHT: f32 = 376.0;
 const DETAILS_HEIGHT: f32 =
     CONTENT_HEIGHT - COVER_SIZE - 2.0 * material_space::LG - material_space::SM;
 const LYRICS_HEADER_HEIGHT: f32 = 22.0;
@@ -424,8 +424,8 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
         .align_child(Center, Center)
         .child(
             Rectangle::new()
-                .width(480.0)
-                .height(244.0)
+                .width(520.0)
+                .height(272.0)
                 .radius(material_shape::PANEL)
                 .fill(super::card_surface(theme))
                 .padding(material_space::XL)

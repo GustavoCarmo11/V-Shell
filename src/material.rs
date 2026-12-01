@@ -140,17 +140,23 @@ pub mod component {
     pub const SWITCH_OFF_THUMB: f32 = 16.0;
     pub const SWITCH_OUTLINE: f32 = 2.0;
     pub const SWITCH_ICON: f32 = 16.0;
-    pub const SLIDER_TRACK_HEIGHT: f32 = 4.0;
-    pub const SLIDER_THUMB: f32 = 20.0;
-    pub const SLIDER_CONTROL_HEIGHT: f32 = 40.0;
+    pub const SLIDER_MEDIUM_TRACK: f32 = 40.0;
+    pub const SLIDER_MEDIUM_RADIUS: f32 = 12.0;
+    pub const SLIDER_MEDIUM_HANDLE_HEIGHT: f32 = 44.0;
+    pub const SLIDER_HANDLE_WIDTH: f32 = 4.0;
+    pub const SLIDER_HANDLE_GAP: f32 = 6.0;
+    pub const SLIDER_INSIDE_RADIUS: f32 = 2.0;
+    pub const SLIDER_STOP_SIZE: f32 = 4.0;
+    pub const SLIDER_CONTROL_HEIGHT: f32 = 48.0;
 }
 
 pub mod opacity {
-    pub const SHELL: u8 = 230;
-    pub const WORKSPACES: u8 = 255;
-    pub const STATUS_ICONS: u8 = 218;
-    pub const DASHBOARD_CARD: u8 = 230;
-    pub const DASHBOARD_CALENDAR: u8 = 213;
+    pub const SHELL: f32 = 0.85;
+    const LAYER: f32 = 0.75;
+    pub const WORKSPACES: f32 = LAYER;
+    pub const STATUS_ICONS: f32 = LAYER;
+    pub const DASHBOARD_CARD: f32 = LAYER;
+    pub const DASHBOARD_CALENDAR: f32 = LAYER;
 }
 
 #[allow(dead_code)] // Tokens are consumed as components adopt the shared motion system.

@@ -93,8 +93,8 @@ impl PowerAction {
         });
     }
 }
-const SLIDER_WIDTH: f32 = 44.0;
-const SLIDER_HEIGHT: f32 = 136.0;
+const SLIDER_WIDTH: f32 = 36.0;
+const SLIDER_HEIGHT: f32 = 112.0;
 const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
@@ -574,7 +574,7 @@ fn filled_slider(
             .opacity(opacity)
             .child(label)
     };
-    let icon = |glyph| material::icon(glyph, component::ICON, theme.bar_surface);
+    let icon = |glyph| material::icon(glyph, component::ICON_COMPACT, theme.bar_surface);
     let contents = Stack::new(vec![
         Box::new(indicator(
             icon(slider.previous_glyph),
@@ -587,8 +587,8 @@ fn filled_slider(
             icon_opacity * slider.glyph_slide,
         )),
         Box::new(indicator(
-            Text::new(format!("{}%", slider.value))
-                .size(type_size::LABEL_MEDIUM)
+            Text::new(format!("{} %", slider.value))
+                .size(type_size::LABEL_SMALL)
                 .color(theme.bar_surface),
             space::SM * (1.0 - slider.percentage),
             slider.percentage,

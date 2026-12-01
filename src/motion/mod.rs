@@ -274,7 +274,15 @@ impl Motion {
         let velocity_x = movement.velocity * finite_or_zero(travel_per_progress.0);
         let velocity_y = movement.velocity * finite_or_zero(travel_per_progress.1);
         let deformation_active = panel_state.deformer.update(velocity_x, velocity_y);
-        let deformation = panel_state.deformer.matrix().as_transform();
+        let deformation_strength = if panel == PanelId::Launcher {
+            0.55
+        } else {
+            1.0
+        };
+        let deformation = panel_state
+            .deformer
+            .matrix()
+            .as_transform(deformation_strength);
         let target_is_open = panel_state.motion.target() >= 0.5;
         let settled = movement.settled && !deformation_active;
 
