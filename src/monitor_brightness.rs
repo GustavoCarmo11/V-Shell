@@ -13,7 +13,7 @@ struct Monitors(Mutex<HashMap<String, Option<MonitorBrightness>>>);
 
 struct MonitorBrightness {
     level: Option<u8>,
-    sender: mpsc::Sender<u8>,
+    sender: mpsc::Sender<BrightnessRequest>,
 }
 
 impl Service for Monitors {
@@ -36,14 +36,27 @@ pub fn level(output: &str) -> Option<u8> {
         .and_then(|monitor| monitor.level)
 }
 
+enum BrightnessRequest {
+    Set(u8),
+    Refresh,
+}
+
+pub fn refresh(output: &str) {
+    send_request(output, BrightnessRequest::Refresh);
+}
+
 pub fn set(output: &str, value: u8) {
+    send_request(output, BrightnessRequest::Set(value.clamp(1, 100)));
+}
+
+fn send_request(output: &str, request: BrightnessRequest) {
     if let Some(Some(monitor)) = Monitors::read()
         .0
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(output)
     {
-        let _ = monitor.sender.send(value.clamp(1, 100));
+        let _ = monitor.sender.send(request);
     }
 }
 
@@ -194,13 +207,21 @@ fn start_monitor(output: String, device: Device) -> MonitorBrightness {
         publish(&output, current);
         loop {
             let next = match receiver.recv_timeout(device.poll_interval()) {
-                Ok(first) => {
+                Ok(BrightnessRequest::Refresh) => device.read(),
+                Ok(BrightnessRequest::Set(first)) => {
                     let debounce = match device {
                         Device::Backlight(_) => 24,
                         Device::Ddc(_) => 80,
                     };
                     thread::sleep(Duration::from_millis(debounce));
-                    let value = receiver.try_iter().last().unwrap_or(first);
+                    let value = receiver
+                        .try_iter()
+                        .filter_map(|request| match request {
+                            BrightnessRequest::Set(value) => Some(value),
+                            BrightnessRequest::Refresh => None,
+                        })
+                        .last()
+                        .unwrap_or(first);
                     let Some((previous, max)) = current else {
                         continue;
                     };

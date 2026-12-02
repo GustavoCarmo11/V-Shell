@@ -92,6 +92,10 @@ fn plain_lyrics_text(lines: &[LyricLine]) -> Text {
     Text::new(contents).size(material_type::BODY_MEDIUM).wrap()
 }
 
+pub(super) fn reset_scroll() {
+    ScrollArea::set_offset(LYRICS_SCROLL_ID, 0.0);
+}
+
 fn scroll_lyrics(step: f32) {
     let media = Media::read();
     let Some(player) = media.active() else {
@@ -513,18 +517,25 @@ fn polar_wave(spectrum: Option<&visualizer::BandLevels>) -> Path {
             .close();
     };
 
-    // Keep each measured band at its own radius. Tangential handles join
-    // adjacent bands smoothly without averaging away peaks or valleys.
-    let last_band = bands.len() - 1;
-    let count = last_band * 2;
+    // Fold the spectrum into opposite quadrants so bass and treble both
+    // contribute on either side of the cover. Adjacent bands form one lobe.
+    let peaks = std::array::from_fn::<_, 16, _>(|i| {
+        let a = bands[2 * i];
+        let b = bands[2 * i + 1];
+        let rms = ((a * a + b * b) * 0.5).sqrt();
+        rms.sqrt()
+    });
+    let last = peaks.len() - 1;
+    let count = last * 4;
     let step = std::f32::consts::TAU / count as f32;
     let arc_handle = 4.0 / 3.0 * (step * 0.25).tan();
     let point = |index: usize| {
-        let band = index.min(count - index);
-        let level = (f32::from(bands[band]) - 4.0).max(0.0) / 96.0;
-        let radius = WAVE_RADIUS + level.powf(1.15) * WAVE_AMPLITUDE;
-        let angle = index as f32 * step - std::f32::consts::FRAC_PI_4;
-        let (sin, cos) = angle.sin_cos();
+        let folded = index % (2 * last);
+        let band = folded.min(2 * last - folded);
+        let level =
+            0.6 * peaks[band] + 0.2 * (peaks[band.saturating_sub(1)] + peaks[(band + 1).min(last)]);
+        let radius = WAVE_RADIUS + level * WAVE_AMPLITUDE;
+        let (sin, cos) = (index as f32 * step).sin_cos();
         let handle = radius * arc_handle;
         (
             center + sin * radius,

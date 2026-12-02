@@ -104,6 +104,13 @@ impl Service for DashboardSizeService {
     fn listen() {}
 }
 
+pub(super) fn reset() {
+    *DashboardSizeService::read()
+        .inner
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+}
+
 pub fn set_target(width: f32, height: f32) {
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return;

@@ -46,6 +46,10 @@ pub struct LauncherState;
 
 impl LauncherState {
     pub fn open() {
+        if !Self::is_open() {
+            TextInput::set_text(SEARCH_ID, "");
+            Self::set_query(String::new());
+        }
         crate::status_popouts::clear_wifi_focus();
         Motion::open(PanelId::Launcher);
     }

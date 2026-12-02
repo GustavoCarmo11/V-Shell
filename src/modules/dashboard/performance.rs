@@ -416,104 +416,88 @@ fn battery_tank_card(
     full: bool,
     theme: ThemeColors,
 ) -> Rectangle {
-    const GAUGE_WIDTH: f32 = 104.0;
-    const GAUGE_HEIGHT: f32 = 192.0;
+    use amane::{Canvas, Cap, Path, Shape};
 
-    let percent = if present {
-        percentage.clamp(0.0, 100.0) / 100.0
+    const DIAMETER: f32 = 128.0;
+    const CENTER: f32 = DIAMETER / 2.0;
+    const RADIUS: f32 = CENTER - material_space::SM;
+    const START: f32 = 215.0;
+    const SWEEP: f32 = 290.0;
+    let level = percentage.clamp(0.0, 100.0) / 100.0;
+    let (glyph, status) = if !present {
+        (material::icon::BATTERY_FRAME_ALERT, "Sem bateria")
+    } else if full {
+        (material::icon::BATTERY_VERTICAL_FULL, "Carga completa")
+    } else if charging {
+        (material::icon::BATTERY_FRAME_BOLT, "Carregando")
     } else {
-        0.0
+        (material::icon::BATTERY_FULL, "Na bateria")
     };
-    let filled_height = GAUGE_HEIGHT * percent;
-    let empty_height = GAUGE_HEIGHT - filled_height;
+    let arc = |sweep, color| {
+        Path::new()
+            .arc(CENTER, CENTER, RADIUS, START, sweep)
+            .stroke(material_space::SM, color)
+            .cap(Cap::Round)
+    };
+    let mut arcs: Vec<Box<dyn Shape>> = vec![Box::new(arc(SWEEP, theme.divider))];
+    if present && level > 0.0 {
+        arcs.push(Box::new(arc(level * SWEEP, theme.accent)));
+    }
     let value = if present {
         format!("{percentage:.0}%")
     } else {
-        "N/D".to_owned()
+        "—".into()
     };
-    let status = if !present {
-        "Sem bateria"
-    } else if charging {
-        "Carregando"
-    } else if full {
-        "Carga completa"
-    } else {
-        "Na bateria"
-    };
-
-    let gauge = Rectangle::new()
-        .width(GAUGE_WIDTH)
-        .height(GAUGE_HEIGHT)
-        .radius(material_shape::CARD)
-        .clip()
-        .fill(theme.divider)
-        .child(
-            Column::new(vec![
-                Box::new(
-                    Rectangle::new()
-                        .width(GAUGE_WIDTH)
-                        .height(empty_height.max(0.0))
-                        .fill(theme.divider),
+    let dial = Stack::new(vec![
+        Box::new(Canvas::new().width(DIAMETER).height(DIAMETER).shapes(arcs)),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .align_child(Center, Center)
+                .child(
+                    Column::new(vec![
+                        Box::new(material_icon(
+                            glyph,
+                            material::component::ICON,
+                            theme.accent,
+                        )),
+                        Box::new(
+                            Text::new(value)
+                                .size(material::type_size::HEADLINE_MEDIUM)
+                                .color(theme.text),
+                        ),
+                    ])
+                    .align(Center)
+                    .gap(material_space::XS),
                 ),
-                Box::new(
-                    Rectangle::new()
-                        .width(GAUGE_WIDTH)
-                        .height(filled_height)
-                        .fill(theme.accent),
-                ),
-            ])
-            .width(GAUGE_WIDTH)
-            .height(GAUGE_HEIGHT)
-            .gap(0.0)
-            .align(Center)
-            .justify(Start),
-        );
-
+        ),
+    ])
+    .width(DIAMETER)
+    .height(DIAMETER);
     Rectangle::new()
         .width(BATTERY_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::CARD)
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
+        .align_child(Center, Center)
         .child(
             Column::new(vec![
                 Box::new(
-                    Row::new(vec![
-                        Box::new(material_icon(
-                            material::icon::BATTERY_FULL,
-                            18.0,
-                            theme.accent,
-                        )),
-                        Box::new(
-                            Text::new("Bateria")
-                                .size(material::type_size::BODY_SMALL)
-                                .color(theme.muted),
-                        ),
-                    ])
-                    .width(Parent)
-                    .height(material::component::ICON)
-                    .gap(material_space::SM)
-                    .align(Center)
-                    .justify(Start),
-                ),
-                Box::new(
-                    Text::new(value)
-                        .size(crate::material::type_size::HEADLINE_MEDIUM)
+                    Text::new("Bateria")
+                        .size(material::type_size::TITLE_MEDIUM)
                         .color(theme.text),
                 ),
+                Box::new(dial),
                 Box::new(
                     Text::new(status)
-                        .size(material::type_size::BODY_SMALL)
-                        .color(theme.muted)
-                        .elide(),
+                        .size(material::type_size::BODY_MEDIUM)
+                        .color(theme.muted),
                 ),
-                Box::new(gauge),
             ])
-            .width(Parent)
-            .height(Parent)
-            .gap(material_space::SM)
             .align(Center)
-            .justify(Center),
+            .gap(material_space::LG),
         )
 }
 

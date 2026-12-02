@@ -108,7 +108,7 @@ struct Levels {
 struct SliderState {
     target: u8,
     pending_until: Option<Instant>,
-    position: Animation<f32>,
+    position: crate::motion::Spring,
     percentage: Animation<f32>,
     show_until: Instant,
     glyph: &'static str,
@@ -121,7 +121,17 @@ impl SliderState {
         Self {
             target: value,
             pending_until: None,
-            position: Animation::new(value.into()).duration(material::motion::SPATIAL_FAST),
+            position: crate::motion::Spring::new(
+                value.into(),
+                crate::motion::SpringConfig {
+                    stiffness: 360.0,
+                    damping: 38.0,
+                    mass: 1.0,
+                    rest_delta: 0.02,
+                    rest_speed: 0.1,
+                    max_duration: Duration::from_millis(650),
+                },
+            ),
             percentage: Animation::new(0.0).duration(material::motion::EFFECTS_SHORT),
             show_until: now,
             glyph,
@@ -150,8 +160,8 @@ impl SliderState {
             return false;
         }
         self.target = target;
-        self.position.to(target.into());
-        self.show_until = now + Duration::from_millis(500);
+        self.position.set_target(target.into());
+        self.show_until = self.show_until.max(now + Duration::from_millis(650));
         true
     }
 
@@ -170,9 +180,12 @@ impl SliderState {
         if show {
             request_frame();
         }
+        let position = self.position.sample();
+        if !position.settled {
+            request_frame();
+        }
         SliderView {
-            value: self.target,
-            position: self.position.value(),
+            position: position.position.clamp(0.0, 100.0),
             percentage: self.percentage.value(),
             glyph: self.glyph,
             previous_glyph: self.previous_glyph,
@@ -182,7 +195,6 @@ impl SliderState {
 }
 
 struct SliderView {
-    value: u8,
     position: f32,
     percentage: f32,
     glyph: &'static str,
@@ -247,7 +259,7 @@ impl ControlState {
             Controller::Brightness => &mut self.brightness,
         };
         slider.pending_until = None;
-        slider.show_until = now + Duration::from_millis(750);
+        slider.show_until = now + MEDIA_FEEDBACK_DURATION;
         self.feedback_until = Some(now + MEDIA_FEEDBACK_DURATION);
     }
 }
@@ -331,6 +343,9 @@ pub fn media_feedback(args: &[String]) -> String {
         if matches!(controller, Controller::Volume)
             || crate::monitor_brightness::is_internal(output)
         {
+            if matches!(controller, Controller::Brightness) {
+                crate::monitor_brightness::refresh(output);
+            }
             state.show_feedback(controller, now);
         }
     }
@@ -615,7 +630,7 @@ fn filled_slider(
             icon_opacity * slider.glyph_slide,
         )),
         Box::new(indicator(
-            Text::new(format!("{}\u{202f}%", slider.value))
+            Text::new(format!("{:.0}%", slider.position))
                 .size(type_size::LABEL_SMALL)
                 .color(theme.bar_surface),
             space::SM * (1.0 - slider.percentage),
@@ -743,6 +758,32 @@ mod tests {
 
         controls.update(levels, now + MEDIA_FEEDBACK_DURATION, false);
         assert!(controls.feedback_until.is_none());
+    }
+
+    #[test]
+    fn backend_update_keeps_function_key_percentage_visible_through_feedback() {
+        let now = Instant::now();
+        let levels = Levels {
+            volume: 35,
+            muted: false,
+            brightness: Some(50),
+        };
+        let mut controls = ControlState::new(levels, now);
+        controls.show_feedback(Controller::Brightness, now);
+        controls.update(
+            Levels {
+                brightness: Some(60),
+                ..levels
+            },
+            now + Duration::from_millis(100),
+            false,
+        );
+        assert_eq!(
+            controls.brightness.show_until,
+            controls.feedback_until.unwrap()
+        );
+        assert_eq!(controls.brightness.target, 60);
+        assert!(controls.volume.show_until <= now);
     }
 
     #[test]

@@ -2,140 +2,130 @@ use std::path::PathBuf;
 
 use amane::{
     Center, Color, Column, Image, Key, Parent, Pointer, Rectangle, Row, Service, SpaceBetween,
-    Start, Text, Widget,
+    Stack, Start, Text, Widget,
 };
 
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
     type_size as material_type,
 };
+use crate::motion::{Spring, SpringConfig};
 use crate::theme::ThemeColors;
 use crate::wallpaper::WallpaperService;
 
-const CONTENT_WIDTH: f32 = 912.0;
-const CONTENT_HEIGHT: f32 = 476.0;
+const CONTENT_WIDTH: f32 = 784.0;
+const CONTENT_HEIGHT: f32 = 360.0;
 const HEADER_HEIGHT: f32 = 80.0;
-const SIDE_CARD_WIDTH: f32 = 208.0;
-const SIDE_CARD_HEIGHT: f32 = 300.0;
-const SELECTED_CARD_WIDTH: f32 = 464.0;
-const SELECTED_CARD_HEIGHT: f32 = 360.0;
+const SIDE_CARD_WIDTH: f32 = 156.0;
+const SIDE_CARD_HEIGHT: f32 = 158.0;
+const SELECTED_CARD_WIDTH: f32 = 376.0;
+const SELECTED_CARD_HEIGHT: f32 = 232.0;
 const CARD_GAP: f32 = material_space::MD;
 
 #[derive(Default)]
 struct WallpaperPickerState {
     selected: Option<PathBuf>,
+    slide: Option<Spring>,
 }
 
 impl Service for WallpaperPickerState {
     fn new() -> Self {
-        let files = WallpaperService::wallpapers();
-        let current = WallpaperService::current();
-        let selected = current
-            .filter(|path| files.contains(path))
-            .or_else(|| files.first().cloned());
-
-        Self { selected }
+        Self::default()
     }
-
     fn listen() {}
+}
+
+pub(super) fn reset() {
+    *WallpaperPickerState::write() = WallpaperPickerState::default();
+}
+
+pub(super) fn enter() {
+    WallpaperService::refresh();
+    WallpaperPickerState::write().slide = None;
 }
 
 pub(super) fn content_size() -> (f32, f32) {
     (CONTENT_WIDTH, CONTENT_HEIGHT)
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Focus {
-    #[default]
-    Carousel,
-    Refresh,
-}
-
-pub(super) fn handle_key(key: Key, focus: Focus) -> Focus {
-    let files = WallpaperService::wallpapers();
-    let Some(index) = selected_index(&files, WallpaperService::current().as_ref()) else {
-        if matches!(key, Key::Enter | Key::Space) {
-            refresh_library();
-        }
-        return Focus::Refresh;
-    };
-    match key {
-        Key::Up => Focus::Refresh,
-        Key::Down => Focus::Carousel,
-        Key::Left | Key::Right => {
-            let next = if key == Key::Left {
-                (index + files.len() - 1) % files.len()
-            } else {
-                (index + 1) % files.len()
-            };
-            WallpaperPickerState::write().selected = Some(files[next].clone());
-            Focus::Carousel
-        }
-        Key::Enter | Key::Space => {
-            match focus {
-                Focus::Carousel => apply_wallpaper(files[index].clone()),
-                Focus::Refresh => refresh_library(),
-            }
-            focus
-        }
-        _ => focus,
-    }
-}
-
-fn selected_index(files: &[PathBuf], current: Option<&PathBuf>) -> Option<usize> {
+fn selected_index(files: &[PathBuf]) -> usize {
+    let current = WallpaperService::current();
     let state = WallpaperPickerState::read();
     state
         .selected
         .as_ref()
-        .and_then(|path| files.iter().position(|candidate| candidate == path))
-        .or_else(|| current.and_then(|path| files.iter().position(|candidate| candidate == path)))
-        .or_else(|| (!files.is_empty()).then_some(0))
+        .and_then(|p| files.iter().position(|f| f == p))
+        .or_else(|| files.iter().position(|f| Some(f) == current.as_ref()))
+        .unwrap_or(0)
 }
 
-pub(super) fn view(theme: ThemeColors, focus: Focus) -> Rectangle {
-    let files = WallpaperService::wallpapers();
-    let current = WallpaperService::current();
-
-    if files.is_empty() {
-        return empty_view(theme, focus);
+fn move_to(files: &[PathBuf], origin: usize, slot: i32) {
+    let index = slot.rem_euclid(files.len() as i32) as usize;
+    if index == origin {
+        return;
     }
+    let mut state = WallpaperPickerState::write();
+    let motion = state
+        .slide
+        .get_or_insert_with(|| Spring::new(origin as f32, SpringConfig::panel_resize()));
+    motion.set_target(slot as f32);
+    state.selected = Some(files[index].clone());
+}
 
-    let selected_index = selected_index(&files, current.as_ref()).unwrap_or(0);
-    let selected = files[selected_index].clone();
+pub(super) fn handle_key(key: Key) {
+    let files = WallpaperService::wallpapers();
+    if files.is_empty() {
+        return;
+    }
+    let index = selected_index(&files);
+    match key {
+        Key::Left | Key::Right if files.len() > 1 => {
+            let slot = WallpaperPickerState::read()
+                .slide
+                .as_ref()
+                .map_or(index as i32, |s| s.target() as i32);
+            let next = if files.len() == 2 {
+                1 - index as i32
+            } else {
+                slot + if key == Key::Right { 1 } else { -1 }
+            };
+            move_to(&files, index, next);
+        }
+        Key::Enter | Key::Space => apply_wallpaper(files[index].clone()),
+        _ => {}
+    }
+}
 
-    let previous = if files.len() >= 3 {
-        Some(files[(selected_index + files.len() - 1) % files.len()].clone())
-    } else {
-        None
-    };
-    let next = if files.len() >= 2 {
-        Some(files[(selected_index + 1) % files.len()].clone())
-    } else {
-        None
-    };
-
-    let header = header(&files, selected_index, theme, focus == Focus::Refresh);
-    let carousel = carousel(previous, selected, next, current.as_ref(), theme, focus);
-
+pub(super) fn view(theme: ThemeColors) -> Rectangle {
+    let files = WallpaperService::wallpapers();
+    if files.is_empty() {
+        return empty_view(theme);
+    }
+    let index = selected_index(&files);
+    let position = WallpaperPickerState::read()
+        .slide
+        .as_ref()
+        .map_or(index as f32, |s| {
+            let sample = s.sample();
+            if !sample.settled {
+                amane::request_frame();
+            }
+            sample.position
+        });
+    let header = header(&files, index, theme);
+    let carousel = carousel(&files, position, theme);
     Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(CONTENT_HEIGHT)
-        .fill(Color::TRANSPARENT)
         .child(
             Column::new(vec![Box::new(header), Box::new(carousel)])
                 .width(Parent)
                 .height(Parent)
-                .gap(material_space::MD)
-                .justify(SpaceBetween),
+                .gap(material_space::MD),
         )
 }
 
-fn header(
-    files: &[PathBuf],
-    selected_index: usize,
-    theme: ThemeColors,
-    refresh_focused: bool,
-) -> Rectangle {
+fn header(files: &[PathBuf], selected_index: usize, theme: ThemeColors) -> Rectangle {
     let directory = WallpaperService::directory();
     let directory_label = if let Ok(home) = std::env::var("HOME") {
         directory
@@ -168,25 +158,6 @@ fn header(
         .size(material::type_size::LABEL_MEDIUM)
         .color(theme.muted);
 
-    let refresh = Rectangle::new()
-        .width(material::component::ICON_BUTTON)
-        .height(material::component::ICON_BUTTON)
-        .radius(material_shape::FULL)
-        .fill(theme.secondary_container)
-        .cursor(Pointer)
-        .align_child(Center, Center)
-        .child(material_icon(
-            material::icon::REFRESH,
-            material::component::ICON,
-            theme.on_secondary_container,
-        ))
-        .on_click(|_| refresh_library());
-    let refresh = if refresh_focused {
-        refresh.border(2.0, theme.accent)
-    } else {
-        refresh
-    };
-
     Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(HEADER_HEIGHT)
@@ -194,7 +165,7 @@ fn header(
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
-            Row::new(vec![Box::new(title), Box::new(counter), Box::new(refresh)])
+            Row::new(vec![Box::new(title), Box::new(counter)])
                 .width(Parent)
                 .height(Parent)
                 .gap(material_space::MD)
@@ -203,139 +174,62 @@ fn header(
         )
 }
 
-fn carousel(
-    previous: Option<PathBuf>,
-    selected: PathBuf,
-    next: Option<PathBuf>,
-    current: Option<&PathBuf>,
-    theme: ThemeColors,
-    focus: Focus,
-) -> Rectangle {
+fn carousel(files: &[PathBuf], position: f32, theme: ThemeColors) -> Rectangle {
+    const HEIGHT: f32 = CONTENT_HEIGHT - HEADER_HEIGHT - material_space::MD;
+    let current = WallpaperService::current();
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
-    for (path, centered) in [(previous, false), (Some(selected), true), (next, false)] {
-        let (width, height) = if centered {
-            (SELECTED_CARD_WIDTH, SELECTED_CARD_HEIGHT)
-        } else {
-            (SIDE_CARD_WIDTH, SIDE_CARD_HEIGHT)
-        };
-        let Some(path) = path else {
-            cards.push(Box::new(Rectangle::new().width(width).height(height)));
+    let pitch = (SIDE_CARD_WIDTH + SELECTED_CARD_WIDTH) / 2.0 + CARD_GAP;
+    for slot in (position.floor() as i32 - 1)..=(position.ceil() as i32 + 1) {
+        if files.len() <= 2 && !(0..files.len() as i32).contains(&slot) {
             continue;
-        };
-        let current = current == Some(&path);
-        let filename = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let caption_height = material::component::LIST_ITEM_COMPACT;
-        let image_height = height - caption_height;
-        let preview = crate::image_preview::thumbnail(Image::cover(&path), width, image_height);
-        let mut caption: Vec<Box<dyn Widget>> = Vec::new();
-        if current {
-            caption.push(Box::new(material_icon(
-                material::icon::CHECK,
-                material::component::ICON_COMPACT,
-                theme.on_secondary_container,
-            )));
         }
-        let (surface, ink) = if current {
-            (theme.secondary_container, theme.on_secondary_container)
-        } else {
-            (super::card_surface(theme), theme.text)
-        };
-        caption.push(Box::new(
-            Text::new(filename)
-                .size(material_type::LABEL_LARGE)
-                .color(ink)
-                .elide(),
-        ));
-        let footer = Rectangle::new()
-            .width(Parent)
-            .height(caption_height)
-            .fill(surface)
-            .padding(material_space::SM)
-            .child(
-                Row::new(caption)
-                    .width(Parent)
-                    .height(Parent)
-                    .align(Center)
-                    .gap(material_space::SM),
-            );
-        let image = Rectangle::new()
-            .width(width)
-            .height(image_height)
-            .fill(preview);
-        let card = Rectangle::new()
+        let distance = slot as f32 - position;
+        let prominence = (1.0 - distance.abs()).clamp(0.0, 1.0);
+        let opacity = (2.0 - distance.abs()).clamp(0.0, 1.0);
+        if opacity == 0.0 {
+            continue;
+        }
+        let index = slot.rem_euclid(files.len() as i32) as usize;
+        let path = files[index].clone();
+        let width = SIDE_CARD_WIDTH + prominence * (SELECTED_CARD_WIDTH - SIDE_CARD_WIDTH);
+        let height = SIDE_CARD_HEIGHT + prominence * (SELECTED_CARD_HEIGHT - SIDE_CARD_HEIGHT);
+        // Hold the decode size fixed while only the displayed bounds change.
+        let preview = crate::image_preview::thumbnail(
+            Image::cover(&path),
+            SELECTED_CARD_WIDTH,
+            SELECTED_CARD_HEIGHT,
+        );
+        let mut card = Rectangle::new()
             .width(width)
             .height(height)
             .radius(material_shape::CARD)
-            .clip()
-            .child(Column::new(vec![Box::new(image), Box::new(footer)]))
+            .fill(preview)
             .cursor(Pointer)
-            .on_click(move |_| apply_wallpaper(path.clone()));
-        cards.push(Box::new(if centered {
-            Rectangle::new()
-                .width(width + material_space::XS)
-                .height(height + material_space::XS)
-                .radius(material_shape::CARD + 2.0)
-                .align_child(Center, Center)
-                .fill(if focus == Focus::Carousel {
-                    theme.accent
-                } else {
-                    Color::TRANSPARENT
-                })
-                .child(card)
-        } else {
-            card
-        }));
+            .translate(
+                (CONTENT_WIDTH - width) * 0.5 + distance * pitch,
+                (HEIGHT - height) * 0.5,
+            )
+            .opacity(opacity);
+        if current.as_ref() == Some(&path) {
+            card = card.border(2.0, theme.accent);
+        }
+        cards.push(Box::new(card.on_click(move |_| {
+            let library = WallpaperService::wallpapers();
+            if library.get(index) == Some(&path) {
+                move_to(&library, selected_index(&library), slot);
+                apply_wallpaper(path.clone());
+            }
+        })));
     }
-
     Rectangle::new()
         .width(CONTENT_WIDTH)
-        .height(CONTENT_HEIGHT - HEADER_HEIGHT - material_space::MD)
-        .child(
-            Row::new(cards)
-                .width(Parent)
-                .height(Parent)
-                .gap(CARD_GAP)
-                .align(Center)
-                .justify(Center),
-        )
+        .height(HEIGHT)
+        .clip()
+        .child(Stack::new(cards).width(Parent).height(Parent))
 }
 
-fn refresh_library() {
-    let count = WallpaperService::refresh();
-    let current = WallpaperService::current();
-    let files = WallpaperService::wallpapers();
-    WallpaperPickerState::write().selected = current
-        .filter(|path| files.contains(path))
-        .or_else(|| files.first().cloned());
-    println!("Wallpaper: biblioteca atualizada ({count} imagens)");
-}
-
-fn empty_view(theme: ThemeColors, focus: Focus) -> Rectangle {
-    let directory = WallpaperService::directory();
-    let message = directory.display().to_string();
-    let refresh = Rectangle::new()
-        .width(130.0)
-        .height(40.0)
-        .radius(material_shape::CONTROL)
-        .fill(theme.active_surface)
-        .cursor(Pointer)
-        .align_child(Center, Center)
-        .child(
-            Text::new("Atualizar")
-                .size(material::type_size::LABEL_SMALL)
-                .color(theme.active_text),
-        )
-        .on_click(|_| refresh_library());
-    let refresh = if focus == Focus::Refresh {
-        refresh.border(2.0, theme.accent)
-    } else {
-        refresh
-    };
-
+fn empty_view(theme: ThemeColors) -> Rectangle {
+    let message = WallpaperService::directory().display().to_string();
     Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(CONTENT_HEIGHT)
@@ -355,7 +249,6 @@ fn empty_view(theme: ThemeColors, focus: Focus) -> Rectangle {
                         .color(theme.muted)
                         .elide(),
                 ),
-                Box::new(refresh),
             ])
             .width(Parent)
             .align(Center)
@@ -365,7 +258,17 @@ fn empty_view(theme: ThemeColors, focus: Focus) -> Rectangle {
 }
 
 fn apply_wallpaper(path: PathBuf) {
-    if let Some(applied) = WallpaperService::select(&path) {
-        WallpaperPickerState::write().selected = Some(applied);
-    }
+    use std::sync::{OnceLock, mpsc};
+    static QUEUE: OnceLock<mpsc::Sender<PathBuf>> = OnceLock::new();
+    let sender = QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<PathBuf>();
+        std::thread::spawn(move || {
+            while let Ok(first) = receiver.recv() {
+                let latest = receiver.try_iter().last().unwrap_or(first);
+                WallpaperService::select(&latest);
+            }
+        });
+        sender
+    });
+    let _ = sender.send(path);
 }

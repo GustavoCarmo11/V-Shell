@@ -11,9 +11,16 @@ pub struct DrawerState;
 
 impl DrawerState {
     pub fn open() {
+        Self::begin(true);
+    }
+
+    fn begin(keyboard: bool) {
+        if !Self::is_open() {
+            crate::modules::dashboard::reset();
+            KEYBOARD_OPEN.store(keyboard, Ordering::Relaxed);
+        }
         crate::launcher::LauncherState::clear_focus();
         crate::status_popouts::clear_wifi_focus();
-        KEYBOARD_OPEN.store(true, Ordering::Relaxed);
         Motion::open(PanelId::Dashboard);
     }
 
@@ -25,12 +32,7 @@ impl DrawerState {
     pub fn hover_area(widget: Rectangle) -> Rectangle {
         widget.on_hover(|inside| {
             if inside && !Motion::is_open(PanelId::PowerMenu) {
-                if !Self::is_open() {
-                    KEYBOARD_OPEN.store(false, Ordering::Relaxed);
-                    crate::launcher::LauncherState::clear_focus();
-                    crate::status_popouts::clear_wifi_focus();
-                }
-                Motion::open(PanelId::Dashboard);
+                Self::begin(false);
             } else if !inside && !KEYBOARD_OPEN.load(Ordering::Relaxed) {
                 Motion::schedule_close(PanelId::Dashboard, TRIGGER_HOVER_LEAVE_GRACE);
             }
