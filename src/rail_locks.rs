@@ -1,7 +1,9 @@
 use std::fs;
 use std::time::Duration;
 
-use amane::Service;
+use amane::{Animation, Easing, Service};
+
+use crate::material;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyLock {
@@ -9,30 +11,45 @@ pub enum KeyLock {
     Num,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct RailLocks([Option<KeyLock>; 2]);
+pub struct RailLocks {
+    enabled: [bool; 2],
+    order: [KeyLock; 2],
+    opacity: [Animation<f32>; 2],
+}
+
+impl Default for RailLocks {
+    fn default() -> Self {
+        Self {
+            enabled: [false; 2],
+            order: [KeyLock::Caps, KeyLock::Num],
+            opacity: std::array::from_fn(|_| {
+                Animation::new(0.0)
+                    .duration(material::motion::EFFECTS_FAST)
+                    .easing(Easing::InOut)
+            }),
+        }
+    }
+}
 
 impl RailLocks {
-    pub fn active(self) -> impl Iterator<Item = KeyLock> {
-        self.0.into_iter().flatten()
+    pub fn indicators(&self) -> [(KeyLock, f32); 2] {
+        self.order
+            .map(|key| (key, self.opacity[key as usize].value()))
     }
 
     fn reconcile(&mut self, enabled: [bool; 2]) -> bool {
-        let is_enabled = |key: &KeyLock| enabled[*key as usize];
-        let newly_enabled = [KeyLock::Caps, KeyLock::Num]
-            .into_iter()
-            .filter(|key| is_enabled(key) && !self.0.contains(&Some(*key)));
-        let mut next = Self::default();
-        for (slot, key) in next
-            .0
-            .iter_mut()
-            .zip(self.active().filter(is_enabled).chain(newly_enabled))
-        {
-            *slot = Some(key);
+        if self.enabled == enabled {
+            return false;
         }
-        let changed = *self != next;
-        *self = next;
-        changed
+        for key in [KeyLock::Caps, KeyLock::Num] {
+            let i = key as usize;
+            if enabled[i] && !self.enabled[i] && self.order[0] == key {
+                self.order.swap(0, 1);
+            }
+            self.opacity[i].to(if enabled[i] { 1.0 } else { 0.0 });
+        }
+        self.enabled = enabled;
+        true
     }
 }
 
@@ -79,16 +96,10 @@ mod tests {
         let mut locks = RailLocks::default();
         locks.reconcile([false, true]);
         locks.reconcile([true, true]);
-        assert_eq!(
-            locks.active().collect::<Vec<_>>(),
-            [KeyLock::Num, KeyLock::Caps]
-        );
+        assert_eq!(locks.order, [KeyLock::Num, KeyLock::Caps]);
 
         locks.reconcile([true, false]);
         locks.reconcile([true, true]);
-        assert_eq!(
-            locks.active().collect::<Vec<_>>(),
-            [KeyLock::Caps, KeyLock::Num]
-        );
+        assert_eq!(locks.order, [KeyLock::Caps, KeyLock::Num]);
     }
 }

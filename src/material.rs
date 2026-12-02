@@ -27,7 +27,6 @@ pub mod icon {
     pub const SKIP_PREVIOUS: &str = "\u{e045}";
     pub const SKIP_NEXT: &str = "\u{e044}";
     pub const LYRICS: &str = "\u{e05f}";
-    pub const MUSIC_OFF: &str = "\u{e04f}";
     pub const ALBUM: &str = "\u{e04a}";
     pub const CPU: &str = "\u{e30d}";
     pub const DEVICE_THERMOSTAT: &str = "\u{f076}";
@@ -168,6 +167,7 @@ pub mod motion {
     /// Effects such as color and opacity use fast, non-overshooting motion.
     pub const EFFECTS_SHORT: Duration = Duration::from_millis(120);
     pub const EFFECTS_FAST: Duration = Duration::from_millis(180);
+    pub const EFFECTS_MEDIUM: Duration = Duration::from_millis(250);
     pub const EFFECTS_DEFAULT: Duration = Duration::from_millis(300);
     pub const EFFECTS_SLOW: Duration = Duration::from_millis(700);
     /// Small spatial controls such as switches use a brief spring response.

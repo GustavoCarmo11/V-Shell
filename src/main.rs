@@ -3,6 +3,7 @@ mod drawer;
 mod image_preview;
 mod launcher;
 mod material;
+mod material_shapes;
 mod modules;
 mod monitor_brightness;
 mod motion;
@@ -739,17 +740,13 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
     let rail_content_height = (height - 12.0).max(0.0);
     let rail_center = rail_content_height * 0.5;
     let workspace_bottom = 18.0 + workspace_group_height;
-    let locks = *RailLocks::read();
-    let lock_count = locks.active().count();
-    let locks_height =
-        lock_count as f32 * LOCK_ICON_SIZE + lock_count.saturating_sub(1) as f32 * LOCK_ICON_GAP;
+    let locks = RailLocks::read().indicators();
+    let [(_, first), (_, second)] = locks;
+    let locks_height = LOCK_ICON_SIZE * (first + second) + LOCK_ICON_GAP * first * second;
     let bottom_top = rail_content_height
         - BOTTOM_SECTION_HEIGHT
-        - if lock_count > 0 {
-            locks_height + LOCK_CLOCK_GAP
-        } else {
-            0.0
-        };
+        - locks_height
+        - LOCK_CLOCK_GAP * first.max(second);
     let centered_title_span = (2.0
         * (rail_center - workspace_bottom)
             .min(bottom_top - rail_center)
@@ -1066,10 +1063,11 @@ fn battery_indicator(
     rail_icons::button(RailIconSlot::Battery, icon, charging, theme.accent)
 }
 
-fn rail_lock_indicators(locks: RailLocks, height: f32, theme: ThemeColors) -> Rectangle {
+fn rail_lock_indicators(locks: [(KeyLock, f32); 2], height: f32, theme: ThemeColors) -> Rectangle {
     let icons = locks
-        .active()
-        .map(|key| {
+        .into_iter()
+        .filter(|(_, opacity)| *opacity > 0.0)
+        .map(|(key, opacity)| {
             let glyph = match key {
                 KeyLock::Caps => material::icon::CAPS_LOCK,
                 KeyLock::Num => material::icon::NUM_LOCK,
@@ -1077,7 +1075,8 @@ fn rail_lock_indicators(locks: RailLocks, height: f32, theme: ThemeColors) -> Re
             Box::new(
                 Rectangle::new()
                     .width(LOCK_ICON_SIZE)
-                    .height(LOCK_ICON_SIZE)
+                    .height(LOCK_ICON_SIZE * opacity)
+                    .opacity(opacity)
                     .align_child(Center, Center)
                     .child(material::icon(glyph, LOCK_ICON_SIZE, theme.accent)),
             ) as Box<dyn Widget>
@@ -1095,7 +1094,7 @@ fn rail_lock_indicators(locks: RailLocks, height: f32, theme: ThemeColors) -> Re
                 .child(
                     Column::new(icons)
                         .width(Parent)
-                        .gap(LOCK_ICON_GAP)
+                        .gap(LOCK_ICON_GAP * locks[0].1 * locks[1].1)
                         .align(Center),
                 ),
         )

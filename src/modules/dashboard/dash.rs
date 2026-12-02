@@ -16,7 +16,8 @@ const LEFT_COLUMN_WIDTH: f32 = 276.0;
 const CALENDAR_WIDTH: f32 = 520.0;
 const CARD_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = LEFT_COLUMN_WIDTH + CARD_GAP + CALENDAR_WIDTH;
-const PROFILE_HEIGHT: f32 = 204.0;
+const AVATAR_SIZE: f32 = 80.0;
+const PROFILE_HEIGHT: f32 = 160.0;
 const CLOCK_HEIGHT: f32 = CONTENT_HEIGHT - PROFILE_HEIGHT - CARD_GAP;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -143,8 +144,6 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
 }
 
 fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
-    const AVATAR_SIZE: f32 = 112.0;
-
     let avatar = profile_image().unwrap_or_else(|| {
         Rectangle::new()
             .width(AVATAR_SIZE)
@@ -171,20 +170,15 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
                 Box::new(
                     Column::new(vec![
                         Box::new(
-                            Text::new("Bem-vindo")
+                            Text::new("Sessão atual")
                                 .size(material_type::LABEL_MEDIUM)
                                 .color(theme.muted),
                         ),
                         Box::new(
                             Text::new(user.to_owned())
-                                .size(material::type_size::TITLE_MEDIUM)
+                                .size(material_type::TITLE_LARGE)
                                 .color(theme.text)
                                 .elide(),
-                        ),
-                        Box::new(
-                            Text::new("Sua sessão")
-                                .size(material::type_size::LABEL_SMALL)
-                                .color(theme.muted),
                         ),
                     ])
                     .width(Parent)
@@ -212,14 +206,14 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
         .child(
             Column::new(vec![
                 Box::new(
-                    Text::new("AGORA")
+                    Text::new("Hora local")
                         .size(material_type::LABEL_SMALL)
                         .color(theme.accent),
                 ),
                 Box::new(
                     Text::new(clock.time.clone())
-                        .size(material::type_size::CLOCK)
-                        .color(theme.text),
+                        .size(material_type::DISPLAY_LARGE)
+                        .color(theme.accent),
                 ),
                 Box::new(
                     Text::new(format!(
@@ -241,7 +235,6 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
 }
 
 fn profile_image() -> Option<Rectangle> {
-    const AVATAR_SIZE: f32 = 112.0;
     let home = env::var_os("HOME").map(PathBuf::from)?;
     let candidates = [home.join(".face"), home.join(".face.icon")];
     candidates
@@ -269,7 +262,7 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
     const GRID_HEIGHT: f32 = WEEKDAY_HEIGHT + 6.0 * (CELL_HEIGHT + GRID_GAP);
 
     let mut rows: Vec<Box<dyn Widget>> = Vec::new();
-    let weekdays = ["D", "S", "T", "Q", "Q", "S", "S"];
+    let weekdays = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
     let weekday_cells = weekdays
         .iter()
         .map(|day| {
@@ -311,21 +304,27 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
             let cell = Rectangle::new()
                 .width(CELL_WIDTH)
                 .height(CELL_HEIGHT)
-                .radius(material_shape::CONTROL)
-                .fill(if is_today {
-                    theme.active_surface
-                } else {
-                    Color::TRANSPARENT
-                })
                 .align_child(Center, Center)
                 .child(
-                    Text::new(day.to_string())
-                        .size(material::type_size::BODY_MEDIUM)
-                        .color(if is_today {
-                            theme.active_text
+                    Rectangle::new()
+                        .width(material::component::ICON_BUTTON)
+                        .height(material::component::ICON_BUTTON)
+                        .radius(material_shape::FULL)
+                        .fill(if is_today {
+                            theme.accent
                         } else {
-                            theme.text
-                        }),
+                            Color::TRANSPARENT
+                        })
+                        .align_child(Center, Center)
+                        .child(
+                            Text::new(day.to_string())
+                                .size(material_type::BODY_MEDIUM)
+                                .color(if is_today {
+                                    theme.on_accent
+                                } else {
+                                    theme.text
+                                }),
+                        ),
                 );
             cells.push(Box::new(cell));
         }
@@ -349,7 +348,7 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
             Column::new(vec![
                 Box::new(
                     Text::new(title.to_owned())
-                        .size(material_type::TITLE_LARGE)
+                        .size(material_type::HEADLINE_SMALL)
                         .color(theme.text),
                 ),
                 Box::new(

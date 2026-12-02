@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use amane::{
     Center, Color, Column, Image, Key, Parent, Pointer, Rectangle, Row, Service, SpaceBetween,
-    Stack, Text,
+    Start, Text, Widget,
 };
 
 use crate::material::{
@@ -14,11 +14,11 @@ use crate::wallpaper::WallpaperService;
 
 const CONTENT_WIDTH: f32 = 912.0;
 const CONTENT_HEIGHT: f32 = 476.0;
-const HEADER_HEIGHT: f32 = 38.0;
-const SIDE_CARD_WIDTH: f32 = 226.0;
-const SIDE_CARD_HEIGHT: f32 = 144.0;
-const SELECTED_CARD_WIDTH: f32 = 400.0;
-const SELECTED_CARD_HEIGHT: f32 = 256.0;
+const HEADER_HEIGHT: f32 = 80.0;
+const SIDE_CARD_WIDTH: f32 = 208.0;
+const SIDE_CARD_HEIGHT: f32 = 300.0;
+const SELECTED_CARD_WIDTH: f32 = 464.0;
+const SELECTED_CARD_HEIGHT: f32 = 360.0;
 const CARD_GAP: f32 = material_space::MD;
 
 #[derive(Default)]
@@ -115,7 +115,7 @@ pub(super) fn view(theme: ThemeColors, focus: Focus) -> Rectangle {
     };
 
     let header = header(&files, selected_index, theme, focus == Focus::Refresh);
-    let carousel = carousel(previous, selected.clone(), next, current.as_ref(), theme);
+    let carousel = carousel(previous, selected, next, current.as_ref(), theme, focus);
 
     Rectangle::new()
         .width(CONTENT_WIDTH)
@@ -148,18 +148,19 @@ fn header(
 
     let title = Column::new(vec![
         Box::new(
-            Text::new("Wallpapers")
-                .size(material_type::TITLE_MEDIUM)
+            Text::new("Papéis de parede")
+                .size(material_type::HEADLINE_SMALL)
                 .color(theme.text),
         ),
         Box::new(
             Text::new(directory_label)
-                .size(material_type::LABEL_SMALL)
+                .size(material_type::BODY_SMALL)
                 .color(theme.muted)
                 .elide(),
         ),
     ])
-    .width(CONTENT_WIDTH - 120.0)
+    .width(Parent)
+    .align(Start)
     .gap(material_space::XS)
     .justify(Center);
 
@@ -168,13 +169,17 @@ fn header(
         .color(theme.muted);
 
     let refresh = Rectangle::new()
-        .width(34.0)
-        .height(34.0)
-        .radius(material_shape::CONTROL)
-        .fill(theme.button_surface)
+        .width(material::component::ICON_BUTTON)
+        .height(material::component::ICON_BUTTON)
+        .radius(material_shape::FULL)
+        .fill(theme.secondary_container)
         .cursor(Pointer)
         .align_child(Center, Center)
-        .child(material_icon(material::icon::REFRESH, 18.0, theme.muted))
+        .child(material_icon(
+            material::icon::REFRESH,
+            material::component::ICON,
+            theme.on_secondary_container,
+        ))
         .on_click(|_| refresh_library());
     let refresh = if refresh_focused {
         refresh.border(2.0, theme.accent)
@@ -185,7 +190,9 @@ fn header(
     Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(HEADER_HEIGHT)
-        .fill(Color::TRANSPARENT)
+        .radius(material_shape::CARD)
+        .fill(super::card_surface(theme))
+        .padding(material_space::LG)
         .child(
             Row::new(vec![Box::new(title), Box::new(counter), Box::new(refresh)])
                 .width(Parent)
@@ -202,73 +209,91 @@ fn carousel(
     next: Option<PathBuf>,
     current: Option<&PathBuf>,
     theme: ThemeColors,
+    focus: Focus,
 ) -> Rectangle {
-    let center_is_current = current == Some(&selected);
-    let center_candidate = selected.clone();
-    let center_card = wallpaper_card(
-        selected,
-        SELECTED_CARD_WIDTH,
-        SELECTED_CARD_HEIGHT,
-        true,
-        center_is_current,
-        theme,
-        move || apply_wallpaper(center_candidate.clone()),
-    );
-
-    let mut cards: Vec<Box<dyn amane::Widget>> = Vec::new();
-
-    if let Some(path) = previous {
-        let candidate = path.clone();
-        let card = wallpaper_card(
-            path,
-            SIDE_CARD_WIDTH,
-            SIDE_CARD_HEIGHT,
-            false,
-            current == Some(&candidate),
-            theme,
-            move || apply_wallpaper(candidate.clone()),
-        );
-        cards.push(Box::new(
-            Column::new(vec![Box::new(card)])
-                .width(SIDE_CARD_WIDTH + 8.0)
-                .height(SELECTED_CARD_HEIGHT + 10.0)
-                .align(Center)
-                .justify(Center),
+    let mut cards: Vec<Box<dyn Widget>> = Vec::new();
+    for (path, centered) in [(previous, false), (Some(selected), true), (next, false)] {
+        let (width, height) = if centered {
+            (SELECTED_CARD_WIDTH, SELECTED_CARD_HEIGHT)
+        } else {
+            (SIDE_CARD_WIDTH, SIDE_CARD_HEIGHT)
+        };
+        let Some(path) = path else {
+            cards.push(Box::new(Rectangle::new().width(width).height(height)));
+            continue;
+        };
+        let current = current == Some(&path);
+        let filename = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let caption_height = material::component::LIST_ITEM_COMPACT;
+        let image_height = height - caption_height;
+        let preview = crate::image_preview::thumbnail(Image::cover(&path), width, image_height);
+        let mut caption: Vec<Box<dyn Widget>> = Vec::new();
+        if current {
+            caption.push(Box::new(material_icon(
+                material::icon::CHECK,
+                material::component::ICON_COMPACT,
+                theme.on_secondary_container,
+            )));
+        }
+        let (surface, ink) = if current {
+            (theme.secondary_container, theme.on_secondary_container)
+        } else {
+            (super::card_surface(theme), theme.text)
+        };
+        caption.push(Box::new(
+            Text::new(filename)
+                .size(material_type::LABEL_LARGE)
+                .color(ink)
+                .elide(),
         ));
-    }
-
-    cards.push(Box::new(
-        Column::new(vec![Box::new(center_card)])
-            .width(SELECTED_CARD_WIDTH + 8.0)
-            .height(SELECTED_CARD_HEIGHT + 10.0)
-            .align(Center)
-            .justify(Center),
-    ));
-
-    if let Some(path) = next {
-        let candidate = path.clone();
-        let card = wallpaper_card(
-            path,
-            SIDE_CARD_WIDTH,
-            SIDE_CARD_HEIGHT,
-            false,
-            current == Some(&candidate),
-            theme,
-            move || apply_wallpaper(candidate.clone()),
-        );
-        cards.push(Box::new(
-            Column::new(vec![Box::new(card)])
-                .width(SIDE_CARD_WIDTH + 8.0)
-                .height(SELECTED_CARD_HEIGHT + 10.0)
-                .align(Center)
-                .justify(Center),
-        ));
+        let footer = Rectangle::new()
+            .width(Parent)
+            .height(caption_height)
+            .fill(surface)
+            .padding(material_space::SM)
+            .child(
+                Row::new(caption)
+                    .width(Parent)
+                    .height(Parent)
+                    .align(Center)
+                    .gap(material_space::SM),
+            );
+        let image = Rectangle::new()
+            .width(width)
+            .height(image_height)
+            .fill(preview);
+        let card = Rectangle::new()
+            .width(width)
+            .height(height)
+            .radius(material_shape::CARD)
+            .clip()
+            .child(Column::new(vec![Box::new(image), Box::new(footer)]))
+            .cursor(Pointer)
+            .on_click(move |_| apply_wallpaper(path.clone()));
+        cards.push(Box::new(if centered {
+            Rectangle::new()
+                .width(width + material_space::XS)
+                .height(height + material_space::XS)
+                .radius(material_shape::CARD + 2.0)
+                .align_child(Center, Center)
+                .fill(if focus == Focus::Carousel {
+                    theme.accent
+                } else {
+                    Color::TRANSPARENT
+                })
+                .child(card)
+        } else {
+            card
+        }));
     }
 
     Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(CONTENT_HEIGHT - HEADER_HEIGHT - material_space::MD)
-        .fill(Color::TRANSPARENT)
         .child(
             Row::new(cards)
                 .width(Parent)
@@ -277,89 +302,6 @@ fn carousel(
                 .align(Center)
                 .justify(Center),
         )
-}
-
-fn wallpaper_card(
-    path: PathBuf,
-    width: f32,
-    height: f32,
-    selected: bool,
-    current: bool,
-    theme: ThemeColors,
-    on_select: impl Fn() + 'static,
-) -> Rectangle {
-    let filename = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("Wallpaper")
-        .to_owned();
-
-    let status = if current {
-        " · Atual"
-    } else if selected {
-        " · Selecionado"
-    } else {
-        ""
-    };
-    let caption = format!("{filename}{status}");
-    let overlay = Rectangle::new()
-        .width(Parent)
-        .height(34.0)
-        .radius(0.0)
-        .fill(theme.bar_surface)
-        .opacity(0.88)
-        .translate(0.0, height - 34.0)
-        .padding(material_space::SM)
-        .align_child(amane::Start, Center)
-        .child(
-            Text::new(caption)
-                .size(material::type_size::LABEL_SMALL)
-                .color(theme.text)
-                .elide(),
-        );
-
-    let preview = crate::image_preview::thumbnail(Image::cover(path), width, height);
-    let image = Rectangle::new()
-        .width(width)
-        .height(height)
-        .radius(material_shape::CARD)
-        .clip()
-        .fill(preview)
-        .child(Stack::new(vec![Box::new(overlay)]))
-        .cursor(Pointer)
-        .on_click(move |_| on_select());
-
-    if selected {
-        Rectangle::new()
-            .width(width + 6.0)
-            .height(height + 6.0)
-            .radius(material_shape::CARD)
-            .fill(theme.accent)
-            .padding(material_space::XS)
-            .child(image)
-    } else {
-        image.opacity(0.76)
-    }
-}
-
-fn navigation_button(
-    icon: &'static str,
-    theme: ThemeColors,
-    action: impl Fn() + 'static,
-) -> Rectangle {
-    Rectangle::new()
-        .width(40.0)
-        .height(40.0)
-        .radius(material_shape::CONTROL)
-        .fill(theme.button_surface)
-        .cursor(Pointer)
-        .align_child(Center, Center)
-        .child(crate::material::icon(
-            icon,
-            material::component::ICON,
-            theme.text,
-        ))
-        .on_click(move |_| action())
 }
 
 fn refresh_library() {
@@ -374,7 +316,7 @@ fn refresh_library() {
 
 fn empty_view(theme: ThemeColors, focus: Focus) -> Rectangle {
     let directory = WallpaperService::directory();
-    let message = format!("Nenhum wallpaper encontrado em {}", directory.display());
+    let message = directory.display().to_string();
     let refresh = Rectangle::new()
         .width(130.0)
         .height(40.0)
@@ -383,7 +325,7 @@ fn empty_view(theme: ThemeColors, focus: Focus) -> Rectangle {
         .cursor(Pointer)
         .align_child(Center, Center)
         .child(
-            Text::new("ATUALIZAR")
+            Text::new("Atualizar")
                 .size(material::type_size::LABEL_SMALL)
                 .color(theme.active_text),
         )
@@ -403,7 +345,7 @@ fn empty_view(theme: ThemeColors, focus: Focus) -> Rectangle {
             Column::new(vec![
                 Box::new(material_icon(material::icon::WALLPAPER, 44.0, theme.muted)),
                 Box::new(
-                    Text::new("Nenhum wallpaper disponível")
+                    Text::new("Nenhum papel de parede")
                         .size(material::type_size::TITLE_MEDIUM)
                         .color(theme.text),
                 ),

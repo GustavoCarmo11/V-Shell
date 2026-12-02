@@ -26,6 +26,22 @@ fn card_surface(theme: ThemeColors) -> Color {
     theme.surface(SurfaceLayer::DashboardCard)
 }
 
+fn loading_state(message: &'static str, height: f32, theme: ThemeColors) -> Column {
+    Column::new(vec![
+        Box::new(crate::material_shapes::loading_indicator(theme.accent)),
+        Box::new(
+            amane::Text::new(message)
+                .size(material::type_size::BODY_MEDIUM)
+                .color(theme.muted),
+        ),
+    ])
+    .width(Parent)
+    .height(height)
+    .align(Center)
+    .justify(Center)
+    .gap(material_space::MD)
+}
+
 // Material 3 Navigation Rail's standard indicator width.
 const NAVIGATION_WIDTH: f32 = 56.0;
 const NAVIGATION_ITEM_HEIGHT: f32 = 42.0;

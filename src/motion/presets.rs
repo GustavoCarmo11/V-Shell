@@ -10,12 +10,12 @@ pub const PANEL_CLOSE: SpringConfig = SpringConfig::panel_close();
 
 /// Status pop-outs return to the rail a little faster than full-size panels.
 pub const STATUS_CLOSE: SpringConfig = SpringConfig {
-    stiffness: 340.0,
-    damping: 33.0,
+    stiffness: 280.0,
+    damping: 30.0,
     mass: 1.0,
     rest_delta: 0.0015,
     rest_speed: 0.02,
-    max_duration: Duration::from_millis(750),
+    max_duration: Duration::from_millis(825),
 };
 
 /// A light rebound for the compact power menu.

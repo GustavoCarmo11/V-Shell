@@ -33,7 +33,7 @@ const EMPTY_WIDTH: f32 = 752.0;
 const EMPTY_HEIGHT: f32 = 376.0;
 const DETAILS_HEIGHT: f32 =
     CONTENT_HEIGHT - COVER_SIZE - 2.0 * material_space::LG - material_space::SM;
-const LYRICS_HEADER_HEIGHT: f32 = 22.0;
+const LYRICS_HEADER_HEIGHT: f32 = 32.0;
 const LYRICS_SCROLL_ID: &str = "vshell-dashboard-media-lyrics";
 const LYRICS_VIEWPORT_HEIGHT: f32 =
     CONTENT_HEIGHT - 2.0 * material_space::LG - LYRICS_HEADER_HEIGHT - material_space::MD;
@@ -89,7 +89,7 @@ fn plain_lyrics_text(lines: &[LyricLine]) -> Text {
         .map(|line| line.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    Text::new(contents).size(material_type::BODY_SMALL).wrap()
+    Text::new(contents).size(material_type::BODY_MEDIUM).wrap()
 }
 
 fn scroll_lyrics(step: f32) {
@@ -267,29 +267,24 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
         Box::new(
             Rectangle::new()
                 .width(Parent)
-                .height(5.0)
+                .height(material_space::XS)
                 .radius(material_shape::EXTRA_SMALL)
                 .fill(theme.divider),
         ),
         Box::new(
             Rectangle::new()
                 .width(inner_details_width * progress)
-                .height(5.0)
+                .height(material_space::XS)
                 .radius(material_shape::EXTRA_SMALL)
                 .fill(theme.accent),
         ),
     ])
     .width(inner_details_width)
-    .height(5.0);
+    .height(material_space::XS);
 
     let time_row = Row::new(vec![
         Box::new(
             Text::new(format_duration(player.position))
-                .size(material::type_size::LABEL_SMALL)
-                .color(theme.muted),
-        ),
-        Box::new(
-            Text::new("/")
                 .size(material::type_size::LABEL_SMALL)
                 .color(theme.muted),
         ),
@@ -303,7 +298,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     .height(16.0)
     .gap(material_space::SM)
     .align(Center)
-    .justify(Start);
+    .justify(amane::SpaceBetween);
 
     let play_pause_icon = if player.playing {
         material::icon::PAUSE
@@ -316,7 +311,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
             theme,
             Control::Previous,
             focus,
-            42.0,
+            material::component::ICON_BUTTON,
         )),
         Box::new(control_button(
             play_pause_icon,
@@ -330,7 +325,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
             theme,
             Control::Next,
             focus,
-            42.0,
+            material::component::ICON_BUTTON,
         )),
     ])
     .width(inner_details_width)
@@ -341,13 +336,14 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
 
     let details = Column::new(vec![
         Box::new(
-            Text::new("TOCANDO AGORA")
+            Text::new(player.identity)
+                .elide()
                 .size(material::type_size::LABEL_SMALL)
                 .color(theme.accent),
         ),
         Box::new(
             Text::new(player.title.clone())
-                .size(material_type::TITLE_LARGE)
+                .size(material_type::HEADLINE_SMALL)
                 .color(theme.text)
                 .elide(),
         ),
@@ -366,12 +362,6 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
         Box::new(progress_bar),
         Box::new(time_row),
         Box::new(controls),
-        Box::new(
-            Text::new(player.identity)
-                .size(material::type_size::LABEL_SMALL)
-                .color(theme.muted)
-                .elide(),
-        ),
     ])
     .width(Parent)
     .height(DETAILS_HEIGHT)
@@ -417,10 +407,45 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
 }
 
 fn no_player_view(theme: ThemeColors) -> Rectangle {
+    let emblem = Stack::new(vec![
+        Box::new(crate::material_shapes::cookie_canvas(
+            72.0,
+            6,
+            theme.secondary_container,
+        )),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .align_child(Center, Center)
+                .child(material_icon(
+                    material::icon::ALBUM,
+                    material::component::ICON_LARGE,
+                    theme.on_secondary_container,
+                )),
+        ),
+    ])
+    .width(72.0)
+    .height(72.0);
+    let message = Column::new(vec![
+        Box::new(emblem),
+        Box::new(
+            Text::new("Nenhum player ativo")
+                .size(material_type::TITLE_LARGE)
+                .color(theme.text),
+        ),
+        Box::new(
+            Text::new("Abra um player compatível com MPRIS.")
+                .size(material_type::BODY_MEDIUM)
+                .color(theme.muted),
+        ),
+    ])
+    .width(Parent)
+    .gap(material_space::MD)
+    .align(Center);
     Rectangle::new()
         .width(EMPTY_WIDTH)
         .height(EMPTY_HEIGHT)
-        .fill(Color::TRANSPARENT)
         .align_child(Center, Center)
         .child(
             Rectangle::new()
@@ -430,24 +455,7 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
                 .fill(super::card_surface(theme))
                 .padding(material_space::XL)
                 .align_child(Center, Center)
-                .child(
-                    Column::new(vec![
-                        Box::new(
-                            material_icon(material::icon::MUSIC_OFF, 58.0, theme.accent),
-                        ),
-                        Box::new(Text::new("Nenhum player ativo").size(material::type_size::TITLE_LARGE).color(theme.text)),
-                        Box::new(
-                            Text::new("Abra um player compatível com MPRIS para ver capa, controles e letras.")
-                                .size(material::type_size::BODY_SMALL)
-                                .color(theme.muted)
-                                .wrap(),
-                        ),
-                    ])
-                    .width(Parent)
-                    .gap(material_space::MD)
-                    .align(Center)
-                    .justify(Center),
-                ),
+                .child(message),
         )
 }
 
@@ -553,21 +561,41 @@ fn control_button(
     focus: Option<Control>,
     size: f32,
 ) -> Rectangle {
+    let primary = action == Control::PlayPause;
     let button = Rectangle::new()
-        .width(size)
+        .width(if primary {
+            size + material_space::XL
+        } else {
+            size
+        })
         .height(size)
-        .radius(size / 2.0)
-        .fill(theme.button_surface)
+        .radius(material_shape::FULL)
+        .fill(if primary {
+            theme.accent
+        } else {
+            theme.secondary_container
+        })
         .cursor(amane::Pointer)
         .align_child(Center, Center)
         .child(material_icon(
             icon,
-            if size > 44.0 { 24.0 } else { 20.0 },
-            theme.text,
+            material::component::ICON,
+            if primary {
+                theme.on_accent
+            } else {
+                theme.on_secondary_container
+            },
         ))
         .on_click(move |_| action.activate());
     if focus == Some(action) {
-        button.border(2.0, theme.accent)
+        button.border(
+            2.0,
+            if primary {
+                theme.on_accent
+            } else {
+                theme.accent
+            },
+        )
     } else {
         button
     }
@@ -644,35 +672,31 @@ fn lyrics_panel(
     theme: ThemeColors,
 ) -> Rectangle {
     let lines = parse_lyrics(raw);
-    let content: Box<dyn Widget> = if raw.trim().is_empty() {
-        let message = if loading {
-            "Procurando letras da faixa…"
-        } else {
-            "Nenhuma letra encontrada para esta faixa."
-        };
+    let content: Box<dyn Widget> = if loading {
+        Box::new(super::loading_state(
+            "Buscando a letra…",
+            LYRICS_VIEWPORT_HEIGHT,
+            theme,
+        ))
+    } else if raw.trim().is_empty() {
         Box::new(
             Column::new(vec![
                 Box::new(material_icon(
-                    if loading {
-                        material::icon::LYRICS
-                    } else {
-                        material::icon::MUSIC_OFF
-                    },
-                    30.0,
+                    material::icon::LYRICS,
+                    material::component::ICON_LARGE,
                     theme.muted,
                 )),
                 Box::new(
-                    Text::new(message)
-                        .size(material::type_size::BODY_SMALL)
-                        .color(theme.muted)
-                        .wrap(),
+                    Text::new("Nenhuma letra encontrada para esta faixa.")
+                        .size(material_type::BODY_MEDIUM)
+                        .color(theme.muted),
                 ),
             ])
             .width(Parent)
             .height(LYRICS_VIEWPORT_HEIGHT)
-            .gap(material_space::MD)
             .align(Center)
-            .justify(Center),
+            .justify(Center)
+            .gap(material_space::MD),
         )
     } else if lines.iter().any(|line| line.at.is_some()) {
         let active_index = lines
@@ -686,11 +710,21 @@ fn lyrics_panel(
             .enumerate()
             .map(|(offset, line)| {
                 let active = start + offset == active_index;
+                let line = Text::new(line.text.clone())
+                    .size(if active {
+                        material_type::TITLE_LARGE
+                    } else {
+                        material_type::BODY_MEDIUM
+                    })
+                    .color(if active { theme.accent } else { theme.muted })
+                    .wrap()
+                    .max_lines(3);
                 Box::new(
-                    Text::new(line.text.clone())
-                        .size(if active { 16.0 } else { 13.0 })
-                        .color(if active { theme.accent } else { theme.muted })
-                        .wrap(),
+                    Rectangle::new()
+                        .width(Parent)
+                        .height(line.height_in(LYRICS_TEXT_WIDTH))
+                        .align_child(Start, Start)
+                        .child(line),
                 ) as Box<dyn Widget>
             })
             .collect();
@@ -728,10 +762,14 @@ fn lyrics_panel(
             Column::new(vec![
                 Box::new(
                     Row::new(vec![
-                        Box::new(material_icon(material::icon::LYRICS, 17.0, theme.accent)),
+                        Box::new(material_icon(
+                            material::icon::LYRICS,
+                            material::component::ICON,
+                            theme.accent,
+                        )),
                         Box::new(
-                            Text::new("LETRAS")
-                                .size(material::type_size::LABEL_MEDIUM)
+                            Text::new("Letra")
+                                .size(material_type::TITLE_LARGE)
                                 .color(theme.text),
                         ),
                         Box::new(
@@ -745,7 +783,7 @@ fn lyrics_panel(
                     .height(LYRICS_HEADER_HEIGHT)
                     .gap(material_space::SM)
                     .align(Center)
-                    .justify(amane::SpaceBetween),
+                    .justify(Start),
                 ),
                 content,
             ])

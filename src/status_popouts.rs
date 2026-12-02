@@ -21,7 +21,7 @@ const POPOUT_WIDTH: f32 = 320.0;
 const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
 const BLUETOOTH_DEVICE_LIMIT: usize = 7;
 const BLUETOOTH_OFF_HEIGHT: f32 = 196.0;
-const CONTENT_FADE_DURATION: Duration = material::motion::EFFECTS_DEFAULT;
+const CONTENT_FADE_DURATION: Duration = material::motion::EFFECTS_MEDIUM;
 const STATUS_TRIGGER_LEAVE_GRACE: Duration = Duration::from_millis(350);
 const SECTION_RESIZE: SpringConfig = SpringConfig {
     damping: 23.5,

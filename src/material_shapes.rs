@@ -322,3 +322,103 @@ pub fn cookie_canvas(size: f32, sides: usize, fill: Color) -> Canvas {
         .height(size)
         .shapes(vec![Box::new(path)])
 }
+
+// Sample each outline clockwise so corresponding points can move continuously
+// between shapes with different numbers of Bézier segments.
+const OUTLINE_POINTS: usize = 144;
+type Outline = [[f32; 2]; OUTLINE_POINTS];
+
+fn cookie_outline(start: [f32; 2], segments: &[[f32; 6]]) -> Outline {
+    std::array::from_fn(|i| {
+        let position = i as f32 * segments.len() as f32 / OUTLINE_POINTS as f32;
+        let index = position as usize;
+        let t = position.fract();
+        let u = 1.0 - t;
+        let curve = segments[index];
+        let previous = if index == 0 {
+            start
+        } else {
+            [segments[index - 1][4], segments[index - 1][5]]
+        };
+        std::array::from_fn(|axis| {
+            u * u * u * previous[axis]
+                + 3.0 * u * u * t * curve[axis]
+                + 3.0 * u * t * t * curve[axis + 2]
+                + t * t * t * curve[axis + 4]
+                - 0.5
+        })
+    })
+}
+
+fn loading_outlines() -> &'static [Outline; 3] {
+    static SHAPES: std::sync::OnceLock<[Outline; 3]> = std::sync::OnceLock::new();
+    SHAPES.get_or_init(|| {
+        let circle = std::array::from_fn(|i| {
+            let angle = (COOKIE4_START[1] - 0.5).atan2(COOKIE4_START[0] - 0.5)
+                + std::f32::consts::TAU * i as f32 / OUTLINE_POINTS as f32;
+            [0.5 * angle.cos(), 0.5 * angle.sin()]
+        });
+        [
+            circle,
+            cookie_outline(COOKIE4_START, &COOKIE4),
+            cookie_outline(COOKIE6_START, &COOKIE6),
+        ]
+    })
+}
+
+/// Uncontained indeterminate indicator. Call only while visible work is pending.
+pub fn loading_indicator(fill: Color) -> Canvas {
+    use std::{sync::OnceLock, time::Instant};
+    const BOX: f32 = 48.0;
+    const SIZE: f32 = 38.0;
+    const SHAPE_MS: u128 = 650;
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let shapes = loading_outlines();
+    let elapsed = EPOCH.get_or_init(Instant::now).elapsed().as_millis();
+    let phase = (elapsed % (SHAPE_MS * shapes.len() as u128)) as f32 / SHAPE_MS as f32;
+    let from = phase as usize;
+    let to = (from + 1) % shapes.len();
+    let t = phase.fract();
+    let mix = t * t * (3.0 - 2.0 * t);
+    let (sin, cos) = (phase * std::f32::consts::TAU / shapes.len() as f32).sin_cos();
+
+    let mut path = Path::new();
+    for (i, (a, b)) in shapes[from].iter().zip(&shapes[to]).enumerate() {
+        let x = a[0] + mix * (b[0] - a[0]);
+        let y = a[1] + mix * (b[1] - a[1]);
+        let px = BOX * 0.5 + SIZE * (cos * x - sin * y);
+        let py = BOX * 0.5 + SIZE * (sin * x + cos * y);
+        path = if i == 0 {
+            path.move_to(px, py)
+        } else {
+            path.line_to(px, py)
+        };
+    }
+    amane::request_frame();
+    Canvas::new()
+        .width(BOX)
+        .height(BOX)
+        .shapes(vec![Box::new(path.close().fill(fill))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_contours_keep_their_winding_and_fit_through_each_morph() {
+        let shapes = loading_outlines();
+        for (from, to) in shapes.iter().zip(shapes.iter().cycle().skip(1)) {
+            for step in 0..=10 {
+                let mix = step as f32 / 10.0;
+                let points: Outline = std::array::from_fn(|i| {
+                    std::array::from_fn(|axis| from[i][axis] + mix * (to[i][axis] - from[i][axis]))
+                });
+                for ([x, y], [nx, ny]) in points.iter().zip(points.iter().cycle().skip(1)) {
+                    assert!(x.hypot(*y) * 38.0 < 24.0);
+                    assert!(x * ny - y * nx > 0.0);
+                }
+            }
+        }
+    }
+}

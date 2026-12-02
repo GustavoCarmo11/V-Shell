@@ -26,6 +26,7 @@ const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
 #[derive(Default, Clone, PartialEq, Eq)]
 struct HardwareStats {
     enabled: bool,
+    sampled: bool,
     download_bps: u64,
     upload_bps: u64,
     temperature: Option<i32>,
@@ -71,7 +72,8 @@ impl Service for HardwareStats {
             fresh.enabled = true;
             let changed = {
                 let current = Self::read();
-                current.temperature != fresh.temperature
+                !current.sampled
+                    || current.temperature != fresh.temperature
                     || current.temperature_source != fresh.temperature_source
                     || current.disk_model != fresh.disk_model
                     || current.disk_capacity != fresh.disk_capacity
@@ -181,51 +183,65 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         theme.accent,
         theme,
     );
-    let temperature_card = hero_card(
-        material::icon::DEVICE_THERMOSTAT,
-        "TEMPERATURA",
-        &temp_value,
-        &temp_detail,
-        (hardware.temperature.unwrap_or(0) as f32 / 100.0).clamp(0.0, 1.0),
+    let memory_card = hero_card(
+        material::icon::MEMORY,
+        "Memória",
+        &ram_value,
+        &ram_detail,
+        (memory.0 as f32 / 100.0).clamp(0.0, 1.0),
         theme.accent,
         theme,
     );
 
-    let main_top = Row::new(vec![Box::new(cpu_card), Box::new(temperature_card)])
+    let main_top = Row::new(vec![Box::new(cpu_card), Box::new(memory_card)])
         .width(MAIN_WIDTH)
         .height(HERO_HEIGHT)
         .gap(material_space::MD)
         .align(Start)
         .justify(Start);
 
-    let main_bottom = Row::new(vec![
-        Box::new(small_metric_card(
-            material::icon::MEMORY,
-            "RAM",
-            &ram_value,
-            &ram_detail,
-            theme,
-        )),
-        Box::new(small_metric_card(
-            material::icon::NETWORK,
-            "REDE",
-            &network_value,
-            &network_detail,
-            theme,
-        )),
-        Box::new(small_metric_card(
-            material::icon::STORAGE,
-            "SSD",
-            &disk_value,
-            &disk_detail,
-            theme,
-        )),
-    ])
-    .width(MAIN_WIDTH)
-    .height(METRIC_HEIGHT)
-    .gap(material_space::MD)
-    .align(Start)
-    .justify(Start);
+    let main_bottom = Rectangle::new().width(MAIN_WIDTH).height(METRIC_HEIGHT);
+    let main_bottom = if hardware.sampled {
+        main_bottom.child(
+            Row::new(vec![
+                Box::new(small_metric_card(
+                    material::icon::DEVICE_THERMOSTAT,
+                    "Temperatura",
+                    &temp_value,
+                    &temp_detail,
+                    theme,
+                )),
+                Box::new(small_metric_card(
+                    material::icon::NETWORK,
+                    "Rede",
+                    &network_value,
+                    &network_detail,
+                    theme,
+                )),
+                Box::new(small_metric_card(
+                    material::icon::STORAGE,
+                    "SSD",
+                    &disk_value,
+                    &disk_detail,
+                    theme,
+                )),
+            ])
+            .width(MAIN_WIDTH)
+            .height(METRIC_HEIGHT)
+            .gap(material_space::MD)
+            .align(Start)
+            .justify(Start),
+        )
+    } else {
+        main_bottom
+            .radius(material_shape::CARD)
+            .fill(super::card_surface(theme))
+            .child(super::loading_state(
+                "Lendo os sensores do sistema…",
+                METRIC_HEIGHT,
+                theme,
+            ))
+    };
 
     let main_column = Column::new(vec![Box::new(main_top), Box::new(main_bottom)])
         .width(MAIN_WIDTH)
@@ -274,31 +290,36 @@ fn hero_card(
             Column::new(vec![
                 Box::new(
                     Row::new(vec![
-                        Box::new(material_icon(icon, 19.0, accent)),
+                        Box::new(material_icon(
+                            icon,
+                            material::component::ICON_COMPACT,
+                            accent,
+                        )),
                         Box::new(
                             Text::new(label.to_owned())
-                                .size(material::type_size::LABEL_MEDIUM)
+                                .size(material::type_size::TITLE_MEDIUM)
                                 .color(accent),
                         ),
                     ])
                     .width(Parent)
-                    .height(22.0)
+                    .height(material::component::ICON)
                     .gap(material_space::SM)
                     .align(Center)
                     .justify(Start),
                 ),
                 Box::new(
                     Text::new(value.to_owned())
-                        .size(material::type_size::METRIC)
+                        .size(material::type_size::DISPLAY_MEDIUM)
                         .color(theme.text)
                         .elide(),
                 ),
                 Box::new(progress_bar),
                 Box::new(
                     Text::new(detail.to_owned())
-                        .size(material::type_size::LABEL_SMALL)
+                        .size(material::type_size::BODY_SMALL)
                         .color(theme.muted)
-                        .elide(),
+                        .wrap()
+                        .max_lines(2),
                 ),
             ])
             .width(Parent)
@@ -328,15 +349,19 @@ fn small_metric_card(
             Column::new(vec![
                 Box::new(
                     Row::new(vec![
-                        Box::new(material_icon(icon, 18.0, theme.accent)),
+                        Box::new(material_icon(
+                            icon,
+                            material::component::ICON_COMPACT,
+                            theme.accent,
+                        )),
                         Box::new(
                             Text::new(label.to_owned())
-                                .size(material::type_size::LABEL_SMALL)
+                                .size(material::type_size::TITLE_SMALL)
                                 .color(theme.muted),
                         ),
                     ])
                     .width(Parent)
-                    .height(22.0)
+                    .height(material::component::ICON)
                     .gap(material_space::SM)
                     .align(Center)
                     .justify(Start),
@@ -349,9 +374,10 @@ fn small_metric_card(
                 ),
                 Box::new(
                     Text::new(detail.to_owned())
-                        .size(material::type_size::LABEL_SMALL)
+                        .size(material::type_size::BODY_SMALL)
                         .color(theme.muted)
-                        .elide(),
+                        .wrap()
+                        .max_lines(2),
                 ),
             ])
             .width(Parent)
@@ -367,20 +393,20 @@ fn progress_bar(progress: f32, width: f32, foreground: Color, background: Color)
         Box::new(
             Rectangle::new()
                 .width(Parent)
-                .height(7.0)
+                .height(material_space::SM)
                 .radius(material_shape::EXTRA_SMALL)
                 .fill(background),
         ),
         Box::new(
             Rectangle::new()
                 .width(width * progress.clamp(0.0, 1.0))
-                .height(7.0)
+                .height(material_space::SM)
                 .radius(material_shape::EXTRA_SMALL)
                 .fill(foreground),
         ),
     ])
     .width(width)
-    .height(7.0)
+    .height(material_space::SM)
 }
 
 fn battery_tank_card(
@@ -432,7 +458,7 @@ fn battery_tank_card(
                 Box::new(
                     Rectangle::new()
                         .width(GAUGE_WIDTH)
-                        .height(filled_height.max(0.1))
+                        .height(filled_height)
                         .fill(theme.accent),
                 ),
             ])
@@ -459,13 +485,13 @@ fn battery_tank_card(
                             theme.accent,
                         )),
                         Box::new(
-                            Text::new("BATERIA")
-                                .size(material::type_size::LABEL_SMALL)
+                            Text::new("Bateria")
+                                .size(material::type_size::BODY_SMALL)
                                 .color(theme.muted),
                         ),
                     ])
                     .width(Parent)
-                    .height(22.0)
+                    .height(material::component::ICON)
                     .gap(material_space::SM)
                     .align(Center)
                     .justify(Start),
@@ -477,7 +503,7 @@ fn battery_tank_card(
                 ),
                 Box::new(
                     Text::new(status)
-                        .size(material::type_size::LABEL_SMALL)
+                        .size(material::type_size::BODY_SMALL)
                         .color(theme.muted)
                         .elide(),
                 ),
@@ -497,6 +523,7 @@ fn collect_hardware() -> HardwareStats {
     let root_usage = read_root_usage();
 
     HardwareStats {
+        sampled: true,
         temperature,
         temperature_source,
         disk_model,
