@@ -10,8 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use amane::{
-    Animation, Argument, Blend, Bus, Canvas, Cap, Center, Color, Column, Image, Key, Media, Parent,
-    Path, Pointer, Rectangle, Row, ScrollArea, Service, Shape, Stack, Start, Text, Widget,
+    Animation, Argument, Blend, Bus, Canvas, Cap, Center, Color, Column, Image, Key, Media,
+    Padding, Parent, Path, Pointer, Rectangle, Row, ScrollArea, Service, Shape, Stack, Start, Text,
+    Widget,
 };
 
 use crate::material::{
@@ -260,7 +261,7 @@ pub(super) fn content_size() -> (f32, f32) {
     }
 }
 
-pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
+pub(super) fn view(theme: ThemeColors, focus: Option<Control>, navigation_width: f32) -> Rectangle {
     Playback::enable(true);
     let snapshot = {
         let media = Media::read();
@@ -278,7 +279,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     let Some(player) = snapshot else {
         set_enabled(true);
         visualizer::clear();
-        return no_player_view(theme);
+        return no_player_view(theme, navigation_width);
     };
 
     set_enabled(true);
@@ -445,7 +446,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
         )
 }
 
-fn no_player_view(theme: ThemeColors) -> Rectangle {
+fn no_player_view(theme: ThemeColors, navigation_width: f32) -> Rectangle {
     let emblem = Stack::new(vec![
         Box::new(crate::material_shapes::cookie_canvas(
             72.0,
@@ -483,8 +484,13 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
     .gap(material_space::MD)
     .align(Center);
     Rectangle::new()
-        .width(EMPTY_WIDTH)
-        .height(EMPTY_HEIGHT)
+        .width(Parent)
+        .height(Parent)
+        // Balance the navigation slot on the right to center on the full panel.
+        .padding(Padding {
+            left: navigation_width,
+            ..Default::default()
+        })
         .align_child(Center, Center)
         .child(message)
 }

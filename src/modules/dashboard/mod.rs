@@ -116,7 +116,7 @@ impl DashboardTab {
                 } else {
                     None
                 };
-                media::view(theme, focus)
+                media::view(theme, focus, NAVIGATION_SLOT)
             }
             Self::Performance => performance::view(theme),
             Self::Wallpapers => wallpapers::view(theme, focused),
@@ -277,14 +277,17 @@ pub fn dashboard_panel(
     let layers = pages
         .into_iter()
         .map(|(tab, offset)| {
-            Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(Parent)
-                    .clip()
-                    .translate(0.0, offset * content_height)
-                    .child(tab.view(theme, tab == selected)),
-            ) as Box<dyn Widget>
+            let page = Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .clip()
+                .translate(0.0, offset * content_height);
+            let page = if tab == DashboardTab::Media {
+                page.align_child(Center, Center)
+            } else {
+                page
+            };
+            Box::new(page.child(tab.view(theme, tab == selected))) as Box<dyn Widget>
         })
         .collect();
     let content = Rectangle::new()

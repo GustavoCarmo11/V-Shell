@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use amane::{
     Animation, Button, Center, Color, Column, Easing, End, Image, Key, Padding, Parent, Pointer,
@@ -217,6 +217,9 @@ fn preview_actions(theme: ThemeColors, active: bool) -> Rectangle {
 fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> Rectangle {
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
     let pitch = (SIDE_CARD_WIDTH + SELECTED_CARD_WIDTH) / 2.0 + CARD_GAP;
+    let home = std::env::var_os("HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
     let caption_color = match mode {
         ThemeMode::Light => Color::BLACK,
         ThemeMode::Dark => Color::WHITE,
@@ -235,7 +238,7 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         let path = files[index].clone();
         let width = SIDE_CARD_WIDTH + prominence * (SELECTED_CARD_WIDTH - SIDE_CARD_WIDTH);
         let height = SIDE_CARD_HEIGHT + prominence * (SELECTED_CARD_HEIGHT - SIDE_CARD_HEIGHT);
-        let caption = Text::new(path.file_stem().unwrap_or_default().to_string_lossy())
+        let caption = Text::new(wallpaper_path_label(&path, home.as_deref()))
             .size(material_type::BODY_MEDIUM)
             .color(caption_color);
         let caption = match caption.width() {
@@ -299,6 +302,14 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         .child(Stack::new(cards).width(Parent).height(Parent))
 }
 
+fn wallpaper_path_label(path: &Path, home: Option<&Path>) -> String {
+    if let Some(relative) = home.and_then(|home| path.strip_prefix(home).ok()) {
+        Path::new("~").join(relative).to_string_lossy().into_owned()
+    } else {
+        path.to_string_lossy().into_owned()
+    }
+}
+
 fn empty_view(theme: ThemeColors) -> Rectangle {
     let message = WallpaperService::directory().display().to_string();
     Rectangle::new()
@@ -326,4 +337,22 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
             .justify(Center)
             .gap(material_space::MD),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_labels_abbreviate_only_paths_inside_home() {
+        let home = Some(Path::new("/home/user"));
+        assert_eq!(
+            wallpaper_path_label(Path::new("/home/user/Pictures/Wallpapers/forest.jpg"), home),
+            "~/Pictures/Wallpapers/forest.jpg",
+        );
+        assert_eq!(
+            wallpaper_path_label(Path::new("/home/user-library/forest.jpg"), home),
+            "/home/user-library/forest.jpg",
+        );
+    }
 }
