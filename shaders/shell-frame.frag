@@ -11,10 +11,11 @@
 // values[6] = Launcher radius, progress, merge radius, reserved
 // values[7] = Launcher affine deformation matrix: m00, m01, m10, m11
 // values[8] = Status pop-out x, y, width, height
-// values[9] = Status pop-out radius, progress, merge radius, reserved
+// values[9] = shared left pop-out radius, status progress, merge radius, tray progress
 // values[10] = Status pop-out affine deformation matrix: m00, m01, m10, m11
 // values[11..12] = Power and right-side controls x, y, width, height
 // values[13] = right panel progress and shared outer/seam radii
+// values[14..15] = tray bounds and affine deformation
 
 float sdRoundedBoxPerCorner(
     vec2 p,
@@ -147,18 +148,22 @@ void main() {
 
     // Status pop-outs share one surface with the rail. Their left corners are
     // square so the morphing SDF can join the panel to the bar without a seam.
-    vec4 statusPanel = values[8];
     vec4 statusStyle = values[9];
-    float statusProgress = clamp(statusStyle.y, 0.0, 1.0);
-    if (statusProgress > 0.001) {
+    for (int i = 0; i < 2; ++i) {
+        float progress = i == 0 ? statusStyle.y : statusStyle.w;
+        if (progress <= 0.001) {
+            continue;
+        }
+        vec4 statusPanel = i == 0 ? values[8] : values[14];
+        vec4 deformation = i == 0 ? values[10] : values[15];
         vec2 statusSize = statusPanel.zw;
         vec2 statusCenter = statusPanel.xy + statusSize * 0.5;
         vec2 statusDelta = p - statusCenter;
 
-        float sm00 = values[10].x;
-        float sm01 = values[10].y;
-        float sm10 = values[10].z;
-        float sm11 = values[10].w;
+        float sm00 = deformation.x;
+        float sm01 = deformation.y;
+        float sm10 = deformation.z;
+        float sm11 = deformation.w;
         float statusDeterminant = sm00 * sm11 - sm01 * sm10;
         statusDeterminant = abs(statusDeterminant) < 0.0001
             ? 1.0
@@ -175,7 +180,7 @@ void main() {
             statusSize * 0.5,
             0.0,
             statusRadius,
-            0.0,
+            i == 0 ? 0.0 : statusRadius,
             0.0
         );
         shapeDistance = smoothMin(shapeDistance, statusDistance, statusStyle.z);

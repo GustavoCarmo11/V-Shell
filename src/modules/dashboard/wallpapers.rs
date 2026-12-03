@@ -35,10 +35,6 @@ impl Service for WallpaperPickerState {
     fn listen() {}
 }
 
-pub(super) fn reset() {
-    *WallpaperPickerState::write() = WallpaperPickerState::default();
-}
-
 pub(super) fn enter() {
     WallpaperService::refresh();
     WallpaperPickerState::write().slide = None;

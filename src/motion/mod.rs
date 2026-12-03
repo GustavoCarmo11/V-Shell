@@ -29,15 +29,17 @@ pub enum PanelId {
     Dashboard,
     Launcher,
     QuickSettings,
+    Tray,
     PowerMenu,
     Media,
 }
 
 impl PanelId {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Dashboard,
         Self::Launcher,
         Self::QuickSettings,
+        Self::Tray,
         Self::PowerMenu,
         Self::Media,
     ];
@@ -46,7 +48,7 @@ impl PanelId {
         match (self, opening) {
             (Self::Launcher, true) => LAUNCHER_OPEN,
             (Self::Launcher, false) => LAUNCHER_CLOSE,
-            (Self::QuickSettings, false) => STATUS_CLOSE,
+            (Self::QuickSettings | Self::Tray, false) => STATUS_CLOSE,
             (Self::PowerMenu, _) => POWER_MENU,
             (_, true) => PANEL_OPEN,
             (_, false) => PANEL_CLOSE,

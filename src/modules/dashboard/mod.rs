@@ -154,13 +154,6 @@ pub fn dashboard_dimensions() -> DashboardDimensions {
     }
 }
 
-pub fn reset() {
-    *DashboardTabState::write() = DashboardTabState::default();
-    media::reset_scroll();
-    wallpapers::reset();
-    size_motion::reset();
-}
-
 fn tab_at(slot: i32) -> DashboardTab {
     DashboardTab::ALL[slot.rem_euclid(DashboardTab::ALL.len() as i32) as usize]
 }
@@ -199,7 +192,7 @@ pub fn dashboard_key(key: Key) {
     match key {
         Key::Tab => return move_tab(1),
         Key::BackTab => return move_tab(-1),
-        Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Space => {}
+        Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Space | Key::Home => {}
         _ => return,
     }
     match selected_tab() {
@@ -211,7 +204,8 @@ pub fn dashboard_key(key: Key) {
             }
         }
         DashboardTab::Wallpapers => wallpapers::handle_key(key),
-        DashboardTab::Dash | DashboardTab::Performance => {}
+        DashboardTab::Dash => dash::handle_key(key),
+        DashboardTab::Performance => {}
     }
 }
 

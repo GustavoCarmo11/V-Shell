@@ -11,7 +11,7 @@ hl.bind("SUPER + SHIFT + W", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-powe
 ```
 
 - **Launcher** — digite para buscar, use ↑/↓ para selecionar e Enter para abrir.
-- **Dashboard** — Tab avança uma seção e Shift+Tab volta. Cada abertura começa na visão geral. Em Música, ←/→ selecionam os controles de reprodução e ↑/↓ rolam as letras sem sincronização. Em Papéis de parede, ←/→ percorrem o carrossel. Enter, Espaço ou um clique aplicam a imagem. A biblioteca é relida ao entrar na seção.
+- **Dashboard** — Tab avança uma seção e Shift+Tab volta. O painel reabre na última seção. Na visão geral, ←/→ mudam o mês do calendário e Home volta ao mês atual. Em Música, ←/→ selecionam os controles de reprodução e ↑/↓ rolam as letras sem sincronização. Em Papéis de parede, ←/→ percorrem o carrossel. Enter, Espaço ou um clique aplicam a imagem. A biblioteca é relida ao entrar na seção.
 - **Energia** — o atalho ou o último ícone da barra abre o menu de sessão. Use ↑/↓ para escolher e Enter para acionar.
 - **Esc** fecha o painel aberto e devolve o foco ao compositor.
 

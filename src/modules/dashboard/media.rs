@@ -92,10 +92,6 @@ fn plain_lyrics_text(lines: &[LyricLine]) -> Text {
     Text::new(contents).size(material_type::BODY_MEDIUM).wrap()
 }
 
-pub(super) fn reset_scroll() {
-    ScrollArea::set_offset(LYRICS_SCROLL_ID, 0.0);
-}
-
 fn scroll_lyrics(step: f32) {
     let media = Media::read();
     let Some(player) = media.active() else {

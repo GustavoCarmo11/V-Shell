@@ -1,21 +1,25 @@
 mod protocol;
 pub use protocol::items;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use amane::{
-    Bus, Canvas, Center, Color, Column, Image, InputArea, Monitor, Parent, Path, Pointer,
+    Animation, Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Pointer,
     Rectangle, Row, ScrollArea, Service, Shape, Start, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
+use crate::motion::{Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, Spring, SpringConfig};
+use crate::rail_popout::{
+    CONTENT_FADE, Geometry, SECTION_RESIZE, TRAVEL, TRIGGER_LEAVE_GRACE, smoothstep,
+};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
-const LEAVE_GRACE: Duration = Duration::from_millis(230);
 const PLATE_PAD: f32 = space::XS;
 const ROW_HEIGHT: f32 = 28.0;
 const GLYPH_SIZE: f32 = 20.0;
@@ -46,15 +50,78 @@ pub struct TrayItem {
     icon_pixels: Arc<Vec<Color>>,
 }
 
-pub fn height(items: &[TrayItem], space_available: f32) -> f32 {
+struct IconFade {
+    item: TrayItem,
+    opacity: Animation<f32>,
+}
+
+#[derive(Clone)]
+pub struct Icon {
+    item: TrayItem,
+    opacity: f32,
+    present: bool,
+}
+
+impl Icon {
+    fn height(&self) -> f32 {
+        ROW_HEIGHT * self.opacity
+    }
+}
+
+pub fn icons(items: &[TrayItem]) -> Vec<Icon> {
+    thread_local! {
+        static ICONS: RefCell<Vec<IconFade>> = const { RefCell::new(Vec::new()) };
+    }
+    let same = |a: &TrayItem, b: &TrayItem| a.address == b.address && a.owner == b.owner;
+    ICONS.with_borrow_mut(|fades| {
+        for item in items {
+            if let Some(fade) = fades.iter_mut().find(|fade| same(&fade.item, item)) {
+                fade.item = item.clone();
+            } else {
+                fades.push(IconFade {
+                    item: item.clone(),
+                    opacity: Animation::new(0.0)
+                        .duration(material::motion::EFFECTS_FAST)
+                        .easing(amane::Easing::InOut),
+                });
+            }
+        }
+        let mut icons = Vec::with_capacity(fades.len());
+        fades.retain_mut(|fade| {
+            let present = items.iter().any(|item| same(&fade.item, item));
+            fade.opacity.to(if present { 1.0 } else { 0.0 });
+            let opacity = fade.opacity.value();
+            if opacity > 0.0 {
+                icons.push(Icon {
+                    item: fade.item.clone(),
+                    opacity,
+                    present,
+                });
+            }
+            present || opacity > 0.0
+        });
+        icons
+    })
+}
+
+pub fn visibility(icons: &[Icon]) -> f32 {
+    icons.iter().map(|icon| icon.opacity).fold(0.0, f32::max)
+}
+
+pub fn height(icons: &[Icon], space_available: f32) -> f32 {
     let slots = ((space_available - 2.0 * PLATE_PAD) / ROW_HEIGHT)
         .floor()
-        .max(0.0) as usize;
-    let visible = items.len().min(slots);
-    if visible == 0 {
-        0.0
+        .max(0.0);
+    let height = icons
+        .iter()
+        .map(Icon::height)
+        .sum::<f32>()
+        .min(slots * ROW_HEIGHT);
+    let edge = visibility(icons);
+    if height > 0.0 {
+        height + 2.0 * PLATE_PAD * edge
     } else {
-        visible as f32 * ROW_HEIGHT + 2.0 * PLATE_PAD
+        0.0
     }
 }
 
@@ -99,41 +166,41 @@ fn tray_icon(item: &TrayItem, theme: ThemeColors) -> Box<dyn Widget> {
     }
 }
 
-pub fn rail(
-    items: &[TrayItem],
-    output: &str,
-    top: f32,
-    height: f32,
-    theme: ThemeColors,
-) -> Rectangle {
-    let viewport = height - 2.0 * PLATE_PAD;
-    let content_height = items.len() as f32 * ROW_HEIGHT;
+pub fn rail(icons: &[Icon], output: &str, top: f32, height: f32, theme: ThemeColors) -> Rectangle {
+    let edge = visibility(icons);
+    let pad = PLATE_PAD * edge;
+    let viewport = height - 2.0 * pad;
+    let content_height = icons.iter().map(Icon::height).sum::<f32>();
     let offset = ScrollArea::offset(TRAY_SCROLL).clamp(0.0, (content_height - viewport).max(0.0));
-    let icons = items
+    let mut next_y = top + pad - offset;
+    let rows = icons
         .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let output = output.to_owned();
-            let item = item.clone();
-            let clicked = item.clone();
-            let click_output = output.clone();
-            let y = top + PLATE_PAD + (index as f32 + 0.5) * ROW_HEIGHT - offset;
-            Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(ROW_HEIGHT)
-                    .align_child(Center, Center)
-                    .child(
-                        amane::Stack::new(vec![tray_icon(&item, theme)])
-                            .width(GLYPH_SIZE)
-                            .height(GLYPH_SIZE),
-                    )
+        .map(|icon| {
+            let height = icon.height();
+            let y = next_y + height * 0.5;
+            next_y += height;
+            let content = Rectangle::new()
+                .width(Parent)
+                .height(height)
+                .opacity(icon.opacity)
+                .align_child(Center, Center)
+                .child(
+                    amane::Stack::new(vec![tray_icon(&icon.item, theme)])
+                        .width(GLYPH_SIZE)
+                        .height(GLYPH_SIZE),
+                );
+            let row = if icon.present && icon.opacity > 0.15 {
+                let output = output.to_owned();
+                let item = icon.item.clone();
+                let clicked = item.clone();
+                let click_output = output.clone();
+                content
                     .cursor(Pointer)
                     .on_hover(move |inside| {
                         if inside {
                             open(&output, &item, y);
                         } else {
-                            leave(&output, &item.address);
+                            leave(&output, &item.address, true);
                         }
                     })
                     .on_click(move |button| {
@@ -144,8 +211,11 @@ pub fn rail(
                                 send(Job::Activate(clicked.clone(), y as i32));
                             }
                         }
-                    }),
-            ) as Box<dyn Widget>
+                    })
+            } else {
+                content
+            };
+            Box::new(row) as Box<dyn Widget>
         })
         .collect();
     Rectangle::new()
@@ -153,12 +223,13 @@ pub fn rail(
         .height(height)
         .radius(shape::CARD)
         .fill(theme.surface(SurfaceLayer::StatusIcons))
+        .opacity(edge)
         .clip()
-        .padding(PLATE_PAD)
+        .padding(pad)
         .child(
             ScrollArea::new(
                 TRAY_SCROLL,
-                Column::new(icons).width(Parent).height(content_height),
+                Column::new(rows).width(Parent).height(content_height),
             )
             .width(Parent)
             .height(viewport),
@@ -183,14 +254,14 @@ struct OpenMenu {
     page: Vec<i32>,
     entries: Option<Vec<MenuEntry>>,
     generation: u64,
-    entered: Instant,
-    leave_at: Option<Instant>,
+    trigger_hovered: bool,
 }
 
 #[derive(Default)]
 struct MenuState {
     next_generation: u64,
     active: Option<OpenMenu>,
+    previous: Option<(OpenMenu, Instant)>,
 }
 
 impl Service for MenuState {
@@ -250,12 +321,19 @@ fn open(output: &str, item: &TrayItem, anchor: f32) {
     if let Some(menu) = state.active.as_mut().filter(|menu| {
         menu.output == output && menu.item.address == item.address && menu.item.owner == item.owner
     }) {
-        menu.leave_at = None;
+        menu.trigger_hovered = true;
         menu.anchor = anchor;
+        drop(state);
+        Motion::open(PanelId::Tray);
         return;
     }
     state.next_generation = state.next_generation.wrapping_add(1);
     let generation = state.next_generation;
+    state.previous = state
+        .active
+        .take()
+        .filter(|menu| menu.output == output && Motion::is_open(PanelId::Tray))
+        .map(|menu| (menu, Instant::now()));
     state.active = Some(OpenMenu {
         output: output.to_owned(),
         item: item.clone(),
@@ -263,24 +341,47 @@ fn open(output: &str, item: &TrayItem, anchor: f32) {
         page: Vec::new(),
         entries: item.menu.is_none().then(Vec::new),
         generation,
-        entered: Instant::now(),
-        leave_at: None,
+        trigger_hovered: true,
     });
     drop(state);
+    Motion::open(PanelId::Tray);
     ScrollArea::set_offset(MENU_SCROLL, 0.0);
     if item.menu.is_some() {
         send(Job::Load(item.clone(), 0, generation));
     }
 }
 
-fn leave(output: &str, address: &Address) {
+fn leave(output: &str, address: &Address, from_icon: bool) {
     let mut state = MenuState::write();
-    if let Some(menu) = state
+    let Some(menu) = state
         .active
         .as_mut()
         .filter(|menu| menu.output == output && &menu.item.address == address)
+    else {
+        return;
+    };
+    if from_icon {
+        menu.trigger_hovered = false;
+    }
+    if !menu.trigger_hovered {
+        Motion::schedule_close(
+            PanelId::Tray,
+            if from_icon {
+                TRIGGER_LEAVE_GRACE
+            } else {
+                PANEL_HOVER_LEAVE_GRACE
+            },
+        );
+    }
+}
+
+fn close(generation: u64) {
+    if MenuState::read()
+        .active
+        .as_ref()
+        .is_some_and(|menu| menu.generation == generation)
     {
-        menu.leave_at = Some(Instant::now() + LEAVE_GRACE);
+        Motion::close(PanelId::Tray);
     }
 }
 
@@ -317,6 +418,7 @@ fn action_row(
     glyph: Option<&'static str>,
     key: String,
     enabled: bool,
+    interactive: bool,
     activate: impl Fn() + 'static,
 ) -> Rectangle {
     let height = component::LIST_ITEM_COMPACT;
@@ -349,7 +451,7 @@ fn action_row(
                 .gap(space::SM)
                 .align(Center),
         );
-    if enabled {
+    if enabled && interactive {
         interaction::action(
             content,
             height,
@@ -368,28 +470,78 @@ fn action_row(
 pub fn popout(
     monitor: &Monitor,
     items: &[TrayItem],
-    bar_width: f32,
     theme: ThemeColors,
     blocked: bool,
-) -> Option<(Rectangle, InputArea)> {
-    let menu = MenuState::read().active.clone()?;
+) -> Option<(Rectangle, Geometry)> {
+    let state = MenuState::read();
+    let menu = state.active.clone()?;
+    let previous = state.previous.as_ref().and_then(|(menu, changed)| {
+        let progress = changed.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32();
+        (progress < 1.0).then(|| (menu.clone(), smoothstep(progress)))
+    });
+    drop(state);
     if menu.output != monitor.name {
         return None;
     }
-    if blocked
-        || menu
-            .leave_at
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        || !items
-            .iter()
-            .any(|item| item.address == menu.item.address && item.owner == menu.item.owner)
-    {
-        MenuState::write().active = None;
+    let motion = Motion::sample(PanelId::Tray, TRAVEL);
+    if !motion.is_open && motion.settled {
+        let mut state = MenuState::write();
+        state.active = None;
+        state.previous = None;
+        MENU_SIZE.with_borrow_mut(|size| *size = None);
         return None;
     }
-    if menu.leave_at.is_some() {
-        request_frame();
+    let item_present = items
+        .iter()
+        .any(|item| item.address == menu.item.address && item.owner == menu.item.owner);
+    if motion.is_open && (blocked || !item_present) {
+        Motion::close(PanelId::Tray);
     }
+    let interactive = motion.is_open && !blocked && item_present;
+    let width = 304.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
+    let screen_height = monitor.height as f32;
+    let (incoming, preferred_height) =
+        menu_content(&menu, theme, width, screen_height, interactive);
+    let (panel_height, center_y) = menu_size(preferred_height, menu.anchor);
+    let top = (center_y - panel_height * 0.5).clamp(0.0, (screen_height - panel_height).max(0.0));
+    let mut layers: Vec<Box<dyn Widget>> = Vec::new();
+    if let Some((previous, fade)) = previous {
+        request_frame();
+        let (outgoing, _) = menu_content(&previous, theme, width, screen_height, false);
+        layers.push(Box::new(outgoing.opacity(1.0 - fade)));
+        layers.push(Box::new(incoming.opacity(fade)));
+    } else {
+        layers.push(Box::new(incoming));
+    }
+    let panel = Rectangle::new()
+        .width(width)
+        .height(panel_height)
+        .child(amane::Stack::new(layers).width(Parent).height(Parent));
+    let output = menu.output;
+    let address = menu.item.address;
+    let geometry = Geometry::new(motion, width, panel_height, top);
+    let viewport = geometry.viewport(panel);
+    let widget = if interactive {
+        viewport.on_hover(move |inside| {
+            if inside && Motion::is_open(PanelId::Tray) {
+                Motion::open(PanelId::Tray);
+            } else if !inside {
+                leave(&output, &address, false);
+            }
+        })
+    } else {
+        viewport
+    };
+    Some((widget, geometry))
+}
+
+fn menu_content(
+    menu: &OpenMenu,
+    theme: ThemeColors,
+    width: f32,
+    screen_height: f32,
+    interactive: bool,
+) -> (Rectangle, f32) {
     let key = |id| format!("tray-{}-{}-{id}", menu.item.address.key(), menu.generation);
     let mut rows: Vec<Box<dyn Widget>> = Vec::new();
     let mut rows_height = 0.0;
@@ -402,6 +554,7 @@ pub fn popout(
             None,
             key(i32::MIN),
             true,
+            interactive,
             move || page(generation, None),
         )));
         rows_height += height;
@@ -443,12 +596,16 @@ pub fn popout(
             glyph,
             key(id),
             entry.enabled,
+            interactive,
             move || {
+                if !Motion::is_open(PanelId::Tray) {
+                    return;
+                }
                 if submenu {
                     page(generation, Some(id));
                 } else {
                     send(Job::Click(item.clone(), id));
-                    MenuState::write().active = None;
+                    close(generation);
                 }
             },
         )));
@@ -469,9 +626,13 @@ pub fn popout(
                 None,
                 key(0),
                 true,
+                interactive,
                 move || {
+                    if !Motion::is_open(PanelId::Tray) {
+                        return;
+                    }
                     send(Job::Activate(item.clone(), y));
-                    MenuState::write().active = None;
+                    close(generation);
                 },
             )));
         } else {
@@ -486,12 +647,12 @@ pub fn popout(
                 None,
                 key(0),
                 false,
+                interactive,
                 || {},
             )));
         }
         rows_height += height;
     }
-    let width = 304.0_f32.min((monitor.width as f32 - bar_width).max(1.0));
     let header = Rectangle::new()
         .width(Parent)
         .height(height)
@@ -509,59 +670,52 @@ pub fn popout(
         );
     let viewport = rows_height
         .min(360.0)
-        .min((monitor.height as f32 - height - 2.0 * space::SM).max(1.0));
-    let panel_height = viewport + height + 2.0 * space::SM;
-    let top = (menu.anchor - panel_height * 0.5)
-        .clamp(0.0, (monitor.height as f32 - panel_height).max(0.0));
-    let output = menu.output;
-    let address = menu.item.address;
-    let elapsed = menu.entered.elapsed().as_secs_f32();
-    let opacity = (elapsed / material::motion::EFFECTS_SHORT.as_secs_f32()).min(1.0);
-    if opacity < 1.0 {
-        request_frame();
-    }
-    let widget = Rectangle::new()
-        .width(width)
-        .height(panel_height)
-        .translate(bar_width, top)
-        .radius(shape::LARGE)
-        .fill(theme.surface(SurfaceLayer::Shell))
-        .clip()
-        .padding(space::SM)
-        .opacity(opacity)
-        .on_hover(move |inside| {
-            if inside {
-                let mut state = MenuState::write();
-                if let Some(menu) = state
-                    .active
-                    .as_mut()
-                    .filter(|menu| menu.output == output && menu.item.address == address)
-                {
-                    menu.leave_at = None;
-                }
-            } else {
-                leave(&output, &address);
-            }
-        })
-        .child(
-            Column::new(vec![
-                Box::new(header),
-                Box::new(
-                    ScrollArea::new(
-                        MENU_SCROLL,
-                        Column::new(rows).width(Parent).height(rows_height),
-                    )
-                    .width(Parent)
-                    .height(viewport),
-                ),
-            ])
-            .width(Parent),
-        );
-    let input = InputArea {
-        x: bar_width.floor() as i32,
-        y: top.floor() as i32,
-        width: width.ceil() as i32,
-        height: (top + panel_height).ceil() as i32 - top.floor() as i32,
+        .min((screen_height - height - 2.0 * space::SM).max(1.0));
+
+    let preferred_height = viewport + height + 2.0 * space::SM;
+    let rows = Column::new(rows).width(Parent).height(rows_height);
+    let rows: Box<dyn Widget> = if interactive {
+        Box::new(
+            ScrollArea::new(MENU_SCROLL, rows)
+                .width(Parent)
+                .height(viewport),
+        )
+    } else {
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(viewport)
+                .clip()
+                .child(rows),
+        )
     };
-    Some((widget, input))
+    let panel = Rectangle::new()
+        .width(width)
+        .height(preferred_height)
+        .padding(space::SM)
+        .child(Column::new(vec![Box::new(header), rows]).width(Parent));
+    (panel, preferred_height)
+}
+
+thread_local! {
+    static MENU_SIZE: RefCell<Option<(Spring, Spring)>> = const { RefCell::new(None) };
+}
+
+fn menu_size(height: f32, anchor: f32) -> (f32, f32) {
+    MENU_SIZE.with_borrow_mut(|size| {
+        let (height_spring, anchor_spring) = size.get_or_insert_with(|| {
+            (
+                Spring::new(height, SECTION_RESIZE),
+                Spring::new(anchor, SpringConfig::panel_resize()),
+            )
+        });
+        height_spring.set_target(height);
+        anchor_spring.set_target(anchor);
+        let height = height_spring.sample();
+        let anchor = anchor_spring.sample();
+        if !height.settled || !anchor.settled {
+            request_frame();
+        }
+        (height.position.max(1.0), anchor.position)
+    })
 }

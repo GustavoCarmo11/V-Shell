@@ -1,9 +1,12 @@
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use amane::{Center, Color, Column, Image, Parent, Rectangle, Row, Service, Start, Text, Widget};
+use amane::{
+    Center, Color, Column, Image, Key, Parent, Rectangle, Row, Service, Stack, Start, Text, Widget,
+};
 
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
@@ -16,7 +19,7 @@ const LEFT_COLUMN_WIDTH: f32 = 276.0;
 const CALENDAR_WIDTH: f32 = 520.0;
 const CARD_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = LEFT_COLUMN_WIDTH + CARD_GAP + CALENDAR_WIDTH;
-const AVATAR_SIZE: f32 = 80.0;
+const AVATAR_SIZE: f32 = 112.0;
 const PROFILE_HEIGHT: f32 = 160.0;
 const CLOCK_HEIGHT: f32 = CONTENT_HEIGHT - PROFILE_HEIGHT - CARD_GAP;
 
@@ -25,10 +28,8 @@ struct DateClock {
     time: String,
     weekday: String,
     day: u32,
-    month_name: String,
+    month: u32,
     year: i32,
-    first_weekday: u32,
-    days_in_month: u32,
 }
 
 impl Default for DateClock {
@@ -37,10 +38,8 @@ impl Default for DateClock {
             time: "--:--".into(),
             weekday: String::new(),
             day: 1,
-            month_name: String::new(),
+            month: 1,
             year: 1970,
-            first_weekday: 4,
-            days_in_month: 31,
         }
     }
 }
@@ -65,8 +64,8 @@ impl Service for DateClock {
 }
 
 fn read_clock() -> DateClock {
-    let output = Command::new("date")
-        .arg("+%H:%M|%A|%d|%B|%m|%Y|%w")
+    let output = Command::new("timeout")
+        .args(["2s", "date", "+%H:%M|%A|%d|%m|%Y"])
         .output();
     let Ok(output) = output else {
         return DateClock::default();
@@ -77,26 +76,76 @@ fn read_clock() -> DateClock {
 
     let text = String::from_utf8_lossy(&output.stdout);
     let fields: Vec<&str> = text.trim().split('|').collect();
-    if fields.len() != 7 {
+    if fields.len() != 5 {
         return DateClock::default();
     }
 
     let day = fields[2].parse::<u32>().unwrap_or(1).clamp(1, 31);
-    let month = fields[4].parse::<u32>().unwrap_or(1).clamp(1, 12);
-    let year = fields[5].parse::<i32>().unwrap_or(1970);
-    let weekday_index = fields[6].parse::<u32>().unwrap_or(0).min(6);
-    let days_in_month = days_in_month(year, month);
-    let first_weekday = (weekday_index + 7 - ((day - 1) % 7)) % 7;
+    let month = fields[3].parse::<u32>().unwrap_or(1).clamp(1, 12);
+    let year = fields[4].parse::<i32>().unwrap_or(1970).clamp(1, 9999);
 
     DateClock {
         time: fields[0].to_owned(),
         weekday: fields[1].to_owned(),
         day,
-        month_name: fields[3].to_owned(),
+        month,
         year,
-        first_weekday,
-        days_in_month,
     }
+}
+
+const MONTHS: [&str; 12] = [
+    "Janeiro",
+    "Fevereiro",
+    "Março",
+    "Abril",
+    "Maio",
+    "Junho",
+    "Julho",
+    "Agosto",
+    "Setembro",
+    "Outubro",
+    "Novembro",
+    "Dezembro",
+];
+const MIN_MONTH: i32 = 12; // January, year 1
+const MAX_MONTH: i32 = 9999 * 12 + 11;
+
+#[derive(Default)]
+struct Calendar(Option<i32>);
+
+impl Service for Calendar {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn listen() {}
+}
+
+fn current_month(clock: &DateClock) -> i32 {
+    clock.year * 12 + clock.month as i32 - 1
+}
+
+fn move_month(delta: i32) {
+    let current = current_month(&DateClock::read());
+    let mut state = Calendar::write();
+    let month = (state.0.unwrap_or(current) + delta).clamp(MIN_MONTH, MAX_MONTH);
+    state.0 = (month != current).then_some(month);
+}
+
+pub(super) fn handle_key(key: Key) {
+    match key {
+        Key::Left => move_month(-1),
+        Key::Right => move_month(1),
+        Key::Home => Calendar::write().0 = None,
+        _ => {}
+    }
+}
+
+fn first_weekday(year: i32, month: u32) -> u32 {
+    let before_year = year as u32 - 1;
+    let before_month: u32 = (1..month).map(|month| days_in_month(year, month)).sum();
+    // 1 January, year 1 was a Monday in the proleptic Gregorian calendar.
+    (1 + 365 * before_year + before_year / 4 - before_year / 100 + before_year / 400 + before_month)
+        % 7
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
@@ -115,7 +164,6 @@ pub(super) fn content_size() -> (f32, f32) {
 
 pub(super) fn view(theme: ThemeColors) -> Rectangle {
     let clock = DateClock::read();
-    let title = format!("{} {}", capitalize(&clock.month_name), clock.year);
     let user = env::var("USER").unwrap_or_else(|_| "Usuário".to_owned());
 
     let profile = profile_card(&user, theme);
@@ -127,7 +175,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         .align(Start)
         .justify(Start);
 
-    let calendar = calendar_card(&clock, &title, theme);
+    let calendar = calendar_card(&clock, theme);
 
     Rectangle::new()
         .width(CONTENT_WIDTH)
@@ -144,6 +192,11 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
 }
 
 fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
+    static HOST: LazyLock<String> = LazyLock::new(|| {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|name| name.trim().to_owned())
+            .unwrap_or_default()
+    });
     let avatar = profile_image().unwrap_or_else(|| {
         Rectangle::new()
             .width(AVATAR_SIZE)
@@ -170,7 +223,8 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
                 Box::new(
                     Column::new(vec![
                         Box::new(
-                            Text::new("Sessão atual")
+                            Text::new(HOST.as_str())
+                                .elide()
                                 .size(material_type::LABEL_MEDIUM)
                                 .color(theme.muted),
                         ),
@@ -206,11 +260,6 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
         .child(
             Column::new(vec![
                 Box::new(
-                    Text::new("Hora local")
-                        .size(material_type::LABEL_SMALL)
-                        .color(theme.accent),
-                ),
-                Box::new(
                     Text::new(clock.time.clone())
                         .size(material_type::DISPLAY_LARGE)
                         .color(theme.accent),
@@ -220,7 +269,7 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
                         "{} · {} de {}",
                         capitalize(&clock.weekday),
                         clock.day,
-                        capitalize(&clock.month_name)
+                        MONTHS[clock.month as usize - 1]
                     ))
                     .size(material_type::BODY_MEDIUM)
                     .color(theme.muted),
@@ -254,7 +303,14 @@ fn profile_image() -> Option<Rectangle> {
         })
 }
 
-fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangle {
+fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
+    let current = current_month(clock);
+    let displayed = Calendar::read().0.unwrap_or(current);
+    let year = displayed.div_euclid(12);
+    let month = displayed.rem_euclid(12) as u32 + 1;
+    let title = format!("{} {}", MONTHS[month as usize - 1], year);
+    let start = first_weekday(year, month);
+    let days = days_in_month(year, month);
     const GRID_GAP: f32 = material_space::XS;
     const WEEKDAY_HEIGHT: f32 = 24.0;
     const CELL_WIDTH: f32 = (CALENDAR_WIDTH - 2.0 * material_space::LG - 6.0 * GRID_GAP) / 7.0;
@@ -292,40 +348,45 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
         let mut cells: Vec<Box<dyn Widget>> = Vec::new();
         for column in 0..7 {
             let slot = week * 7 + column;
-            let day = slot as i32 - clock.first_weekday as i32 + 1;
-            if day < 1 || day > clock.days_in_month as i32 {
+            let day = slot as i32 - start as i32 + 1;
+            if day < 1 || day > days as i32 {
                 cells.push(Box::new(
                     Rectangle::new().width(CELL_WIDTH).height(CELL_HEIGHT),
                 ));
                 continue;
             }
 
-            let is_today = day as u32 == clock.day;
+            let is_today = displayed == current && day as u32 == clock.day;
+            let label = Text::new(day.to_string())
+                .size(material_type::BODY_MEDIUM)
+                .color(if is_today {
+                    theme.on_accent
+                } else {
+                    theme.text
+                });
             let cell = Rectangle::new()
                 .width(CELL_WIDTH)
                 .height(CELL_HEIGHT)
-                .align_child(Center, Center)
-                .child(
-                    Rectangle::new()
-                        .width(material::component::ICON_BUTTON)
-                        .height(material::component::ICON_BUTTON)
-                        .radius(material_shape::FULL)
-                        .fill(if is_today {
-                            theme.accent
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .align_child(Center, Center)
-                        .child(
-                            Text::new(day.to_string())
-                                .size(material_type::BODY_MEDIUM)
-                                .color(if is_today {
-                                    theme.on_accent
-                                } else {
-                                    theme.text
-                                }),
+                .align_child(Center, Center);
+            let cell = if is_today {
+                let size = material::component::ICON_BUTTON;
+                cell.child(
+                    Stack::new(vec![
+                        Box::new(crate::material_shapes::sunny_canvas(size, theme.accent)),
+                        Box::new(
+                            Rectangle::new()
+                                .width(size)
+                                .height(size)
+                                .align_child(Center, Center)
+                                .child(label),
                         ),
-                );
+                    ])
+                    .width(size)
+                    .height(size),
+                )
+            } else {
+                cell.child(label)
+            };
             cells.push(Box::new(cell));
         }
         rows.push(Box::new(
@@ -347,9 +408,39 @@ fn calendar_card(clock: &DateClock, title: &str, theme: ThemeColors) -> Rectangl
         .child(
             Column::new(vec![
                 Box::new(
-                    Text::new(title.to_owned())
-                        .size(material_type::HEADLINE_SMALL)
-                        .color(theme.text),
+                    Row::new(vec![
+                        Box::new(
+                            Text::new(title)
+                                .size(material_type::HEADLINE_SMALL)
+                                .color(theme.text)
+                                .elide(),
+                        ),
+                        Box::new(month_button(
+                            "today",
+                            material::icon::TODAY,
+                            current != displayed,
+                            theme,
+                            || Calendar::write().0 = None,
+                        )),
+                        Box::new(month_button(
+                            "previous",
+                            material::icon::CHEVRON_LEFT,
+                            displayed > MIN_MONTH,
+                            theme,
+                            || move_month(-1),
+                        )),
+                        Box::new(month_button(
+                            "next",
+                            material::icon::CHEVRON_RIGHT,
+                            displayed < MAX_MONTH,
+                            theme,
+                            || move_month(1),
+                        )),
+                    ])
+                    .width(Parent)
+                    .height(material::component::ICON_BUTTON)
+                    .gap(material_space::XS)
+                    .align(Center),
                 ),
                 Box::new(
                     Column::new(rows)
@@ -374,4 +465,47 @@ fn capitalize(value: &str) -> String {
         return String::new();
     };
     first.to_uppercase().collect::<String>() + chars.as_str()
+}
+
+fn month_button(
+    key: &str,
+    glyph: &'static str,
+    enabled: bool,
+    theme: ThemeColors,
+    action: impl Fn() + 'static,
+) -> Rectangle {
+    let size = material::component::ICON_BUTTON;
+    let content = Rectangle::new()
+        .width(Parent)
+        .height(size)
+        .align_child(Center, Center)
+        .child(material_icon(glyph, material::component::ICON, theme.text));
+    let button = if enabled {
+        material::interaction::action(
+            content,
+            size,
+            format!("calendar-{key}"),
+            material::interaction::StateLayer {
+                color: theme.text,
+                radius: material_shape::FULL.into(),
+            },
+            action,
+        )
+    } else {
+        content.opacity(0.38)
+    };
+    Rectangle::new().width(size).height(size).child(button)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_weekday_tracks_year_boundaries_and_leap_centuries() {
+        assert_eq!(first_weekday(2026, 12), 2);
+        assert_eq!(first_weekday(2027, 1), 5);
+        assert_eq!(first_weekday(2000, 3), 3);
+        assert_eq!(first_weekday(1900, 3), 4);
+    }
 }

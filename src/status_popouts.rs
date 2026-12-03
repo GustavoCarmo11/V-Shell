@@ -15,18 +15,15 @@ use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
 use crate::motion::{Motion, PanelId, Spring, SpringConfig};
 use crate::rail_battery::RailBattery;
+use crate::rail_popout::{
+    CONTENT_FADE, Geometry, SECTION_RESIZE, TRAVEL, TRIGGER_LEAVE_GRACE, smoothstep,
+};
 use crate::theme::ThemeColors;
 
 const POPOUT_WIDTH: f32 = 320.0;
 const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
 const BLUETOOTH_DEVICE_LIMIT: usize = 7;
-const BLUETOOTH_OFF_HEIGHT: f32 = 196.0;
-const CONTENT_FADE_DURATION: Duration = material::motion::EFFECTS_MEDIUM;
-const STATUS_TRIGGER_LEAVE_GRACE: Duration = Duration::from_millis(350);
-const SECTION_RESIZE: SpringConfig = SpringConfig {
-    damping: 23.5,
-    ..SpringConfig::panel_resize()
-};
+const BLUETOOTH_OFF_HEIGHT: f32 = 148.0;
 const SLIDER_WIDTH: f32 = POPOUT_WIDTH - 2.0 * material_space::LG;
 const SLIDER_TRAVEL: f32 = SLIDER_WIDTH - component::SLIDER_HANDLE_WIDTH;
 const VOLUME_CONTROL: &str = "output-volume";
@@ -310,7 +307,7 @@ pub fn status_trigger(section: StatusSection, widget: Rectangle) -> Rectangle {
             open_section(section);
         } else {
             STATUS_TRIGGER_HOVERED.store(false, Ordering::Relaxed);
-            Motion::schedule_close(PanelId::QuickSettings, STATUS_TRIGGER_LEAVE_GRACE);
+            Motion::schedule_close(PanelId::QuickSettings, TRIGGER_LEAVE_GRACE);
         }
     })
 }
@@ -335,9 +332,8 @@ fn open_section(section: StatusSection) {
 
 pub struct StatusPopout {
     pub widget: Rectangle,
-    pub progress: f32,
-    /// Extra shader uniforms: bounds, shape parameters and deformation matrix.
-    pub shader_values: [[f32; 4]; 3],
+    /// Animated bounds and deformation shared by drawing and hit testing.
+    pub geometry: Option<Geometry>,
 }
 
 pub fn status_popout(
@@ -346,12 +342,11 @@ pub fn status_popout(
     height: f32,
     bottom_frame: f32,
 ) -> StatusPopout {
-    let motion = Motion::sample(PanelId::QuickSettings, (182.0, 0.0));
+    let motion = Motion::sample(PanelId::QuickSettings, TRAVEL);
     if motion.progress <= 0.001 && !motion.is_open {
         return StatusPopout {
             widget: Rectangle::new().width(width).height(height),
-            progress: 0.0,
-            shader_values: [[0.0; 4]; 3],
+            geometry: None,
         };
     }
 
@@ -392,8 +387,7 @@ pub fn status_popout(
         let size_sample = state.size_motion.sample();
 
         let fade = smoothstep(
-            (state.changed_at.elapsed().as_secs_f32() / CONTENT_FADE_DURATION.as_secs_f32())
-                .clamp(0.0, 1.0),
+            (state.changed_at.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32()).clamp(0.0, 1.0),
         );
         if fade < 1.0 || !size_sample.settled {
             request_frame();
@@ -451,38 +445,14 @@ pub fn status_popout(
     ));
 
     let content = Stack::new(content_layers).width(Parent).height(Parent);
-    let content_opacity = smoothstep((motion.progress - 0.45) / 0.55);
     let panel = Rectangle::new()
         .width(POPOUT_WIDTH)
-        .height(panel_height.max(1.0))
-        .fill(Color::TRANSPARENT)
+        .height(panel_height)
         .align_child(Center, Center)
-        .child(content)
-        .opacity(content_opacity);
-
-    let progress = motion.progress.clamp(0.0, 1.0);
-    let visible_width = 40.0 + (POPOUT_WIDTH - 40.0) * progress;
-    let visible_height = panel_height.max(1.0);
-    let surface_x = 52.0 - 52.0 * (1.0 - progress);
-    let surface_y = (height - visible_height - bottom_frame).max(16.0);
-    let shader_values = [
-        [surface_x, surface_y, visible_width, visible_height],
-        [material_shape::PANEL, progress, 24.0, 0.0],
-        [
-            motion.deformation.sx,
-            motion.deformation.kx,
-            motion.deformation.ky,
-            motion.deformation.sy,
-        ],
-    ];
-
-    let panel_viewport = Rectangle::new()
-        .width(visible_width)
-        .height(visible_height)
-        .clip()
-        .child(panel)
-        .transform_matrix(motion.deformation)
-        .translate(surface_x, surface_y);
+        .child(content);
+    let surface_y = (height - panel_height - bottom_frame).max(16.0);
+    let geometry = Geometry::new(motion, POPOUT_WIDTH, panel_height, surface_y);
+    let panel_viewport = geometry.viewport(panel);
     let panel_viewport = if motion.progress <= 0.001 || crate::right_panels::power_is_open() {
         panel_viewport
     } else {
@@ -504,14 +474,8 @@ pub fn status_popout(
 
     StatusPopout {
         widget: viewport,
-        progress: motion.progress,
-        shader_values,
+        geometry: Some(geometry),
     }
-}
-
-fn smoothstep(value: f32) -> f32 {
-    let t = value.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn section_height(
@@ -556,7 +520,7 @@ fn section_height(
         }
         StatusSection::Audio => {
             let devices = audio.outputs.len().min(4) + audio.inputs.len().min(4);
-            (270.0 + devices as f32 * material::component::LIST_ITEM_COMPACT).clamp(300.0, 600.0)
+            (222.0 + devices as f32 * material::component::LIST_ITEM_COMPACT).clamp(252.0, 552.0)
         }
     }
 }
@@ -608,10 +572,7 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
         theme.text,
         material::type_size::TITLE_MEDIUM,
     )));
-    children.push(Box::new(profile_picker(
-        theme,
-        !battery.plugged_in && !battery.charging,
-    )));
+    children.push(Box::new(profile_picker(theme)));
     card_content(children, theme)
 }
 
@@ -650,10 +611,6 @@ impl Service for PowerProfile {
 }
 
 fn select_power_profile(index: usize) {
-    let battery = RailBattery::snapshot();
-    if battery.plugged_in || battery.charging {
-        return;
-    }
     let mut state = PowerProfile::write();
     if state.selected.is_none() || state.selected == Some(index) || state.pending.is_some() {
         return;
@@ -674,12 +631,12 @@ fn select_power_profile(index: usize) {
     });
 }
 
-fn profile_picker(theme: ThemeColors, selectable: bool) -> Rectangle {
+fn profile_picker(theme: ThemeColors) -> Rectangle {
     const SIZE: f32 = material::component::BUTTON_HEIGHT;
     const WIDTH: f32 = (POPOUT_WIDTH - 2.0 * (material_space::LG + material_space::XS)) / 3.0;
     let profile = PowerProfile::read();
     let selected = profile.pending.or(profile.selected);
-    let selectable = selectable && selected.is_some();
+    let selectable = selected.is_some();
     let position = selected.map(|index| control_motion_position(PROFILE_POSITION, index as f32));
     let indicator = Rectangle::new()
         .width(WIDTH)
@@ -915,15 +872,6 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
             },
         )));
     }
-    children.push(Box::new(interaction::filled_button(
-        "bluetooth-settings",
-        "Abrir configurações",
-        material::icon::SETTINGS,
-        theme,
-        || {
-            let _ = Command::new("blueman-manager").spawn();
-        },
-    )));
     let justification = if powered {
         amane::Start.into()
     } else {
@@ -995,15 +943,6 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
         material::type_size::TITLE_MEDIUM,
     )));
     children.push(Box::new(volume_slider(actual, slider_position, theme)));
-    children.push(Box::new(interaction::filled_button(
-        "audio-settings",
-        "Abrir configurações",
-        material::icon::SETTINGS,
-        theme,
-        || {
-            let _ = Command::new("pavucontrol").spawn();
-        },
-    )));
     card_content(children, theme)
 }
 

@@ -16,7 +16,6 @@ impl DrawerState {
 
     fn begin(keyboard: bool) {
         if !Self::is_open() {
-            crate::modules::dashboard::reset();
             KEYBOARD_OPEN.store(keyboard, Ordering::Relaxed);
         }
         crate::launcher::LauncherState::clear_focus();

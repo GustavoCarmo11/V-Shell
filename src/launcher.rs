@@ -34,6 +34,7 @@ const SCROLL_ID: &str = "v-shell-launcher-app-list";
 struct LauncherUiState {
     query: String,
     selected: usize,
+    selection: Option<Animation<f32>>,
     height: Mutex<Option<Spring>>,
     previous_rows: Vec<VisibleResult>,
     filter_motion: Option<Animation<f32>>,
@@ -172,6 +173,7 @@ impl LauncherState {
         state.filter_motion = Some(motion);
         state.query = query;
         state.selected = 0;
+        state.selection = None;
         drop(state);
         ScrollArea::set_offset(SCROLL_ID, 0.0);
     }
@@ -222,6 +224,14 @@ impl LauncherState {
 
         let mut state = LauncherUiState::write();
         state.selected = selected;
+        state
+            .selection
+            .get_or_insert_with(|| {
+                Animation::new(current as f32)
+                    .duration(material::motion::EFFECTS_FAST)
+                    .easing(amane::Easing::Out)
+            })
+            .to(selected as f32);
         drop(state);
 
         // Keep the highlighted result inside the viewport while navigating.
@@ -362,6 +372,30 @@ impl LauncherState {
         let progress = state.filter_progress();
         let selected = state.selected.min(count.saturating_sub(1));
         let mut rows: Vec<Box<dyn Widget>> = Vec::new();
+        if count > 0 {
+            let y = state
+                .selection
+                .as_ref()
+                .map_or(selected as f32, Animation::value)
+                .clamp(0.0, count.saturating_sub(1) as f32)
+                * ROW_PITCH;
+            let (y, opacity) = if progress < 1.0 {
+                let (position, opacity) =
+                    state.result_appearance(matches[selected], y - offset, progress);
+                (position + offset, opacity)
+            } else {
+                (y, 1.0)
+            };
+            rows.push(Box::new(
+                Rectangle::new()
+                    .width(Parent)
+                    .height(ROW_HEIGHT)
+                    .radius(material_shape::SMALL)
+                    .fill(theme.accent)
+                    .opacity(0.18 * opacity)
+                    .translate(0.0, y),
+            ));
+        }
         if count == 0 {
             let message = if needle.is_empty() {
                 "Procurando aplicativos instalados..."
@@ -385,7 +419,7 @@ impl LauncherState {
             let (y, opacity) =
                 state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
             rows.push(Box::new(
-                app_row((*app).clone(), theme, index == selected, true)
+                app_row((*app).clone(), theme, true)
                     .translate(0.0, y + offset)
                     .opacity(opacity),
             ));
@@ -402,7 +436,7 @@ impl LauncherState {
             for row in &state.previous_rows {
                 if !Self::matches(&row.app, &needle) {
                     layers.push(Box::new(
-                        app_row(row.app.clone(), theme, false, false)
+                        app_row(row.app.clone(), theme, false)
                             .translate(0.0, row.y)
                             .opacity(row.opacity * (1.0 - progress)),
                     ));
@@ -421,7 +455,7 @@ fn list_height(count: usize) -> f32 {
     (count as f32 * ROW_PITCH - ROW_GAP).clamp(ROW_HEIGHT, LIST_HEIGHT)
 }
 
-fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool, interactive: bool) -> Rectangle {
+fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle {
     const ICON_SIZE: f32 = material::component::ICON_BUTTON;
     let name = compact_name(app.name(), 56);
     let description = app.description().map(str::to_owned);
@@ -477,13 +511,6 @@ fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool, interactive: boo
         .align(Start)
         .justify(Center);
 
-    let background = Rectangle::new()
-        .width(Parent)
-        .height(Parent)
-        .radius(material_shape::SMALL)
-        .fill(theme.accent)
-        .opacity(if selected { 0.18 } else { 0.0 });
-
     let content = Rectangle::new()
         .width(Parent)
         .height(Parent)
@@ -502,11 +529,7 @@ fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool, interactive: boo
         .width(Parent)
         .height(ROW_HEIGHT)
         .radius(material_shape::CONTROL)
-        .child(
-            Stack::new(vec![Box::new(background), Box::new(content)])
-                .width(Parent)
-                .height(Parent),
-        );
+        .child(content);
     if interactive {
         row.cursor(Pointer).on_click(move |_| {
             launch_app.launch();

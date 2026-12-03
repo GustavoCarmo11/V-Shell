@@ -31,9 +31,7 @@ struct HardwareStats {
     upload_bps: u64,
     temperature: Option<i32>,
     temperature_source: String,
-    disk_model: String,
-    disk_capacity: String,
-    root_usage: String,
+    root_usage: Option<DiskUsage>,
 }
 
 impl Service for HardwareStats {
@@ -75,8 +73,6 @@ impl Service for HardwareStats {
                 !current.sampled
                     || current.temperature != fresh.temperature
                     || current.temperature_source != fresh.temperature_source
-                    || current.disk_model != fresh.disk_model
-                    || current.disk_capacity != fresh.disk_capacity
                     || current.root_usage != fresh.root_usage
                     || current.download_bps != fresh.download_bps
                     || current.upload_bps != fresh.upload_bps
@@ -161,18 +157,24 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
     } else {
         network.1
     };
-    let disk_value = if hardware.disk_capacity.is_empty() {
-        "Não detectado".to_owned()
-    } else {
-        hardware.disk_capacity.clone()
-    };
-    let disk_detail = if hardware.disk_model.is_empty() {
-        hardware.root_usage.clone()
-    } else if hardware.root_usage.is_empty() {
-        hardware.disk_model.clone()
-    } else {
-        format!("{} · {}", hardware.disk_model, hardware.root_usage)
-    };
+    let (disk_value, disk_detail) = hardware.root_usage.map_or_else(
+        || {
+            (
+                "Indisponível".to_owned(),
+                "Partição do sistema (/)".to_owned(),
+            )
+        },
+        |usage| {
+            (
+                format_bytes(usage.used),
+                format!(
+                    "Ocupado de {} · {}%",
+                    format_bytes(usage.capacity),
+                    usage.percent
+                ),
+            )
+        },
+    );
 
     let cpu_card = hero_card(
         material::icon::CPU,
@@ -220,7 +222,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
                 )),
                 Box::new(small_metric_card(
                     material::icon::STORAGE,
-                    "SSD",
+                    "Disco do sistema",
                     &disk_value,
                     &disk_detail,
                     theme,
@@ -503,15 +505,12 @@ fn battery_tank_card(
 
 fn collect_hardware() -> HardwareStats {
     let (temperature, temperature_source) = read_temperature();
-    let (disk_model, disk_capacity) = read_disk();
     let root_usage = read_root_usage();
 
     HardwareStats {
         sampled: true,
         temperature,
         temperature_source,
-        disk_model,
-        disk_capacity,
         root_usage,
         ..HardwareStats::default()
     }
@@ -572,68 +571,36 @@ fn read_temperature() -> (Option<i32>, String) {
     (None, String::new())
 }
 
-fn read_disk() -> (String, String) {
-    let Ok(entries) = fs::read_dir("/sys/block") else {
-        return (String::new(), String::new());
-    };
-
-    let mut disks: Vec<(bool, String, String)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !(name.starts_with("nvme")
-            || name.starts_with("sd")
-            || name.starts_with("vd")
-            || name.starts_with("mmcblk"))
-        {
-            continue;
-        }
-
-        let rotational = read_trimmed(path.join("queue/rotational"));
-        let is_solid_state =
-            rotational == "0" || name.starts_with("nvme") || name.starts_with("mmcblk");
-        if !is_solid_state {
-            continue;
-        }
-
-        let sectors = read_trimmed(path.join("size")).parse::<u64>().unwrap_or(0);
-        let capacity = format_bytes(sectors.saturating_mul(512));
-        let model = [
-            path.join("device/model"),
-            path.join("device/name"),
-            path.join("model"),
-        ]
-        .iter()
-        .map(read_trimmed)
-        .find(|value| !value.is_empty())
-        .unwrap_or_else(|| name.to_owned());
-        disks.push((name.starts_with("nvme"), model, capacity));
-    }
-
-    disks.sort_by_key(|(nvme, _, _)| !*nvme);
-    disks
-        .into_iter()
-        .next()
-        .map(|(_, model, capacity)| (model.trim().to_owned(), capacity))
-        .unwrap_or_default()
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DiskUsage {
+    used: u64,
+    capacity: u64,
+    percent: u16,
 }
 
-fn read_root_usage() -> String {
-    let output = Command::new("df").args(["-h", "-P", "/"]).output();
-    let Ok(output) = output else {
-        return String::new();
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let Some(line) = text.lines().nth(1) else {
-        return String::new();
-    };
-    let fields: Vec<&str> = line.split_whitespace().collect();
-    if fields.len() < 5 {
-        return String::new();
+fn read_root_usage() -> Option<DiskUsage> {
+    let output = Command::new("timeout")
+        .args(["2s", "df", "-P", "-B1", "/"])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    format!("{} / {} · {} em /", fields[2], fields[1], fields[4])
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut fields = text.lines().nth(1)?.split_whitespace().rev();
+    if fields.next()? != "/" {
+        return None;
+    }
+    let percent = fields.next()?.strip_suffix('%')?.parse().ok()?;
+    fields.next()?; // available bytes
+    let used = fields.next()?.parse().ok()?;
+    let capacity = fields.next()?.parse().ok()?;
+    Some(DiskUsage {
+        used,
+        capacity,
+        percent,
+    })
 }
 
 fn network_counters() -> (u64, u64) {
@@ -668,12 +635,12 @@ fn read_trimmed(path: impl AsRef<Path>) -> String {
 }
 
 fn format_bytes(bytes: u64) -> String {
-    const GB: f64 = 1_000_000_000.0;
-    const TB: f64 = 1_000_000_000_000.0;
-    if bytes >= TB as u64 {
-        format!("{:.1} TB", bytes as f64 / TB)
+    const GIB: f64 = 1_073_741_824.0;
+    const MIB: f64 = 1_048_576.0;
+    if bytes >= GIB as u64 {
+        format!("{:.1} GiB", bytes as f64 / GIB)
     } else {
-        format!("{:.0} GB", bytes as f64 / GB)
+        format!("{:.0} MiB", bytes as f64 / MIB)
     }
 }
 

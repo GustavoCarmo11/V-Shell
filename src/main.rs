@@ -11,6 +11,7 @@ mod rail_battery;
 mod rail_clock;
 mod rail_icons;
 mod rail_locks;
+mod rail_popout;
 mod right_panels;
 mod special_workspace;
 mod status_popouts;
@@ -274,14 +275,14 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     // Dashboard emerges from the top-center edge; Launcher emerges from bottom-center.
     // These source regions remain interactive even when the panels are hidden.
     let tray_items = tray::items();
+    let tray_icons = tray::icons(&tray_items);
     let tray_popout = tray::popout(
         monitor,
         &tray_items,
-        RAIL_WIDTH,
         theme,
-        launcher_motion.is_open || power_open || Motion::is_open(PanelId::QuickSettings),
+        launcher_motion.is_open || power_open,
     );
-    let (tray_widget, tray_input) = tray_popout.unzip();
+    let (tray_widget, tray_geometry) = tray_popout.unzip();
     let mut input_areas = vec![
         InputArea {
             x: 0,
@@ -302,30 +303,10 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             height: ORIGIN_HOVER_DEPTH.ceil() as i32,
         },
     ];
-    input_areas.extend(tray_input);
     input_areas.extend(controls_input);
     input_areas.extend(power_panel.input_area(monitor));
-
-    let status_panel_open =
-        Motion::is_open(PanelId::QuickSettings) || status_panel.progress > 0.001;
-    if status_panel_open {
-        let [[x, y, width, height], _, [sx, kx, ky, sy]] = status_panel.shader_values;
-        let center_x = x + width * 0.5;
-        let center_y = y + height * 0.5;
-        let extent_x = (sx.abs() * width + kx.abs() * height) * 0.5;
-        let extent_y = (ky.abs() * width + sy.abs() * height) * 0.5;
-        let left = (center_x - extent_x).floor().max(0.0);
-        let top = (center_y - extent_y).floor().max(0.0);
-        let right = (center_x + extent_x).ceil().min(monitor.width as f32);
-        let bottom = (center_y + extent_y).ceil().min(monitor.height as f32);
-        if right > left && bottom > top {
-            input_areas.push(InputArea {
-                x: left as i32,
-                y: top as i32,
-                width: (right - left) as i32,
-                height: (bottom - top) as i32,
-            });
-        }
+    for geometry in [status_panel.geometry, tray_geometry].into_iter().flatten() {
+        input_areas.extend(geometry.input(monitor.width as f32, monitor.height as f32));
     }
 
     let mut dashboard_hover_left = panel_left;
@@ -448,9 +429,20 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             launcher_deformation.ky,
             launcher_deformation.sy,
         ],
-        status_panel.shader_values[0],
-        status_panel.shader_values[1],
-        status_panel.shader_values[2],
+        status_panel
+            .geometry
+            .map_or([0.0; 4], |geometry| geometry.bounds),
+        [
+            rail_popout::RADIUS,
+            status_panel
+                .geometry
+                .map_or(0.0, |geometry| geometry.progress),
+            rail_popout::MERGE_RADIUS,
+            tray_geometry.map_or(0.0, |geometry| geometry.progress),
+        ],
+        status_panel
+            .geometry
+            .map_or([0.0; 4], rail_popout::Geometry::matrix),
         power_panel.bounds,
         controls_panel.bounds,
         [
@@ -459,6 +451,8 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             material_shape::PANEL,
             material_shape::CONTROL,
         ],
+        tray_geometry.map_or([0.0; 4], |geometry| geometry.bounds),
+        tray_geometry.map_or([0.0; 4], rail_popout::Geometry::matrix),
     ];
 
     let surface_layer = Rectangle::new()
@@ -477,7 +471,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             theme,
             monitor.height as f32,
             &monitor.name,
-            &tray_items,
+            &tray_icons,
         ));
 
     // The Dashboard shares the same SDF surface and retains its centered top anchor.
@@ -604,7 +598,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
 // RAIL CONTENT
 // --------------------------------------------------
 
-fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::TrayItem]) -> Rectangle {
+fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]) -> Rectangle {
     let special_active = SpecialWorkspace::active_on(output);
 
     let workspaces = Workspaces::read();
@@ -767,7 +761,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::TrayI
     );
     let tray_top = lower_group_top
         - if tray_height > 0.0 {
-            tray_height + material_space::LG
+            tray_height + material_space::LG * tray::visibility(tray_items)
         } else {
             0.0
         };
@@ -989,7 +983,7 @@ fn active_window_area(theme: ThemeColors, top: f32, title_span: f32) -> Rectangl
 
     let title_width = title_span.min(480.0);
     let (previous_title, title_progress) = ActiveWindow::title_transition();
-    let incoming_opacity = title_progress.clamp(0.0, 1.3);
+    let incoming_opacity = title_progress.clamp(0.0, 1.0);
     let outgoing_opacity = 1.0 - incoming_opacity;
 
     // Crossfade the old and new labels in the same fixed layout slot. The
@@ -1037,7 +1031,13 @@ fn active_window_area(theme: ThemeColors, top: f32, title_span: f32) -> Rectangl
 }
 
 fn window_title_text(title: &str, width: f32, color: Color) -> Text {
-    let style = |text: String| Text::new(text).font(UI_FONT).size(17.0).color(color);
+    let style = |text: String| {
+        Text::new(text)
+            .font(UI_FONT)
+            .size(17.0)
+            .tight()
+            .color(color)
+    };
     let title = title.trim();
     let fits = |text: &Text| matches!(text.width(), amane::Size::Fixed(size) if size <= width);
     let text = style(title.to_owned());

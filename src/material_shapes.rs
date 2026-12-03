@@ -422,3 +422,49 @@ mod tests {
         }
     }
 }
+
+/// Material 3 Sunny geometry from AndroidX MaterialShapes.kt, Apache-2.0.
+/// Eight alternating outer/inner vertices with circular corner rounding.
+pub fn sunny_canvas(size: f32, fill: Color) -> Canvas {
+    const VERTICES: usize = 16;
+    let vertices: [(f32, f32); VERTICES] = std::array::from_fn(|index| {
+        let angle = index as f32 * std::f32::consts::TAU / VERTICES as f32;
+        let radius = if index % 2 == 0 { 1.0 } else { 0.8 };
+        (angle.cos() * radius, angle.sin() * radius)
+    });
+    let project = |x: f32| (x + 1.0) * size * 0.5;
+    let mut path = Path::new();
+    for (i, &(x, y)) in vertices.iter().enumerate() {
+        let (px, py) = vertices[(i + VERTICES - 1) % VERTICES];
+        let (nx, ny) = vertices[(i + 1) % VERTICES];
+        let tangent = |dx: f32, dy: f32| {
+            let length = dx.hypot(dy);
+            (dx / length, dy / length, length)
+        };
+        let (ux, uy, prev_len) = tangent(x - px, y - py);
+        let (vx, vy, next_len) = tangent(nx - x, ny - y);
+        let turn = (ux * vx + uy * vy).clamp(-1.0, 1.0).acos();
+        let tangent_length = (turn * 0.5).tan();
+        let cut = (0.15 * tangent_length).min(prev_len.min(next_len) * 0.5);
+        let handle = (4.0 / 3.0) * (cut / tangent_length) * (turn * 0.25).tan();
+        let (ax, ay) = (x - ux * cut, y - uy * cut);
+        let (bx, by) = (x + vx * cut, y + vy * cut);
+        path = if i == 0 {
+            path.move_to(project(ax), project(ay))
+        } else {
+            path.line_to(project(ax), project(ay))
+        };
+        path = path.cubic_to(
+            project(ax + ux * handle),
+            project(ay + uy * handle),
+            project(bx - vx * handle),
+            project(by - vy * handle),
+            project(bx),
+            project(by),
+        );
+    }
+    Canvas::new()
+        .width(size)
+        .height(size)
+        .shapes(vec![Box::new(path.close().fill(fill))])
+}

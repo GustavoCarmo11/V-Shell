@@ -13,6 +13,8 @@ pub const ICON_FONT: &str = "Material Symbols Rounded";
 pub const FONT_BODY: &str = "Roboto";
 
 pub mod icon {
+    pub const CHEVRON_LEFT: &str = "\u{e5cb}";
+    pub const TODAY: &str = "\u{e8df}";
     pub const CHEVRON_RIGHT: &str = "\u{e5cc}";
     pub const CAPS_LOCK: &str = "\u{e318}";
     pub const NUM_LOCK: &str = "\u{e0bc}";
@@ -74,7 +76,6 @@ pub mod icon {
     pub const RADIO_UNCHECKED: &str = "\u{e836}";
     pub const SIGNAL_WIFI: &str = "\u{e1e1}";
     pub const ADD: &str = "\u{e145}";
-    pub const SETTINGS: &str = "\u{e8b8}";
     pub const ECO: &str = "\u{e8cd}";
     pub const BALANCE: &str = "\u{eaf6}";
     pub const ROCKET: &str = "\u{eb9b}";
