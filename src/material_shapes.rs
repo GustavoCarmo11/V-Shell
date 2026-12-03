@@ -368,9 +368,15 @@ fn loading_outlines() -> &'static [Outline; 3] {
 
 /// Uncontained indeterminate indicator. Call only while visible work is pending.
 pub fn loading_indicator(fill: Color) -> Canvas {
+    loading_indicator_at(48.0, fill)
+}
+
+pub fn compact_loading_indicator(fill: Color) -> Canvas {
+    loading_indicator_at(crate::material::component::ICON, fill)
+}
+
+fn loading_indicator_at(bounds: f32, fill: Color) -> Canvas {
     use std::{sync::OnceLock, time::Instant};
-    const BOX: f32 = 48.0;
-    const SIZE: f32 = 38.0;
     const SHAPE_MS: u128 = 650;
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let shapes = loading_outlines();
@@ -381,13 +387,14 @@ pub fn loading_indicator(fill: Color) -> Canvas {
     let t = phase.fract();
     let mix = t * t * (3.0 - 2.0 * t);
     let (sin, cos) = (phase * std::f32::consts::TAU / shapes.len() as f32).sin_cos();
+    let size = (38.0 / 48.0) * bounds;
 
     let mut path = Path::new();
     for (i, (a, b)) in shapes[from].iter().zip(&shapes[to]).enumerate() {
         let x = a[0] + mix * (b[0] - a[0]);
         let y = a[1] + mix * (b[1] - a[1]);
-        let px = BOX * 0.5 + SIZE * (cos * x - sin * y);
-        let py = BOX * 0.5 + SIZE * (sin * x + cos * y);
+        let px = bounds * 0.5 + size * (cos * x - sin * y);
+        let py = bounds * 0.5 + size * (sin * x + cos * y);
         path = if i == 0 {
             path.move_to(px, py)
         } else {
@@ -396,8 +403,8 @@ pub fn loading_indicator(fill: Color) -> Canvas {
     }
     amane::request_frame();
     Canvas::new()
-        .width(BOX)
-        .height(BOX)
+        .width(bounds)
+        .height(bounds)
         .shapes(vec![Box::new(path.close().fill(fill))])
 }
 

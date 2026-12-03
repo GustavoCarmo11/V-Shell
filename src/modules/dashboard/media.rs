@@ -575,7 +575,7 @@ fn spectrum_shapes(
             )
             .line_to(center + sin * radius, center - cos * radius);
     }
-    shapes.push(Box::new(bars.stroke(3.0, theme.accent).cap(Cap::Round)));
+    shapes.push(Box::new(bars.stroke(4.5, theme.accent).cap(Cap::Round)));
     shapes
 }
 

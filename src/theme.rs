@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use amane::{Animation, Color, Easing, Service, request_frame};
 
@@ -56,8 +56,15 @@ pub struct ThemeColors {
 // THEME SERVICE
 // --------------------------------------------------
 
+struct PreviewPalette {
+    previous_mode: ThemeMode,
+    contents: String,
+}
+
 pub struct Theme {
     mode: ThemeMode,
+    applied_palette: String,
+    preview: Option<PreviewPalette>,
 
     // Surfaces
     bar_surface: Animation<Color>,
@@ -127,10 +134,8 @@ impl ThemeColors {
         )
     }
 
-    pub fn load(mode: ThemeMode) -> Self {
+    fn from_palette(mode: ThemeMode, contents: &str) -> Self {
         let fallback = Self::fallback(mode);
-
-        let contents = fs::read_to_string(palette_path()).unwrap_or_default();
 
         // M3 elevation is expressed with tonal surface-container roles in this
         // desktop shell. The merged shell surface itself is rendered in GLSL,
@@ -150,14 +155,14 @@ impl ThemeColors {
             // the bar to a darker/lighter endpoint and leaves more separation
             // for the workspace surfaces above it.
             bar_surface: palette_color(
-                &contents,
+                contents,
                 &key("surface_container_lowest"),
                 fallback.bar_surface,
                 255,
             ),
 
             button_surface: palette_color(
-                &contents,
+                contents,
                 &key("surface_container_low"),
                 fallback.button_surface,
                 255,
@@ -165,7 +170,7 @@ impl ThemeColors {
 
             // A dedicated intermediate surface for the workspace capsule.
             workspace_group_surface: palette_color(
-                &contents,
+                contents,
                 &key("surface_container"),
                 fallback.workspace_group_surface,
                 255,
@@ -174,24 +179,24 @@ impl ThemeColors {
             // Use Material 3's strongest surface container role for a clearer
             // distinction between occupied inactive workspaces and the rail.
             workspace_occupied_surface: palette_color(
-                &contents,
+                contents,
                 &key("surface_container_highest"),
                 fallback.workspace_occupied_surface,
                 255,
             ),
 
             active_surface: palette_color(
-                &contents,
+                contents,
                 &key("primary_container"),
                 fallback.active_surface,
                 255,
             ),
 
             secondary_container: palette_color(
-                &contents,
+                contents,
                 &key("secondary_container"),
                 palette_color(
-                    &contents,
+                    contents,
                     &key("surface_container_highest"),
                     fallback.secondary_container,
                     255,
@@ -200,10 +205,10 @@ impl ThemeColors {
             ),
 
             on_secondary_container: palette_color(
-                &contents,
+                contents,
                 &key("on_secondary_container"),
                 palette_color(
-                    &contents,
+                    contents,
                     &key("on_surface"),
                     fallback.on_secondary_container,
                     255,
@@ -212,21 +217,21 @@ impl ThemeColors {
             ),
 
             active_text: palette_color(
-                &contents,
+                contents,
                 &key("on_primary_container"),
                 fallback.active_text,
                 255,
             ),
 
-            accent: palette_color(&contents, &key("primary"), fallback.accent, 255),
-            on_accent: palette_color(&contents, &key("on_primary"), fallback.on_accent, 255),
-            outline: palette_color(&contents, &key("outline"), fallback.outline, 255),
+            accent: palette_color(contents, &key("primary"), fallback.accent, 255),
+            on_accent: palette_color(contents, &key("on_primary"), fallback.on_accent, 255),
+            outline: palette_color(contents, &key("outline"), fallback.outline, 255),
 
-            text: palette_color(&contents, &key("on_surface"), fallback.text, 255),
+            text: palette_color(contents, &key("on_surface"), fallback.text, 255),
 
-            muted: palette_color(&contents, &key("on_surface_variant"), fallback.muted, 255),
+            muted: palette_color(contents, &key("on_surface_variant"), fallback.muted, 255),
 
-            divider: palette_color(&contents, &key("outline_variant"), fallback.divider, 255),
+            divider: palette_color(contents, &key("outline_variant"), fallback.divider, 255),
         }
     }
 
@@ -360,40 +365,54 @@ impl Theme {
     // --------------------------------------------------
 
     pub fn toggle() {
-        let next_mode = match Self::read().mode {
+        let mut theme = Self::write();
+        let next_mode = match theme.mode {
             ThemeMode::Dark => ThemeMode::Light,
             ThemeMode::Light => ThemeMode::Dark,
         };
-
-        let colors = ThemeColors::load(next_mode);
-
-        let mut theme = Self::write();
+        let contents = theme
+            .preview
+            .as_ref()
+            .map_or(theme.applied_palette.as_str(), |preview| &preview.contents);
+        let colors = ThemeColors::from_palette(next_mode, contents);
 
         theme.mode = next_mode;
-
         theme.animate_to(colors, MODE_TRANSITION_DURATION);
-        drop(theme);
-
-        println!("Theme changed to {:?}", next_mode);
         request_frame();
     }
 
-    // --------------------------------------------------
-    // WALLPAPER THEME RELOAD
-    // --------------------------------------------------
-
-    pub fn reload_for_wallpaper() {
-        let next_mode = detected_wallpaper_mode().unwrap_or_else(|| Self::read().mode);
-
-        let colors = ThemeColors::load(next_mode);
-
+    pub fn show_wallpaper_preview(contents: String) {
         let mut theme = Self::write();
+        let previous_mode = theme
+            .preview
+            .as_ref()
+            .map_or(theme.mode, |preview| preview.previous_mode);
+        let next_mode = detected_wallpaper_mode(&contents).unwrap_or(theme.mode);
+        let colors = ThemeColors::from_palette(next_mode, &contents);
 
         theme.mode = next_mode;
-
+        theme.preview = Some(PreviewPalette {
+            previous_mode,
+            contents,
+        });
         theme.animate_to(colors, WALLPAPER_TRANSITION_DURATION);
+    }
 
-        println!("Wallpaper theme detected: {:?}", next_mode);
+    pub fn finish_wallpaper_preview(confirmed: bool) {
+        if Self::read().preview.is_none() {
+            return;
+        }
+        let mut theme = Self::write();
+        let Some(preview) = theme.preview.take() else {
+            return;
+        };
+        if confirmed {
+            theme.applied_palette = preview.contents;
+        } else {
+            let colors = ThemeColors::from_palette(preview.previous_mode, &theme.applied_palette);
+            theme.mode = preview.previous_mode;
+            theme.animate_to(colors, WALLPAPER_TRANSITION_DURATION);
+        }
     }
 }
 
@@ -403,12 +422,14 @@ impl Theme {
 
 impl Service for Theme {
     fn new() -> Self {
-        let mode = detected_wallpaper_mode().unwrap_or(ThemeMode::Dark);
-
-        let colors = ThemeColors::load(mode);
+        let applied_palette = crate::wallpaper::applied_palette();
+        let mode = detected_wallpaper_mode(&applied_palette).unwrap_or(ThemeMode::Dark);
+        let colors = ThemeColors::from_palette(mode, &applied_palette);
 
         Self {
             mode,
+            applied_palette,
+            preview: None,
 
             bar_surface: animated_color(colors.bar_surface),
             button_surface: animated_color(colors.button_surface),
@@ -436,22 +457,7 @@ impl Service for Theme {
 // PALETTE FILE
 // --------------------------------------------------
 
-fn palette_path() -> PathBuf {
-    let base = env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("."));
-
-    base.join("caelestia-rs").join("palette.txt")
-}
-
-// --------------------------------------------------
-// WALLPAPER MODE DETECTION
-// --------------------------------------------------
-
-fn detected_wallpaper_mode() -> Option<ThemeMode> {
-    let contents = fs::read_to_string(palette_path()).ok()?;
-
+fn detected_wallpaper_mode(contents: &str) -> Option<ThemeMode> {
     contents.lines().find_map(|line| {
         let (key, value) = line.split_once('=')?;
 

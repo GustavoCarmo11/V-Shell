@@ -20,6 +20,8 @@ use crate::rail_popout::{
 };
 use crate::theme::ThemeColors;
 
+mod wifi_scan;
+
 const POPOUT_WIDTH: f32 = 320.0;
 const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
 const BLUETOOTH_DEVICE_LIMIT: usize = 7;
@@ -781,13 +783,7 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
                 }),
         ));
     }
-    children.push(Box::new(interaction::filled_button(
-        "wifi-scan",
-        "Buscar redes",
-        material::icon::SEARCH,
-        theme,
-        Network::scan,
-    )));
+    children.push(Box::new(wifi_scan::button(theme, wifi_enabled)));
     card_content(children, theme)
 }
 

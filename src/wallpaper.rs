@@ -3,6 +3,8 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{OnceLock, mpsc},
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,11 +23,28 @@ const CROSSFADE_DURATION: Duration = crate::material::motion::EFFECTS_SLOW;
 // WALLPAPER SERVICE
 // --------------------------------------------------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewStatus {
+    Loading,
+    Ready,
+    Failed,
+    SaveFailed,
+}
+
+#[derive(Debug)]
+struct Preview {
+    id: u64,
+    path: PathBuf,
+    status: PreviewStatus,
+}
+
 pub struct WallpaperService {
     files: Vec<PathBuf>,
     current: Option<PathBuf>,
+    displayed: Option<PathBuf>,
     previous: Option<PathBuf>,
-
+    preview: Option<Preview>,
+    next_preview: u64,
     state_file: PathBuf,
 
     fade: Animation<f32>,
@@ -34,19 +53,8 @@ pub struct WallpaperService {
 
 impl Service for WallpaperService {
     fn new() -> Self {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-
-        let directory = env::var_os("CAELESTIA_RS_WALLPAPER_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("Pictures/Wallpapers"));
-
-        let state_home = env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/state"));
-
-        let state_file = state_home.join("caelestia-rs").join("wallpaper");
+        let directory = wallpaper_directory();
+        let state_file = wallpaper_state_file();
 
         // Caelestia-style discovery: scan the wallpaper directory recursively,
         // so category folders can be used without losing nested images.
@@ -56,10 +64,7 @@ impl Service for WallpaperService {
         println!("Wallpaper: {} imagens encontradas", files.len());
 
         // Recupera a última imagem selecionada.
-        let current = fs::read_to_string(&state_file)
-            .ok()
-            .map(|path| PathBuf::from(path.trim()))
-            .filter(|path| files.contains(path));
+        let current = stored_wallpaper(&state_file).filter(|path| files.contains(path));
 
         // Atualiza a utilização do cache atual.
         if let Some(path) = current.as_ref() {
@@ -70,8 +75,11 @@ impl Service for WallpaperService {
 
         Self {
             files,
+            displayed: current.clone(),
             current,
             previous: None,
+            preview: None,
+            next_preview: 0,
             state_file,
 
             fade: Animation::new(1.0)
@@ -95,58 +103,67 @@ impl WallpaperService {
     // --------------------------------------------------
 
     pub fn transition_snapshot() -> (Option<PathBuf>, Option<PathBuf>, f32) {
-        // Captura o estado atual.
-        let (current, pending) = {
+        let (previous, displayed, progress, pending) = {
             let service = Self::read();
-
-            (service.current.clone(), service.transition_pending)
-        };
-
-        // Aguarda a imagem nova ser carregada.
-        if pending {
-            if let Some(path) = current.as_ref() {
-                let display_path = display_wallpaper_path(path);
-
-                let image_path = display_path.to_string_lossy().into_owned();
-
-                if Image::loaded(image_path.as_str()) {
-                    let mut service = Self::write();
-
-                    if service.transition_pending && service.current.as_ref() == Some(path) {
-                        service.transition_pending = false;
-                        service.fade.to(1.0);
-                    }
-                }
-            }
-        }
-
-        // Obtém os valores interpolados.
-        let (previous, current, progress) = {
-            let service = Self::read();
-
             (
                 service.previous.clone(),
-                service.current.clone(),
+                service.displayed.clone(),
                 service.fade.value().clamp(0.0, 1.0),
+                service.transition_pending,
             )
         };
-
-        // Libera a imagem anterior quando a transição termina.
+        let display_path = displayed.as_deref().map(display_wallpaper_path);
+        if pending
+            && display_path
+                .as_ref()
+                .is_some_and(|path| Image::loaded(path.to_string_lossy().as_ref()))
+        {
+            let mut service = Self::write();
+            if service.displayed == displayed && service.transition_pending {
+                service.transition_pending = false;
+                service.fade.to(1.0);
+            }
+        }
         if progress >= 1.0 && previous.is_some() {
             let mut service = Self::write();
-
-            if service.previous == previous {
+            if service.displayed == displayed && service.previous == previous {
                 service.previous = None;
             }
-
-            return (None, current.map(|path| display_wallpaper_path(&path)), 1.0);
+            return (None, display_path, 1.0);
         }
 
         (
-            previous.map(|path| display_wallpaper_path(&path)),
-            current.map(|path| display_wallpaper_path(&path)),
+            previous.as_deref().map(display_wallpaper_path),
+            display_path,
             progress,
         )
+    }
+
+    fn show(&mut self, next: Option<PathBuf>) {
+        if self.displayed == next {
+            return;
+        }
+        let progress = self.fade.value().clamp(0.0, 1.0);
+        let start = if self.previous == next {
+            std::mem::swap(&mut self.previous, &mut self.displayed);
+            1.0 - progress
+        } else {
+            if progress >= 0.5 {
+                self.previous = self.displayed.take();
+            }
+            self.displayed = next;
+            0.0
+        };
+        if start >= 1.0 {
+            self.previous = None;
+        }
+        self.fade = Animation::new(start)
+            .duration(CROSSFADE_DURATION)
+            .easing(Easing::Out);
+        self.transition_pending = start == 0.0 && self.displayed.is_some();
+        if !self.transition_pending {
+            self.fade.to(1.0);
+        }
     }
 
     // --------------------------------------------------
@@ -179,107 +196,181 @@ impl WallpaperService {
         service.files.len()
     }
 
-    /// Apply an item from the library, preserving palette generation, the
-    /// background crossfade, persistence and the existing LRU image cache.
-    pub fn select(path: &Path) -> Option<PathBuf> {
-        let selected = {
-            let service = Self::read();
-            service
-                .files
-                .iter()
-                .find(|candidate| candidate.as_path() == path)
-                .cloned()
-        }?;
-
-        let unchanged = {
-            let service = Self::read();
-            service.current.as_ref() == Some(&selected)
-        };
-
-        if unchanged {
-            if !cache_is_valid(&selected) {
-                match generate_palette(&selected) {
-                    Ok(()) => {
-                        Theme::reload_for_wallpaper();
-                        mark_cache_used(&selected);
-                    }
-                    Err(error) => eprintln!("Wallpaper: {error}"),
-                }
-            } else {
-                mark_cache_used(&selected);
-            }
-
-            return Some(selected);
-        }
-
-        println!("Preparando wallpaper: {}", selected.display());
-
-        // Generate the palette before switching the active image, just as the
-        // previous quick-switch action did.
-        let palette_generated = match generate_palette(&selected) {
-            Ok(()) => {
-                println!("Wallpaper: cache preparado.");
-                true
-            }
-            Err(error) => {
-                eprintln!("Wallpaper: erro ao preparar: {error}");
-                false
-            }
-        };
-
-        let previous = {
-            let mut service = Self::write();
-            let previous = service.current.clone();
-
-            service.previous = previous.clone();
-            service.current = Some(selected.clone());
-            service.fade = Animation::new(0.0)
-                .duration(CROSSFADE_DURATION)
-                .easing(Easing::Out);
-            service.transition_pending = true;
-            service.save(&selected);
-
-            previous
-        };
-
-        if palette_generated {
-            Theme::reload_for_wallpaper();
-        }
-
-        let mut protected = vec![selected.clone()];
-        if let Some(previous) = previous {
-            protected.push(previous);
-        }
-        prune_wallpaper_cache(&protected);
-
-        Some(selected)
+    pub fn preview_status() -> Option<PreviewStatus> {
+        Self::read().preview.as_ref().map(|preview| preview.status)
     }
 
-    // --------------------------------------------------
-    // PERSISTENCE
-    // --------------------------------------------------
-
-    fn save(&self, path: &Path) {
-        if let Some(parent) = self.state_file.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                eprintln!("Wallpaper: erro criando diretório: {error}");
-
-                return;
-            }
+    pub fn request_preview(path: &Path) {
+        let mut service = Self::write();
+        if !service.files.iter().any(|file| file == path) {
+            return;
         }
+        if service.current.as_deref() == Some(path) {
+            service.clear_preview();
+            return;
+        }
+        if service
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.path == path && preview.status != PreviewStatus::Failed)
+        {
+            return;
+        }
+        service.next_preview = service.next_preview.wrapping_add(1);
+        let id = service.next_preview;
+        service.preview = Some(Preview {
+            id,
+            path: path.to_owned(),
+            status: PreviewStatus::Loading,
+        });
+        if preview_worker().send((id, path.to_owned())).is_err() {
+            service.finish_preview(id, Err("Worker de prévia indisponível".into()));
+        }
+    }
 
-        let temporary = self.state_file.with_extension("tmp");
+    pub fn cancel_preview() {
+        if Self::read().preview.is_some() {
+            Self::write().clear_preview();
+        }
+    }
 
-        if let Err(error) = fs::write(&temporary, path.to_string_lossy().as_bytes()) {
+    fn clear_preview(&mut self) {
+        if self.preview.take().is_some() {
+            self.show(self.current.clone());
+            Theme::finish_wallpaper_preview(false);
+        }
+    }
+
+    pub fn confirm_preview() {
+        let mut service = Self::write();
+        let Some(preview) = service.preview.as_ref().filter(|preview| {
+            matches!(
+                preview.status,
+                PreviewStatus::Ready | PreviewStatus::SaveFailed
+            )
+        }) else {
+            return;
+        };
+        let id = preview.id;
+        let path = preview.path.clone();
+        if !cache_is_valid(&path) {
+            service.finish_preview(id, Err("A imagem mudou após preparar a prévia".into()));
+            return;
+        }
+        if let Err(error) = save_wallpaper(&service.state_file, &path) {
+            if let Some(preview) = service.preview.as_mut() {
+                preview.status = PreviewStatus::SaveFailed;
+            }
             eprintln!("Wallpaper: erro salvando seleção: {error}");
-
             return;
         }
 
-        if let Err(error) = fs::rename(&temporary, &self.state_file) {
-            eprintln!("Wallpaper: erro atualizando seleção: {error}");
+        service.current = Some(path.clone());
+        service.preview = None;
+        Theme::finish_wallpaper_preview(true);
+        // Keep the existing active palette file for consumers of the cache.
+        if let Err(error) = persist_palette(&path) {
+            eprintln!("Wallpaper: erro salvando a paleta ativa: {error}");
         }
     }
+
+    fn finish_preview(&mut self, id: u64, result: Result<String, String>) {
+        let Some(preview) = self.preview.as_mut().filter(|preview| preview.id == id) else {
+            return;
+        };
+        match result {
+            Ok(contents) => {
+                preview.status = PreviewStatus::Ready;
+                let path = preview.path.clone();
+                Theme::show_wallpaper_preview(contents);
+                self.show(Some(path));
+            }
+            Err(error) => {
+                preview.status = PreviewStatus::Failed;
+                self.show(self.current.clone());
+                Theme::finish_wallpaper_preview(false);
+                eprintln!("Wallpaper: {error}");
+            }
+        }
+    }
+}
+
+fn preview_worker() -> &'static mpsc::Sender<(u64, PathBuf)> {
+    static QUEUE: OnceLock<mpsc::Sender<(u64, PathBuf)>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<(u64, PathBuf)>();
+        thread::spawn(move || {
+            while let Ok(first) = receiver.recv() {
+                let (id, path) = receiver.try_iter().last().unwrap_or(first);
+                if !WallpaperService::read()
+                    .preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.id == id)
+                {
+                    continue;
+                }
+                let result = prepare_palette(&path);
+                let mut service = WallpaperService::write();
+                service.finish_preview(id, result);
+                let protected: Vec<_> = [
+                    service.current.clone(),
+                    service.displayed.clone(),
+                    service.previous.clone(),
+                    service.preview.as_ref().map(|preview| preview.path.clone()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                drop(service);
+                prune_wallpaper_cache(&protected);
+            }
+        });
+        sender
+    })
+}
+
+fn wallpaper_state_file() -> PathBuf {
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("caelestia-rs/wallpaper")
+}
+
+fn stored_wallpaper(state_file: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut value = fs::read(state_file).ok()?;
+    while value
+        .last()
+        .is_some_and(|byte| matches!(byte, b'\n' | b'\r'))
+    {
+        value.pop();
+    }
+    (!value.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(value)))
+}
+
+fn save_wallpaper(state_file: &Path, path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = state_file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = state_file.with_extension("tmp");
+    fs::write(&temporary, path.as_os_str().as_encoded_bytes())?;
+    fs::rename(temporary, state_file)
+}
+
+pub fn applied_palette() -> String {
+    stored_wallpaper(&wallpaper_state_file())
+        .and_then(|path| fs::read_to_string(cached_palette_path(&path)).ok())
+        .or_else(|| fs::read_to_string(cache_directory().join("palette.txt")).ok())
+        .unwrap_or_default()
+}
+
+fn persist_palette(path: &Path) -> std::io::Result<()> {
+    let active_palette = cache_directory().join("palette.txt");
+    let temporary = active_palette.with_extension("tmp");
+    fs::copy(cached_palette_path(path), &temporary)?;
+    fs::rename(temporary, active_palette)
 }
 
 // --------------------------------------------------
@@ -529,19 +620,13 @@ fn prune_wallpaper_cache(protected: &[PathBuf]) {
 // COLOR WORKER
 // --------------------------------------------------
 
-fn generate_palette(original: &Path) -> Result<(), String> {
+fn prepare_palette(original: &Path) -> Result<String, String> {
     let entry = wallpaper_cache_entry(original);
 
     fs::create_dir_all(&entry).map_err(|error| error.to_string())?;
 
     let display_file = optimized_wallpaper_path(original);
     let entry_palette = cached_palette_path(original);
-
-    let active_palette = cache_directory().join("palette.txt");
-
-    if let Some(parent) = active_palette.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
 
     // Reaproveita o cache quando a imagem original não mudou.
     if cache_is_valid(original) {
@@ -569,7 +654,10 @@ fn generate_palette(original: &Path) -> Result<(), String> {
         // 1. Imagem original.
         // 2. Paleta individual.
         // 3. Imagem otimizada.
-        let output = Command::new(&worker)
+        let signature = source_signature(original)?;
+        let output = Command::new("timeout")
+            .args(["--kill-after=2s", "30s"])
+            .arg(&worker)
             .arg(original)
             .arg(&entry_palette)
             .arg(&display_file)
@@ -590,25 +678,14 @@ fn generate_palette(original: &Path) -> Result<(), String> {
         }
 
         // Registra a assinatura somente após concluir o processamento.
-        let signature = source_signature(original)?;
-
+        if source_signature(original)? != signature {
+            return Err("A imagem mudou durante a preparação da prévia".into());
+        }
         fs::write(entry.join("source.meta"), signature).map_err(|error| error.to_string())?;
     }
 
-    // Atualiza atomicamente a paleta ativa.
-    let temporary_palette = active_palette.with_extension("tmp");
-
-    fs::copy(&entry_palette, &temporary_palette).map_err(|error| error.to_string())?;
-
-    fs::rename(&temporary_palette, &active_palette).map_err(|error| error.to_string())?;
-
     mark_cache_used(original);
-
-    println!("Wallpaper otimizado: {}", display_file.display());
-
-    println!("Paleta ativa: {}", active_palette.display());
-
-    Ok(())
+    fs::read_to_string(entry_palette).map_err(|error| error.to_string())
 }
 
 // --------------------------------------------------
@@ -623,4 +700,62 @@ fn supported_image(path: &Path) -> bool {
             .as_deref(),
         Some("png" | "jpg" | "jpeg" | "webp")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_wallpaper(path: &Path) -> WallpaperService {
+        WallpaperService {
+            files: vec![path.to_owned()],
+            state_file: PathBuf::new(),
+            current: Some(path.to_owned()),
+            displayed: Some(path.to_owned()),
+            previous: None,
+            preview: None,
+            next_preview: 0,
+            fade: Animation::new(1.0),
+            transition_pending: false,
+        }
+    }
+
+    #[test]
+    fn stale_worker_results_leave_the_current_wallpaper_and_request_intact() {
+        let applied = Path::new("applied.png");
+        let mut service = with_wallpaper(applied);
+        service.preview = Some(Preview {
+            id: 2,
+            path: PathBuf::from("latest.png"),
+            status: PreviewStatus::Loading,
+        });
+
+        service.finish_preview(1, Ok(String::new()));
+        assert_eq!(service.displayed.as_deref(), Some(applied));
+        assert_eq!(
+            service.preview.as_ref().unwrap().status,
+            PreviewStatus::Loading
+        );
+
+        service.preview = None;
+        service.finish_preview(2, Ok(String::new()));
+        assert_eq!(service.displayed.as_deref(), Some(applied));
+        assert!(service.preview.is_none());
+    }
+
+    #[test]
+    fn returning_before_the_preview_loads_keeps_the_applied_image_visible() {
+        let applied = Path::new("applied.png");
+        let mut service = with_wallpaper(applied);
+
+        service.show(Some(PathBuf::from("preview.png")));
+        assert!(service.transition_pending);
+        assert_eq!(service.previous.as_deref(), Some(applied));
+
+        service.show(Some(applied.to_owned()));
+        assert!(!service.transition_pending);
+        assert_eq!(service.displayed.as_deref(), Some(applied));
+        assert!(service.previous.is_none());
+        assert_eq!(service.fade.value(), 1.0);
+    }
 }

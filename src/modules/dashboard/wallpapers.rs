@@ -1,19 +1,23 @@
 use std::path::PathBuf;
 
 use amane::{
-    Center, Color, Column, Image, Key, Parent, Pointer, Rectangle, Service, Stack, Text, Widget,
+    Animation, Button, Center, Color, Column, Easing, End, Image, Key, Padding, Parent, Pointer,
+    Rectangle, Row, Service, Stack, Start, Text, Widget,
 };
 
 use crate::material::{
-    self, icon as material_icon, shape as material_shape, space as material_space,
-    type_size as material_type,
+    self, component, icon as material_icon, interaction, shape as material_shape,
+    space as material_space, type_size as material_type,
 };
-use crate::motion::{Spring, SpringConfig};
 use crate::theme::ThemeColors;
-use crate::wallpaper::WallpaperService;
+use crate::wallpaper::{PreviewStatus, WallpaperService};
 
 const CONTENT_WIDTH: f32 = 896.0;
-const CONTENT_HEIGHT: f32 = 392.0;
+const HEADER_HEIGHT: f32 = 48.0;
+const CAROUSEL_HEIGHT: f32 = 320.0;
+const ACTION_HEIGHT: f32 = component::BUTTON_HEIGHT;
+const CONTENT_HEIGHT: f32 =
+    HEADER_HEIGHT + CAROUSEL_HEIGHT + ACTION_HEIGHT + 2.0 * material_space::SM;
 const SIDE_CARD_WIDTH: f32 = 192.0;
 const SIDE_CARD_HEIGHT: f32 = 180.0;
 const SELECTED_CARD_WIDTH: f32 = 432.0;
@@ -23,7 +27,12 @@ const CARD_GAP: f32 = material_space::MD;
 #[derive(Default)]
 struct WallpaperPickerState {
     selected: Option<PathBuf>,
-    slide: Option<Spring>,
+    slide: Option<Slide>,
+}
+
+struct Slide {
+    target: i32,
+    position: Animation<f32>,
 }
 
 impl Service for WallpaperPickerState {
@@ -35,7 +44,7 @@ impl Service for WallpaperPickerState {
 
 pub(super) fn enter() {
     WallpaperService::refresh();
-    WallpaperPickerState::write().slide = None;
+    *WallpaperPickerState::write() = WallpaperPickerState::default();
 }
 
 pub(super) fn content_size() -> (f32, f32) {
@@ -53,17 +62,39 @@ fn selected_index(files: &[PathBuf]) -> usize {
         .unwrap_or(0)
 }
 
-fn move_to(files: &[PathBuf], origin: usize, slot: i32) {
+fn choose_slot(files: &[PathBuf], origin: usize, slot: i32) {
     let index = slot.rem_euclid(files.len() as i32) as usize;
-    if index == origin {
+    if index != origin {
+        let mut state = WallpaperPickerState::write();
+        let slide = state.slide.get_or_insert_with(|| Slide {
+            target: origin as i32,
+            position: Animation::new(origin as f32)
+                .duration(material::motion::SPATIAL_DEFAULT)
+                .easing(Easing::InOut),
+        });
+        slide.target = slot;
+        slide.position.to(slot as f32);
+        state.selected = Some(files[index].clone());
+    }
+    WallpaperService::request_preview(&files[index]);
+}
+
+fn confirm_or_preview() {
+    if !super::wallpaper_picker_active() {
         return;
     }
-    let mut state = WallpaperPickerState::write();
-    let motion = state
-        .slide
-        .get_or_insert_with(|| Spring::new(origin as f32, SpringConfig::panel_resize()));
-    motion.set_target(slot as f32);
-    state.selected = Some(files[index].clone());
+    match WallpaperService::preview_status() {
+        Some(PreviewStatus::Ready | PreviewStatus::SaveFailed) => {
+            WallpaperService::confirm_preview();
+        }
+        Some(PreviewStatus::Loading) => {}
+        Some(PreviewStatus::Failed) | None => {
+            let files = WallpaperService::wallpapers();
+            if let Some(path) = files.get(selected_index(&files)) {
+                WallpaperService::request_preview(path);
+            }
+        }
+    }
 }
 
 pub(super) fn handle_key(key: Key) {
@@ -77,39 +108,112 @@ pub(super) fn handle_key(key: Key) {
             let slot = WallpaperPickerState::read()
                 .slide
                 .as_ref()
-                .map_or(index as i32, |s| s.target() as i32);
+                .map_or(index as i32, |slide| slide.target);
             let next = if files.len() == 2 {
                 1 - index as i32
             } else {
                 slot + if key == Key::Right { 1 } else { -1 }
             };
-            move_to(&files, index, next);
+            choose_slot(&files, index, next);
         }
-        Key::Enter | Key::Space => apply_wallpaper(files[index].clone()),
+        Key::Enter | Key::Space => confirm_or_preview(),
         _ => {}
     }
 }
 
-pub(super) fn view(theme: ThemeColors) -> Rectangle {
+pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
     let files = WallpaperService::wallpapers();
-    if files.is_empty() {
-        return empty_view(theme);
-    }
     let index = selected_index(&files);
     let position = WallpaperPickerState::read()
         .slide
         .as_ref()
-        .map_or(index as f32, |s| {
-            let sample = s.sample();
-            if !sample.settled {
-                amane::request_frame();
-            }
-            sample.position
-        });
-    carousel(&files, position)
+        .map_or(index as f32, |slide| slide.position.value());
+    let header = Rectangle::new()
+        .width(Parent)
+        .height(HEADER_HEIGHT)
+        .radius(material_shape::CARD)
+        .fill(super::card_surface(theme))
+        .padding(Padding {
+            left: material_space::LG,
+            right: material_space::LG,
+            ..Default::default()
+        })
+        .align_child(Start, Center)
+        .child(
+            Text::new("Wallpapers")
+                .size(material_type::TITLE_LARGE)
+                .color(theme.text),
+        );
+    let gallery = if files.is_empty() {
+        empty_view(theme)
+    } else {
+        carousel(&files, position, active)
+    };
+    Rectangle::new()
+        .width(CONTENT_WIDTH)
+        .height(CONTENT_HEIGHT)
+        .child(
+            Column::new(vec![
+                Box::new(header),
+                Box::new(gallery),
+                Box::new(preview_actions(theme, active)),
+            ])
+            .width(Parent)
+            .height(Parent)
+            .gap(material_space::SM),
+        )
 }
 
-fn carousel(files: &[PathBuf], position: f32) -> Rectangle {
+fn preview_actions(theme: ThemeColors, active: bool) -> Rectangle {
+    let footer = Rectangle::new().width(Parent).height(ACTION_HEIGHT);
+    let Some(status) = WallpaperService::preview_status().filter(|_| active) else {
+        return footer;
+    };
+    let (message, button, glyph) = match status {
+        PreviewStatus::Loading => ("Preparando prévia…", "", material::icon::WALLPAPER),
+        PreviewStatus::Ready => ("Prévia", "Aplicar wallpaper", material::icon::CHECK),
+        PreviewStatus::Failed => (
+            "Não foi possível carregar a prévia",
+            "Tentar novamente",
+            material::icon::REFRESH,
+        ),
+        PreviewStatus::SaveFailed => (
+            "Não foi possível salvar o wallpaper",
+            "Tentar novamente",
+            material::icon::REFRESH,
+        ),
+    };
+    let label = Text::new(message)
+        .size(material_type::BODY_MEDIUM)
+        .color(theme.muted);
+    let mut actions: Vec<Box<dyn Widget>> = vec![Box::new(label)];
+    if status == PreviewStatus::Loading {
+        actions.push(Box::new(crate::material_shapes::compact_loading_indicator(
+            theme.accent,
+        )));
+    } else {
+        actions.push(Box::new(
+            Rectangle::new()
+                .width(168.0)
+                .height(ACTION_HEIGHT)
+                .child(interaction::filled_button(
+                    "wallpaper-apply",
+                    button,
+                    glyph,
+                    theme,
+                    confirm_or_preview,
+                )),
+        ));
+    }
+    footer.align_child(End, Center).child(
+        Row::new(actions)
+            .height(Parent)
+            .align(Center)
+            .gap(material_space::MD),
+    )
+}
+
+fn carousel(files: &[PathBuf], position: f32, active: bool) -> Rectangle {
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
     let pitch = (SIDE_CARD_WIDTH + SELECTED_CARD_WIDTH) / 2.0 + CARD_GAP;
     for slot in (position.floor() as i32 - 1)..=(position.ceil() as i32 + 1) {
@@ -137,23 +241,29 @@ fn carousel(files: &[PathBuf], position: f32) -> Rectangle {
             .height(height)
             .radius(material_shape::CARD)
             .fill(preview)
-            .cursor(Pointer)
             .translate(
                 (CONTENT_WIDTH - width) * 0.5 + distance * pitch,
-                (CONTENT_HEIGHT - height) * 0.5,
+                (CAROUSEL_HEIGHT - height) * 0.5,
             )
             .opacity(opacity);
-        cards.push(Box::new(card.on_click(move |_| {
-            let library = WallpaperService::wallpapers();
-            if library.get(index) == Some(&path) {
-                move_to(&library, selected_index(&library), slot);
-                apply_wallpaper(path.clone());
-            }
-        })));
+        let card = if active {
+            card.cursor(Pointer).on_click(move |button| {
+                if button != Button::Left || !super::wallpaper_picker_active() {
+                    return;
+                }
+                let library = WallpaperService::wallpapers();
+                if library.get(index) == Some(&path) {
+                    choose_slot(&library, selected_index(&library), slot);
+                }
+            })
+        } else {
+            card
+        };
+        cards.push(Box::new(card));
     }
     Rectangle::new()
         .width(CONTENT_WIDTH)
-        .height(CONTENT_HEIGHT)
+        .height(CAROUSEL_HEIGHT)
         .clip()
         .child(Stack::new(cards).width(Parent).height(Parent))
 }
@@ -162,7 +272,7 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
     let message = WallpaperService::directory().display().to_string();
     Rectangle::new()
         .width(CONTENT_WIDTH)
-        .height(CONTENT_HEIGHT)
+        .height(CAROUSEL_HEIGHT)
         .fill(Color::TRANSPARENT)
         .align_child(Center, Center)
         .child(
@@ -185,20 +295,4 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
             .justify(Center)
             .gap(material_space::MD),
         )
-}
-
-fn apply_wallpaper(path: PathBuf) {
-    use std::sync::{OnceLock, mpsc};
-    static QUEUE: OnceLock<mpsc::Sender<PathBuf>> = OnceLock::new();
-    let sender = QUEUE.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<PathBuf>();
-        std::thread::spawn(move || {
-            while let Ok(first) = receiver.recv() {
-                let latest = receiver.try_iter().last().unwrap_or(first);
-                WallpaperService::select(&latest);
-            }
-        });
-        sender
-    });
-    let _ = sender.send(path);
 }

@@ -31,6 +31,11 @@ const ROW_HEIGHT: f32 = 56.0;
 const ICON_SIZE: f32 = material::component::ICON_BUTTON;
 const ROW_GAP: f32 = material_space::XS;
 const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
+const FILTER_SHRINK: SpringConfig = SpringConfig {
+    stiffness: 248.0,
+    damping: 26.0,
+    ..SpringConfig::panel_resize()
+};
 const SEARCH_ID: &str = "v-shell-launcher-search";
 const SCROLL_ID: &str = "v-shell-launcher-app-list";
 
@@ -126,14 +131,20 @@ impl LauncherState {
             .unwrap_or_else(|error| error.into_inner());
         let spring =
             height.get_or_insert_with(|| Spring::new(target, SpringConfig::panel_resize()));
-        spring.set_target(target);
+        let config = if target < spring.target() {
+            FILTER_SHRINK
+        } else {
+            SpringConfig::panel_resize()
+        };
+        spring.set_target_with_config(target, config);
         let sample = spring.sample();
         if !sample.settled {
             amane::request_frame();
         }
-        sample
-            .position
-            .clamp(PANEL_CHROME_HEIGHT + ROW_HEIGHT, PANEL_HEIGHT)
+        sample.position.clamp(
+            PANEL_CHROME_HEIGHT + ROW_HEIGHT - material_space::XS,
+            PANEL_HEIGHT,
+        )
     }
 
     fn set_query(query: String) {
@@ -242,7 +253,7 @@ impl LauncherState {
         let current_offset = ScrollArea::offset(SCROLL_ID);
         let item_top = selected as f32 * ROW_PITCH;
         let item_bottom = item_top + ROW_HEIGHT;
-        let viewport_height = Self::height() - PANEL_CHROME_HEIGHT;
+        let viewport_height = (Self::height() - PANEL_CHROME_HEIGHT).max(ROW_HEIGHT);
         let viewport_bottom = current_offset + viewport_height;
         let next_offset = if item_top < current_offset {
             item_top
@@ -288,7 +299,7 @@ impl LauncherState {
     }
 
     pub fn panel(theme: ThemeColors, build_app_list: bool, height: f32) -> Rectangle {
-        let viewport_height = height - PANEL_CHROME_HEIGHT;
+        let viewport_height = (height - PANEL_CHROME_HEIGHT).max(ROW_HEIGHT);
         let app_list = if build_app_list {
             Self::results(theme, viewport_height)
         } else {

@@ -119,7 +119,7 @@ impl DashboardTab {
                 media::view(theme, focus)
             }
             Self::Performance => performance::view(theme),
-            Self::Wallpapers => wallpapers::view(theme),
+            Self::Wallpapers => wallpapers::view(theme, focused),
         }
     }
 }
@@ -136,6 +136,17 @@ pub struct DashboardDimensions {
 
 fn selected_tab() -> DashboardTab {
     DashboardTabState::read().selected
+}
+
+pub fn dashboard_opened() {
+    dash::reset_calendar();
+    if selected_tab() == DashboardTab::Wallpapers {
+        wallpapers::enter();
+    }
+}
+
+fn wallpaper_picker_active() -> bool {
+    selected_tab() == DashboardTab::Wallpapers && crate::drawer::DrawerState::is_open()
 }
 
 pub fn dashboard_dimensions() -> DashboardDimensions {
@@ -169,7 +180,8 @@ fn move_tab(step: i32) {
         return;
     }
     let mut state = DashboardTabState::write();
-    let origin = i32::from(state.selected.index());
+    let previous = state.selected;
+    let origin = i32::from(previous.index());
     let slide = state.slide.get_or_insert_with(|| PageSlide {
         position: Spring::new(origin as f32, PAGE_SPRING),
         first: origin,
@@ -181,10 +193,13 @@ fn move_tab(step: i32) {
     slide.first = (sample.floor() as i32).max(slide.first).min(target);
     slide.last = (sample.ceil() as i32).min(slide.last).max(target);
     slide.position.set_target(target as f32);
-    state.selected = tab_at(target);
+    let selected = tab_at(target);
+    state.selected = selected;
     state.media_focus = None;
     drop(state);
-    if tab_at(target) == DashboardTab::Wallpapers {
+    if previous == DashboardTab::Wallpapers && selected != previous {
+        crate::wallpaper::WallpaperService::cancel_preview();
+    } else if selected == DashboardTab::Wallpapers && selected != previous {
         wallpapers::enter();
     }
 }

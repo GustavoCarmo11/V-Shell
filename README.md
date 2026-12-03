@@ -11,7 +11,7 @@ hl.bind("SUPER + SHIFT + W", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-powe
 ```
 
 - **Launcher** — digite para buscar, use ↑/↓ para selecionar e Enter para abrir. Os ícones são declarados nos atalhos `.desktop` e exibidos em espaços quadrados, incluindo os atalhos criados pelo Steam.
-- **Dashboard** — Tab avança uma seção e Shift+Tab volta. O painel reabre na última seção. Na visão geral, ←/→ mudam o mês do calendário e Home volta ao mês atual. Em Música, ←/→ selecionam os controles de reprodução e ↑/↓ pulam entre versos sincronizados ou rolam letras sem marcação de tempo. Clique em um verso sincronizado ou arraste a barra de progresso para mudar a posição, se o player permitir. Em Papéis de parede, ←/→ percorrem o carrossel. Enter, Espaço ou um clique aplicam a imagem. A biblioteca é relida ao entrar na seção.
+- **Dashboard** — Tab avança uma seção e Shift+Tab volta. O painel reabre na última seção. Na visão geral, ←/→ mudam o mês do calendário. Home e reabrir o painel voltam ao mês atual. Em Música, ←/→ selecionam os controles de reprodução e ↑/↓ pulam entre versos sincronizados ou rolam letras sem marcação de tempo. Clique em um verso sincronizado ou arraste a barra de progresso para mudar a posição, se o player permitir. Em Wallpapers, clique numa imagem ou use ←/→ para pré-visualizar o papel de parede e suas cores. **Aplicar wallpaper**, Enter ou Espaço confirmam a prévia. Trocar de seção ou fechar o painel descarta a prévia. A seção reabre com o wallpaper aplicado no centro.
 - **Energia** — o atalho ou o último ícone da barra abre o menu de sessão. Use ↑/↓ para escolher e Enter para acionar.
 - **Esc** fecha o painel aberto e devolve o foco ao compositor.
 

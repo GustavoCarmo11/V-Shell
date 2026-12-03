@@ -212,6 +212,7 @@ impl Motion {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut dashboard_closed = false;
         if open {
             for (other, other_state) in inner.iter_mut() {
                 if *other == panel || other_state.motion.target() < 0.5 {
@@ -221,6 +222,7 @@ impl Motion {
                 other_state
                     .motion
                     .set_target_with_config(0.0, other.spring(false));
+                dashboard_closed |= *other == PanelId::Dashboard;
             }
         }
 
@@ -235,14 +237,18 @@ impl Motion {
         let target = if open { 1.0 } else { 0.0 };
 
         // Ignore duplicate notifications without restarting the spring.
-        if (panel_state.motion.target() - target).abs() <= f32::EPSILON {
-            return;
+        if (panel_state.motion.target() - target).abs() > f32::EPSILON {
+            // Retarget from the current position and velocity.
+            panel_state
+                .motion
+                .set_target_with_config(target, panel.spring(open));
+            dashboard_closed |= panel == PanelId::Dashboard && !open;
         }
-
-        // Retarget from the current position and velocity.
-        panel_state
-            .motion
-            .set_target_with_config(target, panel.spring(open));
+        drop(inner);
+        drop(state);
+        if dashboard_closed {
+            crate::wallpaper::WallpaperService::cancel_preview();
+        }
     }
 
     /// Samples a panel and updates its deformation from the panel's path.
@@ -258,6 +264,7 @@ impl Motion {
             .expect("PanelId must be registered in MotionState::new");
 
         let mut waiting_for_hover_destination = false;
+        let mut dashboard_closed = false;
         if let Some(deadline) = panel_state.close_deadline {
             if Instant::now() >= deadline {
                 panel_state.close_deadline = None;
@@ -266,6 +273,7 @@ impl Motion {
                     panel_state
                         .motion
                         .set_target_with_config(0.0, panel.spring(false));
+                    dashboard_closed = panel == PanelId::Dashboard;
                 }
             } else {
                 waiting_for_hover_destination = true;
@@ -287,6 +295,12 @@ impl Motion {
             .as_transform(deformation_strength);
         let target_is_open = panel_state.motion.target() >= 0.5;
         let settled = movement.settled && !deformation_active;
+        drop(inner);
+        drop(state);
+
+        if dashboard_closed {
+            crate::wallpaper::WallpaperService::cancel_preview();
+        }
 
         if waiting_for_hover_destination || !settled {
             request_frame();

@@ -131,11 +131,17 @@ fn move_month(delta: i32) {
     state.0 = (month != current).then_some(month);
 }
 
+pub(super) fn reset_calendar() {
+    if Calendar::read().0.is_some() {
+        Calendar::write().0 = None;
+    }
+}
+
 pub(super) fn handle_key(key: Key) {
     match key {
         Key::Left => move_month(-1),
         Key::Right => move_month(1),
-        Key::Home => Calendar::write().0 = None,
+        Key::Home => reset_calendar(),
         _ => {}
     }
 }
