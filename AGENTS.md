@@ -18,7 +18,7 @@ Use Amane widgets for UI and `Service` implementations for reactive state. Keep 
 
 ## Amane Fork
 
-The framework fork is [GustavoCarmo11/amane](https://github.com/GustavoCarmo11/amane). Dashboard keyboard navigation requires the fork’s `Key::BackTab` mapping for XKB `ISO_Left_Tab`. The Amane CLI embeds its library, so rebuild the CLI after changing that mapping.
+The framework fork is [GustavoCarmo11/amane](https://github.com/GustavoCarmo11/amane). Dashboard keyboard navigation requires the fork’s `Key::BackTab` mapping for XKB `ISO_Left_Tab`. The tray uses Amane’s `Method::sender()` to register StatusNotifierItems by object path. Rebuild the Amane CLI after changing its library because it embeds the sources.
 
 ## Build, Test, and Run
 

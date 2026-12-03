@@ -15,6 +15,7 @@ mod right_panels;
 mod special_workspace;
 mod status_popouts;
 mod theme;
+mod tray;
 mod wallpaper;
 mod workspace_motion;
 
@@ -26,9 +27,7 @@ use amane::{
 
 use active_window::ActiveWindow;
 use drawer::DrawerState;
-use launcher::{
-    LauncherState, PANEL_BOTTOM_GAP, PANEL_HEIGHT as LAUNCHER_HEIGHT, PANEL_WIDTH as LAUNCHER_WIDTH,
-};
+use launcher::{LauncherState, PANEL_BOTTOM_GAP, PANEL_WIDTH as LAUNCHER_WIDTH};
 use material::{shape as material_shape, space as material_space};
 use modules::dashboard::{
     dashboard_dimensions, dashboard_key, dashboard_panel, dashboard_size_sample,
@@ -238,7 +237,8 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
 
     // The Launcher uses the shared spring and BlobRect deformation engine,
     // but travels upward from the bottom-center origin.
-    let launcher_travel = LAUNCHER_HEIGHT + PANEL_BOTTOM_GAP;
+    let launcher_height = LauncherState::height();
+    let launcher_travel = launcher_height + PANEL_BOTTOM_GAP;
     let launcher_motion = LauncherState::sample(-launcher_travel);
     let launcher_progress = launcher_motion.progress.clamp(0.0, 1.0);
     let launcher_deformation = launcher_motion.deformation;
@@ -248,7 +248,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let render_launcher_apps = launcher_progress > 0.001;
     // The panel is bottom-aligned. When open, its lower edge meets the inner
     // edge of the bottom frame; when closed, it is fully below the monitor.
-    let launcher_translate_y = LAUNCHER_HEIGHT - launcher_travel * launcher_progress;
+    let launcher_translate_y = launcher_height - launcher_travel * launcher_progress;
     let launcher_panel_left = ((monitor.width as f32 - LAUNCHER_WIDTH) / 2.0).max(0.0);
     let launcher_panel_top = monitor.height as f32 - launcher_travel * launcher_progress;
 
@@ -273,6 +273,15 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     // expands to the lower-left status-panel area while a pop-out is active.
     // Dashboard emerges from the top-center edge; Launcher emerges from bottom-center.
     // These source regions remain interactive even when the panels are hidden.
+    let tray_items = tray::items();
+    let tray_popout = tray::popout(
+        monitor,
+        &tray_items,
+        RAIL_WIDTH,
+        theme,
+        launcher_motion.is_open || power_open || Motion::is_open(PanelId::QuickSettings),
+    );
+    let (tray_widget, tray_input) = tray_popout.unzip();
     let mut input_areas = vec![
         InputArea {
             x: 0,
@@ -293,6 +302,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             height: ORIGIN_HOVER_DEPTH.ceil() as i32,
         },
     ];
+    input_areas.extend(tray_input);
     input_areas.extend(controls_input);
     input_areas.extend(power_panel.input_area(monitor));
 
@@ -366,7 +376,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         // During the closing animation, keep only the panel bounds interactive.
         // While open, the full-monitor area above already covers this rectangle.
         let half_width = LAUNCHER_WIDTH * 0.5;
-        let half_height = LAUNCHER_HEIGHT * 0.5;
+        let half_height = launcher_height * 0.5;
         let extent_x = launcher_deformation.sx.abs() * half_width
             + launcher_deformation.kx.abs() * half_height;
         let extent_y = launcher_deformation.ky.abs() * half_width
@@ -422,7 +432,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             launcher_panel_left,
             launcher_panel_top,
             LAUNCHER_WIDTH,
-            LAUNCHER_HEIGHT,
+            launcher_height,
         ],
         // Launcher corner radius, visibility progress and merge radius.
         [
@@ -463,7 +473,12 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .width(Parent)
         .height(Parent)
         .align_child(Start, Start)
-        .child(rail(theme, monitor.height as f32, &monitor.name));
+        .child(rail(
+            theme,
+            monitor.height as f32,
+            &monitor.name,
+            &tray_items,
+        ));
 
     // The Dashboard shares the same SDF surface and retains its centered top anchor.
     let dashboard_layer = Rectangle::new()
@@ -487,7 +502,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .height(Parent)
         .align_child(Center, End)
         .child(
-            LauncherState::panel(theme, render_launcher_apps)
+            LauncherState::panel(theme, render_launcher_apps, launcher_height)
                 .transform_matrix(launcher_deformation)
                 .translate(0.0, launcher_translate_y),
         );
@@ -572,6 +587,9 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                         Box::new(rail_layer),
                         Box::new(dashboard_layer),
                         Box::new(launcher_layer),
+                        Box::new(
+                            tray_widget.unwrap_or_else(|| Rectangle::new().width(0.0).height(0.0)),
+                        ),
                         Box::new(status_panel.widget),
                         Box::new(controls_panel.widget),
                         Box::new(power_panel.widget),
@@ -586,7 +604,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
 // RAIL CONTENT
 // --------------------------------------------------
 
-fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
+fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::TrayItem]) -> Rectangle {
     let special_active = SpecialWorkspace::active_on(output);
 
     let workspaces = Workspaces::read();
@@ -735,24 +753,27 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
     .align(Center)
     .justify(Start);
 
-    // Keep the title centered in the rail; cap its vertical text span to the
-    // clear space between the workspace group and the bottom controls.
-    let rail_content_height = (height - 12.0).max(0.0);
-    let rail_center = rail_content_height * 0.5;
-    let workspace_bottom = 18.0 + workspace_group_height;
+    let rail_content_height = (height - 2.0 * material_space::SM).max(0.0);
+    let workspace_bottom = 10.0 + material_space::SM + workspace_group_height;
     let locks = RailLocks::read().indicators();
     let [(_, first), (_, second)] = locks;
     let locks_height = LOCK_ICON_SIZE * (first + second) + LOCK_ICON_GAP * first * second;
-    let bottom_top = rail_content_height
-        - BOTTOM_SECTION_HEIGHT
-        - locks_height
-        - LOCK_CLOCK_GAP * first.max(second);
-    let centered_title_span = (2.0
-        * (rail_center - workspace_bottom)
-            .min(bottom_top - rail_center)
-            .max(0.0))
-    .max(48.0);
-    let window_section = active_window_area(theme, rail_content_height, centered_title_span);
+    let locks_base =
+        rail_content_height - BOTTOM_SECTION_HEIGHT - LOCK_CLOCK_GAP * first.max(second);
+    let lower_group_top = locks_base - locks_height;
+    let tray_height = tray::height(
+        tray_items,
+        lower_group_top - workspace_bottom - 2.0 * material_space::LG - 48.0,
+    );
+    let tray_top = lower_group_top
+        - if tray_height > 0.0 {
+            tray_height + material_space::LG
+        } else {
+            0.0
+        };
+    let free_top = workspace_bottom + material_space::MD;
+    let title_span = (tray_top - material_space::MD - free_top).max(0.0);
+    let window_section = active_window_area(theme, free_top, title_span);
 
     // A shared surface groups the bottom actions; each icon itself stays
     // transparent and uses the high-contrast on-surface color.
@@ -871,7 +892,25 @@ fn rail(theme: ThemeColors, height: f32, output: &str) -> Rectangle {
                             .justify(SpaceBetween),
                         ),
                         Box::new(window_section),
-                        Box::new(rail_lock_indicators(locks, locks_height, theme)),
+                        Box::new(rail_lock_indicators(locks, locks_height, locks_base, theme)),
+                        Box::new(
+                            Rectangle::new()
+                                .width(Parent)
+                                .height(tray_height)
+                                .align_child(Center, Start)
+                                .translate(0.0, tray_top)
+                                .child(if tray_height > 0.0 {
+                                    tray::rail(
+                                        tray_items,
+                                        output,
+                                        tray_top + material_space::SM,
+                                        tray_height,
+                                        theme,
+                                    )
+                                } else {
+                                    Rectangle::new().width(0.0).height(0.0)
+                                }),
+                        ),
                     ])
                     .width(Parent)
                     .height(Parent),
@@ -933,7 +972,14 @@ fn workspace_button(workspace: &Workspace, theme: ThemeColors, active_progress: 
         })
 }
 
-fn active_window_area(theme: ThemeColors, rail_height: f32, title_span: f32) -> Rectangle {
+fn active_window_area(theme: ThemeColors, top: f32, title_span: f32) -> Rectangle {
+    let area = Rectangle::new()
+        .width(Parent)
+        .height(title_span)
+        .translate(0.0, top);
+    if title_span < material_space::XL {
+        return area;
+    }
     let window = ActiveWindow::current();
     let title = window
         .as_ref()
@@ -941,17 +987,7 @@ fn active_window_area(theme: ThemeColors, rail_height: f32, title_span: f32) -> 
         .filter(|title| !title.trim().is_empty())
         .unwrap_or("Desktop");
 
-    // Caelestia rotates a single title label by 90 degrees. Keep the label
-    // centered and use its clear vertical span to cap text without overlap.
-    let font_size = 17.0;
-    // Approximate Caelestia's pixel-based TextMetrics elision: reserve a little
-    // vertical breathing room, estimate average glyph width, and cap long
-    // titles so they do not dominate the rail.
-    let text_length = (title_span - 18.0).max(font_size);
-    let estimated_glyph_width = font_size * 0.68;
-    let max_chars = (text_length / estimated_glyph_width)
-        .floor()
-        .clamp(4.0, 40.0) as usize;
+    let title_width = title_span.min(480.0);
     let (previous_title, title_progress) = ActiveWindow::title_transition();
     let incoming_opacity = title_progress.clamp(0.0, 1.3);
     let outgoing_opacity = 1.0 - incoming_opacity;
@@ -962,73 +998,57 @@ fn active_window_area(theme: ThemeColors, rail_height: f32, title_span: f32) -> 
 
     if let Some(previous_title) = previous_title {
         if outgoing_opacity > 0.001 {
-            let previous_label = compact_window_label(&previous_title, max_chars);
             title_layers.push(Box::new(
                 Rectangle::new()
-                    .width(title_span)
+                    .width(title_width)
                     .height(48.0)
                     .fill(Color::TRANSPARENT)
                     .opacity(outgoing_opacity)
                     .align_child(Center, Center)
-                    .child(
-                        Text::new(previous_label)
-                            .font(UI_FONT)
-                            .size(font_size)
-                            .color(theme.accent),
-                    ),
+                    .child(window_title_text(
+                        &previous_title,
+                        title_width,
+                        theme.accent,
+                    )),
             ));
         }
     }
 
-    let title_label = compact_window_label(title, max_chars);
     title_layers.push(Box::new(
         Rectangle::new()
-            .width(title_span)
+            .width(title_width)
             .height(48.0)
             .fill(Color::TRANSPARENT)
             .opacity(incoming_opacity)
             .align_child(Center, Center)
-            .child(
-                Text::new(title_label)
-                    .font(UI_FONT)
-                    .size(font_size)
-                    .color(theme.accent),
-            ),
+            .child(window_title_text(title, title_width, theme.accent)),
     ));
 
     // Lay out both labels in one fixed slot, then rotate them together so
     // their crossfade cannot shift the vertical alignment of the title.
     let rotated_line = Rectangle::new()
-        .width(title_span)
+        .width(title_width)
         .height(48.0)
         .fill(Color::TRANSPARENT)
-        .child(Stack::new(title_layers).width(title_span).height(48.0))
+        .child(Stack::new(title_layers).width(title_width).height(48.0))
         .rotate(90.0);
 
-    Rectangle::new()
-        .width(Parent)
-        .height(rail_height)
-        .fill(Color::TRANSPARENT)
-        .clip()
-        .align_child(Center, Center)
-        .child(rotated_line)
+    area.clip().align_child(Center, Center).child(rotated_line)
 }
 
-fn compact_window_label(value: &str, max_chars: usize) -> String {
-    let value = value.trim();
-    let chars: Vec<char> = value.chars().collect();
-
-    if chars.len() <= max_chars {
-        return value.to_owned();
+fn window_title_text(title: &str, width: f32, color: Color) -> Text {
+    let style = |text: String| Text::new(text).font(UI_FONT).size(17.0).color(color);
+    let title = title.trim();
+    let fits = |text: &Text| matches!(text.width(), amane::Size::Fixed(size) if size <= width);
+    let text = style(title.to_owned());
+    if fits(&text) {
+        return text;
     }
 
-    let mut result: String = chars
-        .iter()
-        .take(max_chars.saturating_sub(3))
-        .copied()
-        .collect();
-    result.push_str("...");
-    result
+    // Measure prefixes in the actual font so proportional text stays centered.
+    let boundaries: Vec<_> = title.char_indices().map(|(index, _)| index).collect();
+    let end = boundaries.partition_point(|&index| fits(&style(format!("{}…", &title[..index]))));
+    style(format!("{}…", &title[..boundaries[end.saturating_sub(1)]]))
 }
 
 // --------------------------------------------------
@@ -1063,7 +1083,12 @@ fn battery_indicator(
     rail_icons::button(RailIconSlot::Battery, icon, charging, theme.accent)
 }
 
-fn rail_lock_indicators(locks: [(KeyLock, f32); 2], height: f32, theme: ThemeColors) -> Rectangle {
+fn rail_lock_indicators(
+    locks: [(KeyLock, f32); 2],
+    height: f32,
+    bottom: f32,
+    theme: ThemeColors,
+) -> Rectangle {
     let icons = locks
         .into_iter()
         .filter(|(_, opacity)| *opacity > 0.0)
@@ -1084,13 +1109,13 @@ fn rail_lock_indicators(locks: [(KeyLock, f32); 2], height: f32, theme: ThemeCol
         .collect();
     Rectangle::new()
         .width(Parent)
-        .height(Parent)
-        .align_child(Center, End)
+        .height(height)
+        .translate(0.0, bottom - height)
+        .align_child(Center, Start)
         .child(
             Rectangle::new()
                 .width(material::component::ICON_BUTTON)
                 .height(height)
-                .translate(0.0, -BOTTOM_SECTION_HEIGHT - LOCK_CLOCK_GAP)
                 .child(
                     Column::new(icons)
                         .width(Parent)

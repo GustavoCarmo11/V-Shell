@@ -13,6 +13,7 @@ pub const ICON_FONT: &str = "Material Symbols Rounded";
 pub const FONT_BODY: &str = "Roboto";
 
 pub mod icon {
+    pub const CHEVRON_RIGHT: &str = "\u{e5cc}";
     pub const CAPS_LOCK: &str = "\u{e318}";
     pub const NUM_LOCK: &str = "\u{e0bc}";
     pub const HOME: &str = "\u{e871}";

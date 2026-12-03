@@ -1,17 +1,19 @@
+use std::sync::Mutex;
+
 use amane::{
-    Apps, Center, Column, DesktopApp, Image, Key, Parent, Pointer, Rectangle, Row, ScrollArea,
-    Service, Stack, Start, Text, TextInput, Widget,
+    Animation, Apps, Center, Column, DesktopApp, Image, Key, Parent, Pointer, Rectangle, Row,
+    ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
     type_size as material_type,
 };
-use crate::motion::{Motion, PanelId, PanelMotionSample};
+use crate::motion::{Motion, PanelId, PanelMotionSample, Spring, SpringConfig};
 use crate::theme::ThemeColors;
 
 pub const PANEL_WIDTH: f32 = 640.0;
-pub const PANEL_HEIGHT: f32 = 516.0;
+const PANEL_HEIGHT: f32 = 516.0;
 // The Launcher touches the inner edge of the bottom frame so the shared SDF
 // joins it to the rail through the continuous bottom perimeter.
 pub const PANEL_BOTTOM_GAP: f32 = crate::BORDER_SIZE;
@@ -20,7 +22,8 @@ const SEARCH_HEIGHT: f32 = 42.0;
 const SEARCH_BACKGROUND_OPACITY: f32 = 0.50;
 const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
-const LIST_HEIGHT: f32 = PANEL_HEIGHT - PANEL_PADDING * 2.0 - SEARCH_HEIGHT - CONTENT_GAP;
+const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
+const LIST_HEIGHT: f32 = PANEL_HEIGHT - PANEL_CHROME_HEIGHT;
 const ROW_HEIGHT: f32 = 56.0;
 const ROW_GAP: f32 = material_space::XS;
 const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
@@ -31,6 +34,35 @@ const SCROLL_ID: &str = "v-shell-launcher-app-list";
 struct LauncherUiState {
     query: String,
     selected: usize,
+    height: Mutex<Option<Spring>>,
+    previous_rows: Vec<VisibleResult>,
+    filter_motion: Option<Animation<f32>>,
+}
+
+struct VisibleResult {
+    app: DesktopApp,
+    y: f32,
+    opacity: f32,
+}
+
+impl LauncherUiState {
+    fn filter_progress(&self) -> f32 {
+        self.filter_motion.as_ref().map_or(1.0, Animation::value)
+    }
+
+    fn result_appearance(&self, app: &DesktopApp, y: f32, progress: f32) -> (f32, f32) {
+        let previous = self.previous_rows.iter().find(|row| &row.app == app);
+        if progress >= 1.0 {
+            (y, 1.0)
+        } else if let Some(row) = previous {
+            (
+                row.y + (y - row.y) * progress,
+                row.opacity + (1.0 - row.opacity) * progress,
+            )
+        } else {
+            (y, progress)
+        }
+    }
 }
 
 impl Service for LauncherUiState {
@@ -48,7 +80,8 @@ impl LauncherState {
     pub fn open() {
         if !Self::is_open() {
             TextInput::set_text(SEARCH_ID, "");
-            Self::set_query(String::new());
+            *LauncherUiState::write() = LauncherUiState::default();
+            ScrollArea::set_offset(SCROLL_ID, 0.0);
         }
         crate::status_popouts::clear_wifi_focus();
         Motion::open(PanelId::Launcher);
@@ -78,13 +111,68 @@ impl LauncherState {
         (state.query.clone(), state.selected)
     }
 
+    pub fn height() -> f32 {
+        let state = LauncherUiState::read();
+        let count = Self::matching_count(&state.query);
+        let target = list_height(count) + PANEL_CHROME_HEIGHT;
+        let mut height = state
+            .height
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let spring =
+            height.get_or_insert_with(|| Spring::new(target, SpringConfig::panel_resize()));
+        spring.set_target(target);
+        let sample = spring.sample();
+        if !sample.settled {
+            amane::request_frame();
+        }
+        sample
+            .position
+            .clamp(PANEL_CHROME_HEIGHT + ROW_HEIGHT, PANEL_HEIGHT)
+    }
+
     fn set_query(query: String) {
         let mut state = LauncherUiState::write();
+        let old_needle = state.query.trim().to_lowercase();
+        let offset = ScrollArea::offset(SCROLL_ID);
+        let apps = Apps::read();
+        let first = (offset / ROW_PITCH).floor() as usize;
+        let visible = (LIST_HEIGHT / ROW_PITCH).ceil() as usize + 1;
+        let progress = state.filter_progress();
+        let mut snapshot: Vec<_> = apps
+            .list()
+            .iter()
+            .filter(|app| Self::matches(app, &old_needle))
+            .enumerate()
+            .skip(first)
+            .take(visible)
+            .map(|(index, app)| {
+                let (y, opacity) =
+                    state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
+                VisibleResult {
+                    app: app.clone(),
+                    y,
+                    opacity,
+                }
+            })
+            .collect();
+        if progress < 1.0 {
+            for row in state.previous_rows.drain(..) {
+                let opacity = row.opacity * (1.0 - progress);
+                if opacity > 0.02 && !Self::matches(&row.app, &old_needle) {
+                    snapshot.push(VisibleResult { opacity, ..row });
+                }
+            }
+        }
+        state.previous_rows = snapshot;
+        let mut motion = Animation::new(0.0)
+            .duration(material::motion::EFFECTS_FAST)
+            .easing(amane::Easing::Out);
+        motion.to(1.0);
+        state.filter_motion = Some(motion);
         state.query = query;
         state.selected = 0;
         drop(state);
-
-        // A new query starts at the top of its result set.
         ScrollArea::set_offset(SCROLL_ID, 0.0);
     }
 
@@ -140,11 +228,12 @@ impl LauncherState {
         let current_offset = ScrollArea::offset(SCROLL_ID);
         let item_top = selected as f32 * ROW_PITCH;
         let item_bottom = item_top + ROW_HEIGHT;
-        let viewport_bottom = current_offset + LIST_HEIGHT;
+        let viewport_height = Self::height() - PANEL_CHROME_HEIGHT;
+        let viewport_bottom = current_offset + viewport_height;
         let next_offset = if item_top < current_offset {
             item_top
         } else if item_bottom > viewport_bottom {
-            item_bottom - LIST_HEIGHT
+            item_bottom - viewport_height
         } else {
             current_offset
         };
@@ -184,83 +273,12 @@ impl LauncherState {
         }
     }
 
-    pub fn panel(theme: ThemeColors, build_app_list: bool) -> Rectangle {
-        let (query, selected) = Self::query_and_selected();
-        let app_list: Box<dyn Widget> = if build_app_list {
-            let needle = query.trim().to_lowercase();
-            let app_service = Apps::read();
-            let matching_count = app_service
-                .list()
-                .iter()
-                .filter(|app| Self::matches(app, &needle))
-                .count();
-
-            if matching_count == 0 {
-                let message = if query.trim().is_empty() {
-                    "Procurando aplicativos instalados..."
-                } else {
-                    "Nenhum aplicativo encontrado para essa busca."
-                };
-
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(LIST_HEIGHT)
-                        .align_child(Center, Center)
-                        .child(
-                            Text::new(message)
-                                .size(material::type_size::BODY_MEDIUM)
-                                .color(theme.muted),
-                        ),
-                )
-            } else {
-                // Only build rows inside the current viewport. The previous
-                // implementation recreated a widget and icon for every app on
-                // each animation frame; virtualization keeps this to ~8 rows.
-                let selected = selected.min(matching_count - 1);
-                let visible_rows = (LIST_HEIGHT / ROW_PITCH).ceil() as usize + 1;
-                let content_height = matching_count as f32 * ROW_PITCH - ROW_GAP;
-                let max_offset = (content_height - LIST_HEIGHT).max(0.0);
-                let offset = ScrollArea::offset(SCROLL_ID).clamp(0.0, max_offset);
-                let first_visible =
-                    ((offset / ROW_PITCH).floor() as usize).min(matching_count.saturating_sub(1));
-
-                // A full-height base gives ScrollArea the complete virtual
-                // content height; only visible row widgets are placed above it.
-                let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(content_height.max(LIST_HEIGHT)),
-                )];
-
-                for (index, app) in app_service
-                    .list()
-                    .iter()
-                    .filter(|app| Self::matches(app, &needle))
-                    .enumerate()
-                    .skip(first_visible)
-                    .take(visible_rows)
-                {
-                    layers.push(Box::new(
-                        app_row(app.clone(), theme, index == selected)
-                            .translate(0.0, index as f32 * ROW_PITCH),
-                    ));
-                }
-
-                Box::new(
-                    ScrollArea::new(
-                        SCROLL_ID,
-                        Stack::new(layers)
-                            .width(Parent)
-                            .height(content_height.max(LIST_HEIGHT)),
-                    )
-                    .width(Parent)
-                    .height(LIST_HEIGHT),
-                )
-            }
+    pub fn panel(theme: ThemeColors, build_app_list: bool, height: f32) -> Rectangle {
+        let viewport_height = height - PANEL_CHROME_HEIGHT;
+        let app_list = if build_app_list {
+            Self::results(theme, viewport_height)
         } else {
-            // Keep layout stable while the Launcher is hidden.
-            Box::new(Rectangle::new().width(Parent).height(LIST_HEIGHT))
+            Rectangle::new().width(Parent).height(viewport_height)
         };
 
         // Stack keeps the search background translucent without fading the text.
@@ -309,24 +327,101 @@ impl LauncherState {
         // edge to the bottom frame. This Rectangle only clips and arranges UI.
         Rectangle::new()
             .width(PANEL_WIDTH)
-            .height(PANEL_HEIGHT)
+            .height(height)
             .radius(material_shape::PANEL)
             .clip()
             .on_click(|_| {})
             .padding(PANEL_PADDING)
             .align_child(Start, Start)
             .child(
-                Column::new(vec![Box::new(search) as Box<dyn Widget>, app_list])
-                    .width(Parent)
-                    .height(Parent)
-                    .gap(CONTENT_GAP)
-                    .align(Start)
-                    .justify(Start),
+                Column::new(vec![
+                    Box::new(search) as Box<dyn Widget>,
+                    Box::new(app_list),
+                ])
+                .width(Parent)
+                .height(Parent)
+                .gap(CONTENT_GAP)
+                .align(Start)
+                .justify(Start),
             )
+    }
+    fn results(theme: ThemeColors, viewport: f32) -> Rectangle {
+        let state = LauncherUiState::read();
+        let apps = Apps::read();
+        let needle = state.query.trim().to_lowercase();
+        let matches: Vec<_> = apps
+            .list()
+            .iter()
+            .filter(|app| Self::matches(app, &needle))
+            .collect();
+        let count = matches.len();
+        let content_height = (count as f32 * ROW_PITCH - ROW_GAP).max(viewport);
+        let offset = ScrollArea::offset(SCROLL_ID).clamp(0.0, content_height - viewport);
+        let first = (offset / ROW_PITCH).floor() as usize;
+        let visible = (viewport / ROW_PITCH).ceil() as usize + 1;
+        let progress = state.filter_progress();
+        let selected = state.selected.min(count.saturating_sub(1));
+        let mut rows: Vec<Box<dyn Widget>> = Vec::new();
+        if count == 0 {
+            let message = if needle.is_empty() {
+                "Procurando aplicativos instalados..."
+            } else {
+                "Nenhum aplicativo encontrado para essa busca."
+            };
+            rows.push(Box::new(
+                Rectangle::new()
+                    .width(Parent)
+                    .height(ROW_HEIGHT)
+                    .opacity(progress)
+                    .align_child(Center, Center)
+                    .child(
+                        Text::new(message)
+                            .size(material_type::BODY_MEDIUM)
+                            .color(theme.muted),
+                    ),
+            ));
+        }
+        for (index, app) in matches.iter().enumerate().skip(first).take(visible) {
+            let (y, opacity) =
+                state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
+            rows.push(Box::new(
+                app_row((*app).clone(), theme, index == selected, true)
+                    .translate(0.0, y + offset)
+                    .opacity(opacity),
+            ));
+        }
+
+        let list = ScrollArea::new(
+            SCROLL_ID,
+            Stack::new(rows).width(Parent).height(content_height),
+        )
+        .width(Parent)
+        .height(viewport);
+        let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(list)];
+        if progress < 1.0 {
+            for row in &state.previous_rows {
+                if !Self::matches(&row.app, &needle) {
+                    layers.push(Box::new(
+                        app_row(row.app.clone(), theme, false, false)
+                            .translate(0.0, row.y)
+                            .opacity(row.opacity * (1.0 - progress)),
+                    ));
+                }
+            }
+        }
+        Rectangle::new()
+            .width(Parent)
+            .height(viewport)
+            .clip()
+            .child(Stack::new(layers).width(Parent).height(Parent))
     }
 }
 
-fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool) -> Rectangle {
+fn list_height(count: usize) -> f32 {
+    (count as f32 * ROW_PITCH - ROW_GAP).clamp(ROW_HEIGHT, LIST_HEIGHT)
+}
+
+fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool, interactive: bool) -> Rectangle {
     const ICON_SIZE: f32 = material::component::ICON_BUTTON;
     let name = compact_name(app.name(), 56);
     let description = app.description().map(str::to_owned);
@@ -403,20 +498,23 @@ fn app_row(app: DesktopApp, theme: ThemeColors, selected: bool) -> Rectangle {
                 .justify(Start),
         );
 
-    Rectangle::new()
+    let row = Rectangle::new()
         .width(Parent)
         .height(ROW_HEIGHT)
         .radius(material_shape::CONTROL)
-        .cursor(Pointer)
-        .on_click(move |_| {
-            launch_app.launch();
-            LauncherState::close();
-        })
         .child(
             Stack::new(vec![Box::new(background), Box::new(content)])
                 .width(Parent)
                 .height(Parent),
-        )
+        );
+    if interactive {
+        row.cursor(Pointer).on_click(move |_| {
+            launch_app.launch();
+            LauncherState::close();
+        })
+    } else {
+        row
+    }
 }
 
 fn compact_name(name: &str, max_chars: usize) -> String {

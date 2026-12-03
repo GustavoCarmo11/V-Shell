@@ -8,35 +8,12 @@ use amane::Service;
 
 const BAND_COUNT: usize = 32;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
-type RawFrame = [u8; BAND_COUNT];
-pub(super) type BandLevels = [f32; BAND_COUNT];
-
-struct Envelope {
-    from: BandLevels,
-    target: RawFrame,
-    started: Instant,
-}
-
-impl Envelope {
-    fn sample(&self, now: Instant) -> BandLevels {
-        let seconds = now.duration_since(self.started).as_secs_f32();
-        std::array::from_fn(|i| {
-            let target = f32::from(self.target[i]) / 100.0;
-            let tau = if target > self.from[i] { 0.035 } else { 0.115 };
-            let difference = (self.from[i] - target) * (-seconds / tau).exp();
-            if difference.abs() < 0.001 {
-                target
-            } else {
-                target + difference
-            }
-        })
-    }
-}
+pub(super) type BandLevels = [u8; BAND_COUNT];
 
 #[derive(Default)]
 struct SpectrumState {
     enabled: bool,
-    frame: Option<Envelope>,
+    frame: Option<BandLevels>,
 }
 
 impl Service for SpectrumState {
@@ -144,74 +121,26 @@ pub(super) fn set_enabled(enabled: bool) {
 }
 
 pub(super) fn snapshot() -> Option<BandLevels> {
-    let state = SpectrumState::read();
-    let envelope = state.frame.as_ref()?;
-    let bands = envelope.sample(Instant::now());
-    if bands
-        .iter()
-        .zip(envelope.target)
-        .any(|(value, target)| *value != f32::from(target) / 100.0)
-    {
-        amane::request_frame();
-    }
-    Some(bands)
+    SpectrumState::read().frame
 }
 
-fn publish(frame: Option<RawFrame>) {
+fn publish(frame: Option<BandLevels>) {
     let state = SpectrumState::read();
-    if !state.enabled || state.frame.as_ref().map(|frame| frame.target) == frame {
+    if !state.enabled || state.frame == frame {
         return;
     }
     drop(state);
     let mut state = SpectrumState::write();
     if state.enabled {
-        let now = Instant::now();
-        state.frame = frame.map(|target| Envelope {
-            from: state
-                .frame
-                .as_ref()
-                .map(|old| old.sample(now))
-                .unwrap_or([0.0; BAND_COUNT]),
-            target,
-            started: now,
-        });
+        state.frame = frame;
     }
 }
 
-fn parse_frame(line: &str) -> Option<RawFrame> {
+fn parse_frame(line: &str) -> Option<BandLevels> {
     let mut fields = line.trim().split_terminator(';');
     let mut frame = [0; BAND_COUNT];
     for band in &mut frame {
         *band = fields.next()?.trim().parse::<u8>().ok()?.min(100);
     }
     fields.next().is_none().then_some(frame)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn changing_band_retargets_continuously_and_decays_to_silence() {
-        let now = Instant::now();
-        let peak = Envelope {
-            from: [0.0; BAND_COUNT],
-            target: [100; BAND_COUNT],
-            started: now,
-        };
-        let change = now + Duration::from_millis(33);
-        let level = peak.sample(change);
-        assert!(level[0] > 0.0 && level[0] < 1.0);
-        let decay = Envelope {
-            from: level,
-            target: [0; BAND_COUNT],
-            started: change,
-        };
-        assert_eq!(decay.sample(change), level);
-        assert!(decay.sample(change + Duration::from_millis(33))[0] < level[0]);
-        assert_eq!(
-            decay.sample(change + Duration::from_secs(1)),
-            [0.0; BAND_COUNT]
-        );
-    }
 }

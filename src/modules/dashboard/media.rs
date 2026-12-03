@@ -517,31 +517,29 @@ fn polar_wave(spectrum: Option<&visualizer::BandLevels>) -> Path {
             .close();
     };
 
-    // Fold the spectrum into opposite quadrants so bass and treble both
-    // contribute on either side of the cover. Adjacent bands form one lobe.
-    let peaks = std::array::from_fn::<_, 16, _>(|i| {
-        let a = bands[2 * i];
-        let b = bands[2 * i + 1];
-        let rms = ((a * a + b * b) * 0.5).sqrt();
-        rms.sqrt()
-    });
-    let last = peaks.len() - 1;
-    let count = last * 4;
+    // Interpolate the radius and its angular derivative together. This keeps
+    // the contour tangent continuous while retaining the original band order.
+    let last = bands.len() - 1;
+    let count = last * 2;
     let step = std::f32::consts::TAU / count as f32;
-    let arc_handle = 4.0 / 3.0 * (step * 0.25).tan();
+    let radius = |index: usize| {
+        let band = index.min(count - index);
+        let level = |i| (f32::from(bands[i]) - 4.0).max(0.0) / 96.0;
+        let smooth =
+            0.6 * level(band) + 0.2 * (level(band.saturating_sub(1)) + level((band + 1).min(last)));
+        WAVE_RADIUS + smooth.powf(1.15) * WAVE_AMPLITUDE
+    };
     let point = |index: usize| {
-        let folded = index % (2 * last);
-        let band = folded.min(2 * last - folded);
-        let level =
-            0.6 * peaks[band] + 0.2 * (peaks[band.saturating_sub(1)] + peaks[(band + 1).min(last)]);
-        let radius = WAVE_RADIUS + level * WAVE_AMPLITUDE;
-        let (sin, cos) = (index as f32 * step).sin_cos();
-        let handle = radius * arc_handle;
+        let r = radius(index);
+        let before = radius((index + count - 1) % count);
+        let after = radius((index + 1) % count);
+        let slope = (after - before) * 0.5;
+        let (sin, cos) = (index as f32 * step - std::f32::consts::FRAC_PI_4).sin_cos();
         (
-            center + sin * radius,
-            center - cos * radius,
-            cos * handle,
-            sin * handle,
+            center + sin * r,
+            center - cos * r,
+            (cos * r * step + sin * slope) / 3.0,
+            (sin * r * step - cos * slope) / 3.0,
         )
     };
 
