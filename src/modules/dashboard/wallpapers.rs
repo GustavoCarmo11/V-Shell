@@ -9,7 +9,7 @@ use crate::material::{
     self, component, icon as material_icon, interaction, shape as material_shape,
     space as material_space, type_size as material_type,
 };
-use crate::theme::ThemeColors;
+use crate::theme::{ThemeColors, ThemeMode};
 use crate::wallpaper::{PreviewStatus, WallpaperService};
 
 const CONTENT_WIDTH: f32 = 896.0;
@@ -23,6 +23,7 @@ const SIDE_CARD_HEIGHT: f32 = 180.0;
 const SELECTED_CARD_WIDTH: f32 = 432.0;
 const SELECTED_CARD_HEIGHT: f32 = 280.0;
 const CARD_GAP: f32 = material_space::MD;
+const CAPTION_HEIGHT: f32 = 20.0;
 
 #[derive(Default)]
 struct WallpaperPickerState {
@@ -147,7 +148,7 @@ pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
     let gallery = if files.is_empty() {
         empty_view(theme)
     } else {
-        carousel(&files, position, active)
+        carousel(&files, position, active, theme.mode)
     };
     Rectangle::new()
         .width(CONTENT_WIDTH)
@@ -213,9 +214,13 @@ fn preview_actions(theme: ThemeColors, active: bool) -> Rectangle {
     )
 }
 
-fn carousel(files: &[PathBuf], position: f32, active: bool) -> Rectangle {
+fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> Rectangle {
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
     let pitch = (SIDE_CARD_WIDTH + SELECTED_CARD_WIDTH) / 2.0 + CARD_GAP;
+    let caption_color = match mode {
+        ThemeMode::Light => Color::BLACK,
+        ThemeMode::Dark => Color::WHITE,
+    };
     for slot in (position.floor() as i32 - 1)..=(position.ceil() as i32 + 1) {
         if files.len() <= 2 && !(0..files.len() as i32).contains(&slot) {
             continue;
@@ -230,6 +235,14 @@ fn carousel(files: &[PathBuf], position: f32, active: bool) -> Rectangle {
         let path = files[index].clone();
         let width = SIDE_CARD_WIDTH + prominence * (SELECTED_CARD_WIDTH - SIDE_CARD_WIDTH);
         let height = SIDE_CARD_HEIGHT + prominence * (SELECTED_CARD_HEIGHT - SIDE_CARD_HEIGHT);
+        let caption = Text::new(path.file_stem().unwrap_or_default().to_string_lossy())
+            .size(material_type::BODY_MEDIUM)
+            .color(caption_color);
+        let caption = match caption.width() {
+            amane::Size::Fixed(text_width) if text_width <= width => caption,
+            _ => caption.elide(),
+        };
+        let tile_height = height + material_space::XS + CAPTION_HEIGHT;
         // Hold the decode size fixed while only the displayed bounds change.
         let preview = crate::image_preview::thumbnail(
             Image::cover(&path),
@@ -240,12 +253,7 @@ fn carousel(files: &[PathBuf], position: f32, active: bool) -> Rectangle {
             .width(width)
             .height(height)
             .radius(material_shape::CARD)
-            .fill(preview)
-            .translate(
-                (CONTENT_WIDTH - width) * 0.5 + distance * pitch,
-                (CAROUSEL_HEIGHT - height) * 0.5,
-            )
-            .opacity(opacity);
+            .fill(preview);
         let card = if active {
             card.cursor(Pointer).on_click(move |button| {
                 if button != Button::Left || !super::wallpaper_picker_active() {
@@ -259,7 +267,30 @@ fn carousel(files: &[PathBuf], position: f32, active: bool) -> Rectangle {
         } else {
             card
         };
-        cards.push(Box::new(card));
+        cards.push(Box::new(
+            Rectangle::new()
+                .width(width)
+                .height(tile_height)
+                .translate(
+                    (CONTENT_WIDTH - width) * 0.5 + distance * pitch,
+                    (CAROUSEL_HEIGHT - tile_height) * 0.5,
+                )
+                .opacity(opacity)
+                .child(
+                    Column::new(vec![
+                        Box::new(card),
+                        Box::new(
+                            Rectangle::new()
+                                .width(Parent)
+                                .height(CAPTION_HEIGHT)
+                                .align_child(Center, Center)
+                                .child(caption),
+                        ),
+                    ])
+                    .width(Parent)
+                    .gap(material_space::XS),
+                ),
+        ));
     }
     Rectangle::new()
         .width(CONTENT_WIDTH)

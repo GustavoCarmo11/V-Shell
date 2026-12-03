@@ -1,13 +1,14 @@
-use image::imageops::FilterType;
+mod extract;
+
+use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ImageFormat, RgbImage};
 
 use material_color_utils::{hct::Hct, utils::color_utils::Argb};
 
 use std::{env, error::Error, fs, io, path::PathBuf, process};
 
-use image::DynamicImage;
-
 use material_color_utils::{
-    dynamic::variant::Variant, extract_image_colors, theme_from_color, MaterializedScheme,
+    dynamic::{color_spec::SpecVersion, variant::Variant},
+    theme_from_color, MaterializedScheme,
 };
 
 fn main() {
@@ -18,39 +19,27 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-
     let mut args = env::args_os().skip(1);
 
     // Primeiro argumento: wallpaper original.
-    let input = args
-        .next()
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Informe o caminho do wallpaper",
-            )
-        })?;
+    let input = args.next().map(PathBuf::from).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Informe o caminho do wallpaper",
+        )
+    })?;
 
     // Segundo argumento: arquivo de paleta.
-    let output = args
-        .next()
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Informe o caminho da paleta",
-            )
-        })?;
+    let output = args.next().map(PathBuf::from).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "Informe o caminho da paleta")
+    })?;
 
     // Terceiro argumento: imagem otimizada (opcional).
     let display_output = args.next().map(PathBuf::from);
 
     // Não permite argumentos extras.
     if args.next().is_some() {
-        return Err(
-            "Uso: color-worker <imagem> <paleta> [imagem-otimizada]".into()
-        );
+        return Err("Uso: color-worker <imagem> <paleta> [imagem-otimizada]".into());
     }
 
     if !input.is_file() {
@@ -87,36 +76,18 @@ fn run() -> Result<(), Box<dyn Error>> {
             display_image.height()
         );
 
-        println!(
-            "Optimized wallpaper saved: {}",
-            display_path.display()
-        );
+        println!("Optimized wallpaper saved: {}", display_path.display());
     }
-    // Reduz a imagem para acelerar a quantização.
-    // Mantém a proporção original.
-    let thumbnail = original.thumbnail(128, 128);
-    // Diagnóstico das cores candidatas.
-    let candidates = extract_image_colors(&thumbnail)
-        .quantize_max_colors(128)
-        .desired_colors(6)
-        .call();
-
-    println!("\nCores candidatas:");
-
-    for (index, color) in candidates.iter().enumerate() {
-        let hct = Hct::from_argb(*color);
-
-        println!(
-            "{}. {} | Hue: {:.1} | Chroma: {:.1} | Tone: {:.1}",
-            index + 1,
-            color.to_hex(),
-            hct.hue(),
-            hct.chroma(),
-            hct.tone()
-        );
-    }
-
-    println!();
+    // Caelestia scores a nearest-neighbor JPEG thumbnail. Keep it in memory.
+    let thumbnail = if original.width() > 128 || original.height() > 128 {
+        original.resize(128, 128, FilterType::Nearest)
+    } else {
+        original
+    };
+    let mut sample = Vec::new();
+    JpegEncoder::new_with_quality(&mut sample, 75).encode_image(&thumbnail.to_rgb8())?;
+    let thumbnail = image::load_from_memory_with_format(&sample, ImageFormat::Jpeg)?;
+    let pixels = thumbnail.to_rgb8();
     // --------------------------------------------------
     // WALLPAPER LIGHT / DARK DETECTION
     // --------------------------------------------------
@@ -124,22 +95,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Reduz a thumbnail para 1x1 utilizando Lanczos.
     let average_image = thumbnail.resize_exact(1, 1, FilterType::Lanczos3);
 
-    let pixel = average_image.to_rgb8().get_pixel(0, 0).0;
-
-    // Converte RGB para ARGB.
-    let average_argb = Argb(
-        0xFF00_0000 | ((pixel[0] as u32) << 16) | ((pixel[1] as u32) << 8) | (pixel[2] as u32),
-    );
+    let [r, g, b] = average_image.to_rgb8().get_pixel(0, 0).0;
+    let average_argb = Argb::from_rgb(r, g, b);
 
     // Calcula o Tone perceptual HCT.
     let average_hct = Hct::from_argb(average_argb);
-    // Seed acromática, preservando a luminosidade média.
-    let gray = (pixel[0] as u16 + pixel[1] as u16 + pixel[2] as u16) / 3;
-
-    let gray = gray as u32;
-
-    let neutral_seed = Argb(0xFF000000 | (gray << 16) | (gray << 8) | gray);
-
     let suggested_mode = if average_hct.tone() > 60.0 {
         "light"
     } else {
@@ -152,48 +112,32 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     println!("Thumbnail: {}x{}", thumbnail.width(), thumbnail.height());
 
-    // Gera um único tema Material You com as duas paletas.
-    // Analisa a intensidade cromática do wallpaper.
-    let colorfulness = calc_colourfulness(&thumbnail);
-
-    // Seleciona automaticamente a variante.
-
-    // --------------------------------------------------
-    // SOURCE COLOR SELECTION
-    // --------------------------------------------------
-
-    // Procura uma cor cromática representativa.
-    let selected_seed = candidates.iter().copied().find(|color| {
-        let hct = Hct::from_argb(*color);
-
-        hct.chroma() >= 15.0 && (5.0..=95.0).contains(&hct.tone())
-    });
-
-    // Escolhe a seed e a variante.
-    let (source_seed, variant, variant_name) = if colorfulness < 10.0 {
-        (neutral_seed, Variant::Neutral, "neutral")
-    } else if let Some(seed) = selected_seed {
-        if colorfulness < 20.0 {
-            (seed, Variant::Content, "content")
-        } else {
-            (seed, Variant::TonalSpot, "tonalspot")
-        }
+    let colorfulness = calc_colourfulness(&pixels);
+    let seed = extract::source_color(&pixels, average_argb);
+    let (variant, variant_name) = if colorfulness < 10.0 && seed.chroma() < 15.0 {
+        (Variant::Neutral, "neutral")
+    } else if colorfulness < 20.0 {
+        // Preserve small colored details on generally muted wallpapers.
+        (Variant::Content, "content")
     } else {
-        (neutral_seed, Variant::Neutral, "neutral")
+        (Variant::TonalSpot, "tonalspot")
     };
+    let source_seed = seed.to_argb();
 
-    println!("Colorfulness: {:.2}", colorfulness);
-    println!("Selected variant: {}", variant_name);
+    println!("Colorfulness: {colorfulness:.2}");
+    println!("Selected variant: {variant_name}");
     println!("Selected source: {}", source_seed.to_hex());
 
-    // Gera as duas paletas utilizando a seed escolhida.
-    let theme = theme_from_color(source_seed).variant(variant).call();
+    let theme = theme_from_color(source_seed)
+        .spec_version(SpecVersion::Spec2025)
+        .variant(variant)
+        .call();
 
     // Monta nosso formato simples de paleta.
     let mut content = String::new();
 
     // Informações da extração.
-    content.push_str("version=1\n");
+    content.push_str("version=2\n");
 
     content.push_str(&format!("source={}\n", source_seed.to_hex()));
 
@@ -206,10 +150,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     content.push_str(&format!("variant={}\n", variant_name));
 
     // Paleta Dark.
-    append_scheme(&mut content, "dark", &theme.schemes.dark);
+    append_scheme(&mut content, "dark", &theme.schemes.dark, variant);
 
     // Paleta Light.
-    append_scheme(&mut content, "light", &theme.schemes.light);
+    append_scheme(&mut content, "light", &theme.schemes.light, variant);
 
     // Cria o diretório de saída.
     if let Some(parent) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
@@ -228,14 +172,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn append_scheme(output: &mut String, name: &str, scheme: &MaterializedScheme) {
+fn append_scheme(output: &mut String, name: &str, scheme: &MaterializedScheme, variant: Variant) {
     let colors = [
         ("background", scheme.background),
         ("surface", scheme.surface),
         ("surface_container", scheme.surface_container),
         ("surface_container_high", scheme.surface_container_high),
-        ("surface_container_highest", scheme.surface_container_highest),
+        (
+            "surface_container_highest",
+            scheme.surface_container_highest,
+        ),
         ("surface_container_low", scheme.surface_container_low),
+        ("surface_container_lowest", scheme.surface_container_lowest),
         ("primary", scheme.primary),
         ("on_primary", scheme.on_primary),
         ("primary_container", scheme.primary_container),
@@ -252,13 +200,17 @@ fn append_scheme(output: &mut String, name: &str, scheme: &MaterializedScheme) {
     ];
 
     for (role, color) in colors {
+        let color = if variant == Variant::Neutral {
+            let hct = Hct::from_argb(color);
+            Hct::new(hct.hue(), (hct.chroma() - 15.0).max(0.0), hct.tone()).to_argb()
+        } else {
+            color
+        };
         output.push_str(&format!("{name}.{role}={}\n", color.to_hex()));
     }
 }
 
-fn calc_colourfulness(image: &DynamicImage) -> f64 {
-    let rgb = image.to_rgb8();
-
+fn calc_colourfulness(rgb: &RgbImage) -> f64 {
     let mut rg_diffs = Vec::new();
     let mut yb_diffs = Vec::new();
 

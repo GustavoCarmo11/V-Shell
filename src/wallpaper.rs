@@ -3,7 +3,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{OnceLock, mpsc},
+    sync::{Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -18,6 +18,8 @@ use crate::theme::Theme;
 
 const MAX_CACHE_ENTRIES: usize = 3;
 const CROSSFADE_DURATION: Duration = crate::material::motion::EFFECTS_SLOW;
+const PALETTE_VERSION: &str = "version=2";
+static PALETTE_PREPARATION: Mutex<()> = Mutex::new(());
 
 // --------------------------------------------------
 // WALLPAPER SERVICE
@@ -90,7 +92,30 @@ impl Service for WallpaperService {
         }
     }
 
-    fn listen() {}
+    fn listen() {
+        let Some(path) = Self::current() else {
+            return;
+        };
+        if cache_is_valid(&path)
+            && fs::read_to_string(cached_palette_path(&path))
+                .is_ok_and(|data| current_palette(&data))
+        {
+            return;
+        }
+
+        match prepare_palette(&path) {
+            Ok(contents) => {
+                let service = Self::read();
+                if service.current.as_ref() == Some(&path) {
+                    Theme::refresh_applied_palette(contents);
+                    if let Err(error) = persist_palette(&path) {
+                        eprintln!("Wallpaper: erro salvando a paleta ativa: {error}");
+                    }
+                }
+            }
+            Err(error) => eprintln!("Wallpaper: {error}"),
+        }
+    }
 }
 
 // --------------------------------------------------
@@ -531,6 +556,10 @@ fn cache_is_valid(original: &Path) -> bool {
         && cached_palette_path(original).is_file()
 }
 
+fn current_palette(contents: &str) -> bool {
+    contents.lines().next() == Some(PALETTE_VERSION)
+}
+
 // --------------------------------------------------
 // CACHE ACCESS TIME
 // --------------------------------------------------
@@ -621,71 +650,73 @@ fn prune_wallpaper_cache(protected: &[PathBuf]) {
 // --------------------------------------------------
 
 fn prepare_palette(original: &Path) -> Result<String, String> {
+    let _preparation = PALETTE_PREPARATION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let entry = wallpaper_cache_entry(original);
-
     fs::create_dir_all(&entry).map_err(|error| error.to_string())?;
 
     let display_file = optimized_wallpaper_path(original);
     let entry_palette = cached_palette_path(original);
-
-    // Reaproveita o cache quando a imagem original não mudou.
-    if cache_is_valid(original) {
-        println!("Wallpaper cache hit: {}", original.display());
-    } else {
-        println!("Wallpaper cache miss: processando {}", original.display());
-
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-
-        let worker = env::var_os("CAELESTIA_RS_COLOR_WORKER")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".cargo/bin/caelestia-color-worker"));
-
-        if !worker.is_file() {
-            return Err(format!(
-                "Worker não encontrado em {:?}. \
-                 Execute cargo install --path color-worker",
-                worker
-            ));
-        }
-
-        // O worker recebe:
-        // 1. Imagem original.
-        // 2. Paleta individual.
-        // 3. Imagem otimizada.
-        let signature = source_signature(original)?;
-        let output = Command::new("timeout")
-            .args(["--kill-after=2s", "30s"])
-            .arg(&worker)
-            .arg(original)
-            .arg(&entry_palette)
-            .arg(&display_file)
-            .output()
-            .map_err(|error| format!("Não foi possível executar o worker: {error}"))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Worker falhou.\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            ));
-        }
-
-        // Confirma que os arquivos foram gerados.
-        if !display_file.is_file() || !entry_palette.is_file() {
-            return Err("Worker terminou sem gerar todos os arquivos".into());
-        }
-
-        // Registra a assinatura somente após concluir o processamento.
-        if source_signature(original)? != signature {
-            return Err("A imagem mudou durante a preparação da prévia".into());
-        }
-        fs::write(entry.join("source.meta"), signature).map_err(|error| error.to_string())?;
+    let cached_display = cache_is_valid(original);
+    if cached_display
+        && let Ok(contents) = fs::read_to_string(&entry_palette)
+        && current_palette(&contents)
+    {
+        mark_cache_used(original);
+        return Ok(contents);
     }
 
+    let worker = env::var_os("CAELESTIA_RS_COLOR_WORKER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            home.join(".cargo/bin/caelestia-color-worker")
+        });
+    if !worker.is_file() {
+        return Err(format!(
+            "Worker não encontrado em {worker:?}. Execute cargo install --path color-worker"
+        ));
+    }
+
+    let signature = source_signature(original)?;
+    let staged_palette = entry.join("pending-palette.txt");
+    let mut command = Command::new("timeout");
+    command
+        .args(["--kill-after=2s", "30s"])
+        .arg(worker)
+        .arg(original)
+        .arg(&staged_palette);
+    // Reuse the existing display image during a palette-only upgrade.
+    if !cached_display {
+        command.arg(&display_file);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("Não foi possível executar o worker: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Worker falhou: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+
+    if !display_file.is_file() {
+        return Err("Worker terminou sem gerar a imagem otimizada".into());
+    }
+    let contents = fs::read_to_string(&staged_palette).map_err(|error| error.to_string())?;
+    if !current_palette(&contents) {
+        return Err(
+            "Versão antiga do extrator. Execute cargo install --path color-worker --force".into(),
+        );
+    }
+    if source_signature(original)? != signature {
+        return Err("A imagem mudou durante a preparação da prévia".into());
+    }
+    fs::rename(staged_palette, entry_palette).map_err(|error| error.to_string())?;
+    fs::write(entry.join("source.meta"), signature).map_err(|error| error.to_string())?;
     mark_cache_used(original);
-    fs::read_to_string(entry_palette).map_err(|error| error.to_string())
+    Ok(contents)
 }
 
 // --------------------------------------------------

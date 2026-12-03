@@ -159,8 +159,9 @@ pub mod opacity {
     const LAYER: f32 = 0.75;
     pub const WORKSPACES: f32 = LAYER;
     pub const STATUS_ICONS: f32 = LAYER;
-    pub const DASHBOARD_CARD: f32 = LAYER;
-    pub const DASHBOARD_CALENDAR: f32 = LAYER;
+    pub const DASHBOARD_CARD: f32 = 0.70;
+    pub const DASHBOARD_CALENDAR: f32 = DASHBOARD_CARD;
+    pub const DASHBOARD_MEDIA_CARD: f32 = LAYER;
 }
 
 #[allow(dead_code)] // Tokens are consumed as components adopt the shared motion system.

@@ -52,8 +52,8 @@ const NAVIGATION_ICON_SIZE: f32 = 24.0;
 const NAVIGATION_GAP: f32 = material_space::SM;
 const NAVIGATION_HEIGHT: f32 = DashboardTab::ALL.len() as f32 * NAVIGATION_ITEM_HEIGHT
     + (DashboardTab::ALL.len() - 1) as f32 * NAVIGATION_GAP;
-const DIVIDER_WIDTH: f32 = 1.0;
-const NAVIGATION_SLOT: f32 = NAVIGATION_WIDTH + DIVIDER_WIDTH + NAVIGATION_GAP * 2.0;
+const CONTENT_NAVIGATION_GAP: f32 = material_space::LG;
+const NAVIGATION_SLOT: f32 = NAVIGATION_WIDTH + CONTENT_NAVIGATION_GAP;
 const PANEL_PADDING: f32 = material_space::LG;
 // Damping ratio ~0.8 gives a short overshoot of about 1.5% of the travel.
 const PAGE_SPRING: SpringConfig = SpringConfig {
@@ -325,11 +325,6 @@ pub fn dashboard_panel(
     .align(Center)
     .justify(Center);
 
-    let divider = Rectangle::new()
-        .width(DIVIDER_WIDTH)
-        .height(content_height)
-        .fill(theme.divider);
-
     Rectangle::new()
         .width(animated_panel_width)
         .height(animated_panel_height)
@@ -337,16 +332,12 @@ pub fn dashboard_panel(
         .clip()
         .padding(PANEL_PADDING)
         .child(
-            Row::new(vec![
-                Box::new(content),
-                Box::new(divider),
-                Box::new(navigation),
-            ])
-            .width(Parent)
-            .height(Parent)
-            .gap(NAVIGATION_GAP)
-            .align(Center)
-            .justify(amane::Start),
+            Row::new(vec![Box::new(content), Box::new(navigation)])
+                .width(Parent)
+                .height(Parent)
+                .gap(CONTENT_NAVIGATION_GAP)
+                .align(Center)
+                .justify(amane::Start),
         )
 }
 

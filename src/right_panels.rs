@@ -15,8 +15,10 @@ use crate::motion::{Motion, PanelId};
 use crate::theme::ThemeColors;
 
 const POWER_BUTTON_SIZE: f32 = 48.0;
-const POWER_WIDTH: f32 = 104.0;
-const POWER_HEIGHT: f32 = 332.0;
+const POWER_WIDTH: f32 = 112.0;
+const POWER_HEIGHT: f32 = 348.0;
+const POWER_ICON_SIZE: f32 = component::ICON + space::XS;
+const POWER_SELECTED_RADIUS: f32 = shape::LARGE + space::XS;
 
 const POWER_ACTIONS: [PowerAction; 4] = [
     PowerAction {
@@ -451,7 +453,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
         .enumerate()
         .map(|(index, action)| {
             let progress = interaction::selection(action.key, index == focused);
-            let radius = f32::blend(shape::SMALL, POWER_BUTTON_SIZE * 0.5, progress);
+            let radius = f32::blend(shape::SMALL, POWER_SELECTED_RADIUS, progress);
             let button = Rectangle::new()
                 .width(Parent)
                 .height(Parent)
@@ -464,7 +466,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
                 .align_child(Center, Center)
                 .child(material::icon(
                     action.glyph,
-                    component::ICON,
+                    POWER_ICON_SIZE,
                     Color::blend(theme.text, theme.active_text, progress),
                 ));
             Box::new(interaction::action(

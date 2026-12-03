@@ -18,7 +18,7 @@ use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
     type_size as material_type,
 };
-use crate::theme::ThemeColors;
+use crate::theme::{SurfaceLayer, ThemeColors};
 
 use super::{
     playback::{Playback, Track},
@@ -405,7 +405,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
         .width(PLAYER_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(super::card_surface(theme))
+        .fill(theme.surface(SurfaceLayer::DashboardMediaCard))
         .padding(material_space::LG)
         .child(
             Column::new(vec![Box::new(art), Box::new(details)])
@@ -486,16 +486,7 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
         .width(EMPTY_WIDTH)
         .height(EMPTY_HEIGHT)
         .align_child(Center, Center)
-        .child(
-            Rectangle::new()
-                .width(520.0)
-                .height(272.0)
-                .radius(material_shape::PANEL)
-                .fill(super::card_surface(theme))
-                .padding(material_space::XL)
-                .align_child(Center, Center)
-                .child(message),
-        )
+        .child(message)
 }
 
 fn artwork_view(
@@ -803,7 +794,7 @@ fn lyrics_panel(
         .width(LYRICS_WIDTH)
         .height(CONTENT_HEIGHT)
         .radius(material_shape::CARD)
-        .fill(super::card_surface(theme))
+        .fill(theme.surface(SurfaceLayer::DashboardMediaCard))
         .padding(material_space::LG)
         .child(
             Column::new(vec![

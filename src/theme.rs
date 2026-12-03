@@ -21,6 +21,7 @@ pub enum SurfaceLayer {
     StatusIcons,
     DashboardCard,
     DashboardCalendar,
+    DashboardMediaCard,
 }
 
 // --------------------------------------------------
@@ -125,6 +126,9 @@ impl ThemeColors {
             SurfaceLayer::StatusIcons => (self.workspace_group_surface, opacity::STATUS_ICONS),
             SurfaceLayer::DashboardCard => (self.button_surface, opacity::DASHBOARD_CARD),
             SurfaceLayer::DashboardCalendar => (self.button_surface, opacity::DASHBOARD_CALENDAR),
+            SurfaceLayer::DashboardMediaCard => {
+                (self.button_surface, opacity::DASHBOARD_MEDIA_CARD)
+            }
         };
         Color::rgba(
             color.red(),
@@ -413,6 +417,15 @@ impl Theme {
             theme.mode = preview.previous_mode;
             theme.animate_to(colors, WALLPAPER_TRANSITION_DURATION);
         }
+    }
+
+    pub fn refresh_applied_palette(contents: String) {
+        let mut theme = Self::write();
+        if theme.preview.is_none() {
+            let colors = ThemeColors::from_palette(theme.mode, &contents);
+            theme.animate_to(colors, WALLPAPER_TRANSITION_DURATION);
+        }
+        theme.applied_palette = contents;
     }
 }
 

@@ -30,7 +30,7 @@ amane dev             # build, run, and rebuild when Rust sources change
 amane compile         # build without starting the shell
 ```
 
-After Amane generates the root manifest, run `cargo fmt`, `cargo fmt --check`, or `cargo test --manifest-path Cargo.toml`. Install the worker with `cargo install --path color-worker`. Do not commit ignored root manifests.
+After Amane generates the root manifest, run `cargo fmt`, `cargo fmt --check`, or `cargo test --manifest-path Cargo.toml`. Install or update the worker with `cargo install --path color-worker --force`. Run `cargo test --manifest-path color-worker/Cargo.toml` for color extraction tests. Do not commit ignored root manifests.
 
 ## Code Style and Naming
 
@@ -40,7 +40,7 @@ Follow `rustfmt` defaults. Use `snake_case` for functions, modules and files; `U
 
 Pass external values as `Command` arguments and set timeouts. Validate wallpaper paths and MPRIS URLs; cap downloads. Online lyric lookup sends track title, artist and album metadata to the selected service. Do not commit secrets or generated manifests, and preserve XDG paths and user data.
 
-Tests use Rust's built-in `#[test]` framework. Add focused tests beside the logic, particularly for motion math, parsers and state transitions. Existing tests cover motion; the worker has no dedicated tests. No coverage threshold is defined.
+Tests use Rust's built-in `#[test]` framework. Add focused tests beside the logic, particularly for motion math, parsers and state transitions. Existing tests cover motion and wallpaper color selection. No coverage threshold is defined.
 
 ## Commits and Pull Requests
 
