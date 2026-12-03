@@ -29,6 +29,7 @@ const COVER_SIZE: f32 = 290.0;
 const COVER_DIAMETER: f32 = 208.0;
 const SPECTRUM_INNER_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const SPECTRUM_OUTER_RADIUS: f32 = COVER_SIZE * 0.5 - material_space::XS;
+const SPECTRUM_BAR_WIDTH: f32 = 6.0;
 const PLAYER_WIDTH: f32 = 448.0;
 const LYRICS_WIDTH: f32 = 416.0;
 const COLUMN_GAP: f32 = material_space::LG;
@@ -237,7 +238,7 @@ pub(super) fn disable() {
     });
     Playback::enable(false);
     set_enabled(false);
-    visualizer::set_enabled(false);
+    visualizer::clear();
 }
 
 struct PlayerSnapshot {
@@ -276,7 +277,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
 
     let Some(player) = snapshot else {
         set_enabled(true);
-        visualizer::set_enabled(false);
+        visualizer::clear();
         return no_player_view(theme);
     };
 
@@ -303,7 +304,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     drop(extras);
 
     let spectrum = visualizer::snapshot();
-    let art = artwork_view(theme, artwork_path, spectrum.as_ref());
+    let art = artwork_view(theme, artwork_path, spectrum);
     let inner_details_width = PLAYER_WIDTH - 2.0 * material_space::LG;
     let progress_bar = seek_bar(
         inner_details_width,
@@ -500,12 +501,8 @@ fn no_player_view(theme: ThemeColors) -> Rectangle {
 fn artwork_view(
     theme: ThemeColors,
     artwork: Option<PathBuf>,
-    spectrum: Option<&visualizer::BandLevels>,
+    spectrum: Option<(visualizer::BandLevels, f32)>,
 ) -> Rectangle {
-    let visualizer_canvas = Canvas::new()
-        .width(COVER_SIZE)
-        .height(COVER_SIZE)
-        .shapes(spectrum_shapes(theme, spectrum));
     let disc = Rectangle::new()
         .width(COVER_DIAMETER)
         .height(COVER_DIAMETER)
@@ -535,7 +532,26 @@ fn artwork_view(
         .align_child(Center, Center)
         .child(cover);
 
-    let layers: Vec<Box<dyn Widget>> = vec![Box::new(visualizer_canvas), Box::new(cover_center)];
+    let mut layers: Vec<Box<dyn Widget>> = Vec::new();
+    if let Some((bands, gain)) = spectrum {
+        let accent = theme.accent;
+        let color = Color::rgba(
+            accent.red(),
+            accent.green(),
+            accent.blue(),
+            (f32::from(accent.alpha()) * gain).round() as u8,
+        );
+        let bars = spectrum_bars(&bands, gain)
+            .stroke(SPECTRUM_BAR_WIDTH, color)
+            .cap(Cap::Round);
+        layers.push(Box::new(
+            Canvas::new()
+                .width(COVER_SIZE)
+                .height(COVER_SIZE)
+                .shapes(vec![Box::new(bars)]),
+        ));
+    }
+    layers.push(Box::new(cover_center));
 
     Rectangle::new()
         .width(COVER_SIZE)
@@ -543,21 +559,10 @@ fn artwork_view(
         .child(Stack::new(layers).width(Parent).height(Parent))
 }
 
-fn spectrum_shapes(
-    theme: ThemeColors,
-    spectrum: Option<&visualizer::BandLevels>,
-) -> Vec<Box<dyn Shape>> {
+fn spectrum_bars(bands: &visualizer::BandLevels, gain: f32) -> Path {
     let center = COVER_SIZE * 0.5;
-    let guide = Path::new()
-        .arc(center, center, SPECTRUM_OUTER_RADIUS, 0.0, 360.0)
-        .stroke(1.0, theme.divider);
-    let mut shapes: Vec<Box<dyn Shape>> = vec![Box::new(guide)];
-    let Some(bands) = spectrum else {
-        return shapes;
-    };
-
     let angle_step = std::f32::consts::TAU / bands.len() as f32;
-    let travel = SPECTRUM_OUTER_RADIUS - SPECTRUM_INNER_RADIUS - material_space::XS;
+    let travel = (SPECTRUM_OUTER_RADIUS - SPECTRUM_INNER_RADIUS - material_space::XS) * gain;
     let mut bars = Path::new();
     for (index, level) in bands
         .iter()
@@ -575,8 +580,7 @@ fn spectrum_shapes(
             )
             .line_to(center + sin * radius, center - cos * radius);
     }
-    shapes.push(Box::new(bars.stroke(4.5, theme.accent).cap(Cap::Round)));
-    shapes
+    bars
 }
 
 fn seek_bar(

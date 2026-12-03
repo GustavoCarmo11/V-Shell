@@ -4,29 +4,46 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use amane::Service;
+use amane::{Animation, Easing, Service};
 
 const BAND_COUNT: usize = 48;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) type BandLevels = [u8; BAND_COUNT];
 
-#[derive(Default)]
 struct SpectrumState {
     enabled: bool,
+    run: u64,
     frame: Option<BandLevels>,
+    gain: Animation<f32>,
+}
+
+impl SpectrumState {
+    fn set_enabled(&mut self, enabled: bool) {
+        if enabled && self.gain.value() <= 0.0 {
+            self.frame = None;
+        }
+        self.enabled = enabled;
+        self.run = self.run.wrapping_add(1);
+        self.gain.to(if enabled { 1.0 } else { 0.0 });
+    }
 }
 
 impl Service for SpectrumState {
     fn new() -> Self {
-        Self::default()
+        Self {
+            enabled: false,
+            run: 0,
+            frame: None,
+            gain: spectrum_gain(),
+        }
     }
 
     fn listen() {
         loop {
-            if !Self::read().enabled {
+            let Some(run) = active_run() else {
                 thread::sleep(Duration::from_millis(400));
                 continue;
-            }
+            };
 
             if let Ok(mut child) = Command::new("cava")
                 .args(["-p", "/dev/stdin"])
@@ -35,19 +52,30 @@ impl Service for SpectrumState {
                 .stderr(Stdio::null())
                 .spawn()
             {
-                capture(&mut child);
+                capture(&mut child, run);
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            publish(None);
-            if Self::read().enabled {
+            publish(run, None);
+            if active_run() == Some(run) {
                 thread::sleep(FRAME_TIMEOUT);
             }
         }
     }
 }
 
-fn capture(child: &mut Child) {
+fn spectrum_gain() -> Animation<f32> {
+    Animation::new(0.0)
+        .duration(crate::material::motion::SPATIAL_DEFAULT)
+        .easing(Easing::InOut)
+}
+
+fn active_run() -> Option<u64> {
+    let state = SpectrumState::read();
+    state.enabled.then_some(state.run)
+}
+
+fn capture(child: &mut Child, run: u64) {
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return;
     };
@@ -70,11 +98,11 @@ fn capture(child: &mut Child) {
         });
 
         let mut last_frame = Instant::now();
-        while SpectrumState::read().enabled && last_frame.elapsed() < FRAME_TIMEOUT {
+        while active_run() == Some(run) && last_frame.elapsed() < FRAME_TIMEOUT {
             match receive.recv_timeout(Duration::from_millis(200)) {
                 Ok(frame) => {
                     last_frame = Instant::now();
-                    publish(Some(frame));
+                    publish(run, Some(frame));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -108,28 +136,40 @@ frame_delimiter = 10
 }
 
 pub(super) fn set_enabled(enabled: bool) {
-    let current = SpectrumState::read().enabled;
-    if current != enabled {
-        let mut state = SpectrumState::write();
-        state.enabled = enabled;
-        if !enabled {
-            state.frame = None;
-        }
+    if SpectrumState::read().enabled == enabled {
+        return;
     }
+    SpectrumState::write().set_enabled(enabled);
 }
 
-pub(super) fn snapshot() -> Option<BandLevels> {
-    SpectrumState::read().frame
-}
-
-fn publish(frame: Option<BandLevels>) {
+pub(super) fn clear() {
     let state = SpectrumState::read();
-    if !state.enabled || state.frame == frame {
+    if !state.enabled && state.frame.is_none() {
         return;
     }
     drop(state);
     let mut state = SpectrumState::write();
-    if state.enabled {
+    state.enabled = false;
+    state.run = state.run.wrapping_add(1);
+    state.frame = None;
+    state.gain = spectrum_gain();
+}
+
+pub(super) fn snapshot() -> Option<(BandLevels, f32)> {
+    let state = SpectrumState::read();
+    let frame = state.frame?;
+    let gain = state.gain.value();
+    (gain > 0.0).then_some((frame, gain))
+}
+
+fn publish(run: u64, frame: Option<BandLevels>) {
+    let state = SpectrumState::read();
+    if !state.enabled || state.run != run || state.frame == frame {
+        return;
+    }
+    drop(state);
+    let mut state = SpectrumState::write();
+    if state.enabled && state.run == run {
         state.frame = frame;
     }
 }
@@ -141,4 +181,27 @@ fn parse_frame(line: &str) -> Option<BandLevels> {
         *band = fields.next()?.trim().parse::<u8>().ok()?.min(100);
     }
     fields.next().is_none().then_some(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pausing_invalidates_the_capture_but_keeps_its_last_frame_for_the_release() {
+        let frame = [24; BAND_COUNT];
+        let mut spectrum = SpectrumState {
+            enabled: true,
+            run: 3,
+            frame: Some(frame),
+            gain: Animation::new(1.0)
+                .duration(crate::material::motion::SPATIAL_DEFAULT)
+                .easing(Easing::InOut),
+        };
+
+        spectrum.set_enabled(false);
+        assert!(!spectrum.enabled);
+        assert_ne!(spectrum.run, 3);
+        assert_eq!(spectrum.frame, Some(frame));
+    }
 }

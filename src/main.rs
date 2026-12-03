@@ -769,7 +769,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
         };
     let free_top = workspace_bottom + material_space::MD;
     let title_span = (tray_top - material_space::MD - free_top).max(0.0);
-    let window_section = active_window_area(theme, free_top, title_span);
+    let window_section = active_window_area(theme, free_top, title_span, rail_content_height * 0.5);
 
     // A shared surface groups the bottom actions; each icon itself stays
     // transparent and uses the high-contrast on-surface color.
@@ -972,7 +972,12 @@ fn workspace_button(workspace: &Workspace, theme: ThemeColors, active_progress: 
         })
 }
 
-fn active_window_area(theme: ThemeColors, top: f32, title_span: f32) -> Rectangle {
+fn active_window_area(
+    theme: ThemeColors,
+    top: f32,
+    title_span: f32,
+    rail_center: f32,
+) -> Rectangle {
     let area = Rectangle::new()
         .width(Parent)
         .height(title_span)
@@ -987,53 +992,47 @@ fn active_window_area(theme: ThemeColors, top: f32, title_span: f32) -> Rectangl
         .filter(|title| !title.trim().is_empty())
         .unwrap_or("Desktop");
 
-    let title_width = title_span.min(480.0);
+    let max_width = title_span.min(480.0);
     let (previous_title, title_progress) = ActiveWindow::title_transition();
     let incoming_opacity = title_progress.clamp(0.0, 1.0);
     let outgoing_opacity = 1.0 - incoming_opacity;
 
-    // Crossfade the old and new labels in the same fixed layout slot. The
-    // transition is short, so rapid focus changes do not leave stale text.
-    let mut title_layers: Vec<Box<dyn Widget>> = Vec::new();
-
-    if let Some(previous_title) = previous_title {
-        if outgoing_opacity > 0.001 {
-            title_layers.push(Box::new(
-                Rectangle::new()
-                    .width(title_width)
-                    .height(48.0)
-                    .fill(Color::TRANSPARENT)
-                    .opacity(outgoing_opacity)
-                    .align_child(Center, Center)
-                    .child(window_title_text(
-                        &previous_title,
-                        title_width,
-                        theme.accent,
-                    )),
-            ));
-        }
-    }
-
-    title_layers.push(Box::new(
-        Rectangle::new()
-            .width(title_width)
-            .height(48.0)
-            .fill(Color::TRANSPARENT)
-            .opacity(incoming_opacity)
+    let title_layer = |label: &str, opacity: f32| {
+        let text = window_title_text(label, max_width, theme.accent);
+        let width = match text.width() {
+            amane::Size::Fixed(width) => width.min(max_width),
+            _ => max_width,
+        };
+        let offset = window_title_offset(top, title_span, rail_center, width);
+        let line = Rectangle::new()
+            .width(width)
+            .height(text.height())
             .align_child(Center, Center)
-            .child(window_title_text(title, title_width, theme.accent)),
-    ));
+            .child(text)
+            .rotate(90.0);
+        Rectangle::new()
+            .width(Parent)
+            .height(width)
+            .align_child(Center, Center)
+            .translate(0.0, offset)
+            .opacity(opacity)
+            .child(line)
+    };
+    let mut title_layers: Vec<Box<dyn Widget>> = Vec::new();
+    if let Some(previous_title) = previous_title
+        && outgoing_opacity > 0.001
+    {
+        title_layers.push(Box::new(title_layer(&previous_title, outgoing_opacity)));
+    }
+    title_layers.push(Box::new(title_layer(title, incoming_opacity)));
 
-    // Lay out both labels in one fixed slot, then rotate them together so
-    // their crossfade cannot shift the vertical alignment of the title.
-    let rotated_line = Rectangle::new()
-        .width(title_width)
-        .height(48.0)
-        .fill(Color::TRANSPARENT)
-        .child(Stack::new(title_layers).width(title_width).height(48.0))
-        .rotate(90.0);
+    area.clip()
+        .child(Stack::new(title_layers).width(Parent).height(Parent))
+}
 
-    area.clip().align_child(Center, Center).child(rotated_line)
+fn window_title_offset(top: f32, free_height: f32, rail_center: f32, width: f32) -> f32 {
+    // Center the rendered label on the rail and move it only when it hits either end.
+    (rail_center - top - width * 0.5).clamp(0.0, (free_height - width).max(0.0))
 }
 
 fn window_title_text(title: &str, width: f32, color: Color) -> Text {
@@ -1190,4 +1189,21 @@ fn status_button(
     section: StatusSection,
 ) -> Rectangle {
     status_trigger(section, rail_icons::button(slot, icon, false, theme.accent))
+}
+
+#[cfg(test)]
+mod rail_title_tests {
+    use super::window_title_offset;
+
+    #[test]
+    fn title_prefers_the_rail_center_in_an_asymmetric_gap() {
+        assert_eq!(window_title_offset(120.0, 620.0, 500.0, 180.0), 290.0);
+        assert_eq!(window_title_offset(200.0, 560.0, 500.0, 180.0), 210.0);
+    }
+
+    #[test]
+    fn title_only_moves_far_enough_to_clear_the_nearest_end() {
+        assert_eq!(window_title_offset(430.0, 380.0, 500.0, 180.0), 0.0);
+        assert_eq!(window_title_offset(80.0, 500.0, 500.0, 200.0), 300.0);
+    }
 }
