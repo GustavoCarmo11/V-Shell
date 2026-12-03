@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
 use amane::{
-    Center, Color, Column, Image, Key, Parent, Pointer, Rectangle, Row, Service, SpaceBetween,
-    Stack, Start, Text, Widget,
+    Center, Color, Column, Image, Key, Parent, Pointer, Rectangle, Service, Stack, Text, Widget,
 };
 
 use crate::material::{
@@ -13,13 +12,12 @@ use crate::motion::{Spring, SpringConfig};
 use crate::theme::ThemeColors;
 use crate::wallpaper::WallpaperService;
 
-const CONTENT_WIDTH: f32 = 784.0;
-const CONTENT_HEIGHT: f32 = 360.0;
-const HEADER_HEIGHT: f32 = 80.0;
-const SIDE_CARD_WIDTH: f32 = 156.0;
-const SIDE_CARD_HEIGHT: f32 = 158.0;
-const SELECTED_CARD_WIDTH: f32 = 376.0;
-const SELECTED_CARD_HEIGHT: f32 = 232.0;
+const CONTENT_WIDTH: f32 = 896.0;
+const CONTENT_HEIGHT: f32 = 392.0;
+const SIDE_CARD_WIDTH: f32 = 192.0;
+const SIDE_CARD_HEIGHT: f32 = 180.0;
+const SELECTED_CARD_WIDTH: f32 = 432.0;
+const SELECTED_CARD_HEIGHT: f32 = 280.0;
 const CARD_GAP: f32 = material_space::MD;
 
 #[derive(Default)]
@@ -108,71 +106,10 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
             }
             sample.position
         });
-    let header = header(&files, index, theme);
-    let carousel = carousel(&files, position, theme);
-    Rectangle::new()
-        .width(CONTENT_WIDTH)
-        .height(CONTENT_HEIGHT)
-        .child(
-            Column::new(vec![Box::new(header), Box::new(carousel)])
-                .width(Parent)
-                .height(Parent)
-                .gap(material_space::MD),
-        )
+    carousel(&files, position)
 }
 
-fn header(files: &[PathBuf], selected_index: usize, theme: ThemeColors) -> Rectangle {
-    let directory = WallpaperService::directory();
-    let directory_label = if let Ok(home) = std::env::var("HOME") {
-        directory
-            .strip_prefix(&home)
-            .map(|relative| format!("~/{}", relative.display()))
-            .unwrap_or_else(|_| directory.display().to_string())
-    } else {
-        directory.display().to_string()
-    };
-
-    let title = Column::new(vec![
-        Box::new(
-            Text::new("Papéis de parede")
-                .size(material_type::HEADLINE_SMALL)
-                .color(theme.text),
-        ),
-        Box::new(
-            Text::new(directory_label)
-                .size(material_type::BODY_SMALL)
-                .color(theme.muted)
-                .elide(),
-        ),
-    ])
-    .width(Parent)
-    .align(Start)
-    .gap(material_space::XS)
-    .justify(Center);
-
-    let counter = Text::new(format!("{:02} / {:02}", selected_index + 1, files.len()))
-        .size(material::type_size::LABEL_MEDIUM)
-        .color(theme.muted);
-
-    Rectangle::new()
-        .width(CONTENT_WIDTH)
-        .height(HEADER_HEIGHT)
-        .radius(material_shape::CARD)
-        .fill(super::card_surface(theme))
-        .padding(material_space::LG)
-        .child(
-            Row::new(vec![Box::new(title), Box::new(counter)])
-                .width(Parent)
-                .height(Parent)
-                .gap(material_space::MD)
-                .align(Center)
-                .justify(SpaceBetween),
-        )
-}
-
-fn carousel(files: &[PathBuf], position: f32, theme: ThemeColors) -> Rectangle {
-    const HEIGHT: f32 = CONTENT_HEIGHT - HEADER_HEIGHT - material_space::MD;
-    let current = WallpaperService::current();
+fn carousel(files: &[PathBuf], position: f32) -> Rectangle {
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
     let pitch = (SIDE_CARD_WIDTH + SELECTED_CARD_WIDTH) / 2.0 + CARD_GAP;
     for slot in (position.floor() as i32 - 1)..=(position.ceil() as i32 + 1) {
@@ -195,7 +132,7 @@ fn carousel(files: &[PathBuf], position: f32, theme: ThemeColors) -> Rectangle {
             SELECTED_CARD_WIDTH,
             SELECTED_CARD_HEIGHT,
         );
-        let mut card = Rectangle::new()
+        let card = Rectangle::new()
             .width(width)
             .height(height)
             .radius(material_shape::CARD)
@@ -203,12 +140,9 @@ fn carousel(files: &[PathBuf], position: f32, theme: ThemeColors) -> Rectangle {
             .cursor(Pointer)
             .translate(
                 (CONTENT_WIDTH - width) * 0.5 + distance * pitch,
-                (HEIGHT - height) * 0.5,
+                (CONTENT_HEIGHT - height) * 0.5,
             )
             .opacity(opacity);
-        if current.as_ref() == Some(&path) {
-            card = card.border(2.0, theme.accent);
-        }
         cards.push(Box::new(card.on_click(move |_| {
             let library = WallpaperService::wallpapers();
             if library.get(index) == Some(&path) {
@@ -219,7 +153,7 @@ fn carousel(files: &[PathBuf], position: f32, theme: ThemeColors) -> Rectangle {
     }
     Rectangle::new()
         .width(CONTENT_WIDTH)
-        .height(HEIGHT)
+        .height(CONTENT_HEIGHT)
         .clip()
         .child(Stack::new(cards).width(Parent).height(Parent))
 }
@@ -236,7 +170,7 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
                 Box::new(material_icon(material::icon::WALLPAPER, 44.0, theme.muted)),
                 Box::new(
                     Text::new("Nenhum papel de parede")
-                        .size(material::type_size::TITLE_MEDIUM)
+                        .size(material_type::TITLE_MEDIUM)
                         .color(theme.text),
                 ),
                 Box::new(

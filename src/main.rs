@@ -48,6 +48,8 @@ use workspace_motion::WorkspaceMotion;
 const RAIL_WIDTH: f32 = 60.0;
 const UI_FONT: &str = material::FONT_BODY;
 const WORKSPACE_INDICATOR_SIZE: f32 = 44.0;
+const WORKSPACE_PILL_HEIGHT: f32 = 23.0;
+const WORKSPACE_ACTIVE_EXTRA_HEIGHT: f32 = 10.0;
 // Spacing between adjacent workspace pills, in logical pixels.
 const WORKSPACE_GAP: f32 = material_space::SM;
 // Extra vertical room belongs to the outer background only, not between icons.
@@ -622,9 +624,9 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     let regular_target_height = if workspace_count == 0 {
         WORKSPACE_INDICATOR_SIZE
     } else {
-        workspace_count as f32 * 25.0
+        workspace_count as f32 * WORKSPACE_PILL_HEIGHT
             + workspace_count.saturating_sub(1) as f32 * WORKSPACE_GAP
-            + 7.0
+            + WORKSPACE_ACTIVE_EXTRA_HEIGHT * u8::from(active_workspace_id.is_some()) as f32
     };
 
     let workspace_group_target_height = regular_target_height + WORKSPACE_GROUP_VERTICAL_PADDING;
@@ -656,7 +658,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     } else {
         workspace_progresses
             .iter()
-            .map(|progress| 25.0 + 7.0 * progress.clamp(-0.10, 1.10))
+            .map(|progress| workspace_pill_height(*progress))
             .sum::<f32>()
             + workspace_count.saturating_sub(1) as f32 * WORKSPACE_GAP
     };
@@ -918,6 +920,10 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
 // WORKSPACES
 // --------------------------------------------------
 
+fn workspace_pill_height(active_progress: f32) -> f32 {
+    WORKSPACE_PILL_HEIGHT + WORKSPACE_ACTIVE_EXTRA_HEIGHT * active_progress.clamp(-0.10, 1.10)
+}
+
 fn workspace_button(workspace: &Workspace, theme: ThemeColors, active_progress: f32) -> Rectangle {
     let id = workspace.id();
 
@@ -926,7 +932,7 @@ fn workspace_button(workspace: &Workspace, theme: ThemeColors, active_progress: 
     let morph = active_progress.clamp(-0.10, 1.10);
     let active_opacity = active_progress.clamp(0.0, 1.0);
     let width = 16.0 + 2.0 * morph;
-    let indicator_height = 25.0 + 7.0 * morph;
+    let indicator_height = workspace_pill_height(active_progress);
     let radius = indicator_height * 0.5;
     let x = (WORKSPACE_INDICATOR_SIZE - width) * 0.5;
     let y = 0.0;

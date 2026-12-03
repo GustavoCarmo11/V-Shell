@@ -2,7 +2,7 @@
 
 ## Project Overview and Technologies
 
-V-Shell is a Rust Wayland shell built with Amane, Vello/WGPU and GLSL. It integrates with Hyprland IPC and follows Material Design 3. Caelestia is a reference for behavior, while V-Shell defines its own layouts and interactions. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. `cava` supplies the bands for the optional polar audio visualizer. `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
+V-Shell is a Rust Wayland shell built with Amane, Vello/WGPU and GLSL. It integrates with Hyprland IPC and follows Material Design 3. Caelestia is a reference for behavior, while V-Shell defines its own layouts and interactions. Amane supplies desktop, media, D-Bus and audio services. `color-worker/` uses `image` and `material-color-utils` for wallpaper palettes. `cava` supplies the bands for the optional radial bar audio visualizer. `curl` fetches remote artwork and lyrics. Lyrics can come from MPRIS, local LRC files, LRCLIB or NetEase.
 
 ## Structure and Architecture
 

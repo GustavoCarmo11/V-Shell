@@ -87,6 +87,16 @@ pub fn clear_hover() {
     }
 }
 
+pub fn press(key: &str) {
+    update(key, |state| {
+        let mut pulse = Animation::new(0.12)
+            .duration(motion::EFFECTS_FAST)
+            .easing(Easing::Out);
+        pulse.to(0.0);
+        state.pressed = Some(pulse);
+    });
+}
+
 pub fn action(
     content: Rectangle,
     height: f32,
@@ -103,13 +113,7 @@ pub fn action(
         .on_hover(move |inside| hover(&hover_key, inside))
         .on_click(move |button| {
             if button == Button::Left {
-                update(&key, |state| {
-                    let mut pulse = Animation::new(0.12)
-                        .duration(motion::EFFECTS_FAST)
-                        .easing(Easing::Out);
-                    pulse.to(0.0);
-                    state.pressed = Some(pulse);
-                });
+                press(&key);
                 on_click();
             }
         })

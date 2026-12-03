@@ -343,7 +343,7 @@ pub fn status_popout(
     bottom_frame: f32,
 ) -> StatusPopout {
     let motion = Motion::sample(PanelId::QuickSettings, TRAVEL);
-    if motion.progress <= 0.001 && !motion.is_open {
+    if motion.settled && !motion.is_open {
         return StatusPopout {
             widget: Rectangle::new().width(width).height(height),
             geometry: None,
@@ -467,13 +467,8 @@ pub fn status_popout(
             }
         })
     };
-    let viewport = Rectangle::new()
-        .width(width)
-        .height(height)
-        .child(panel_viewport);
-
     StatusPopout {
-        widget: viewport,
+        widget: Geometry::clip_to_rail(panel_viewport),
         geometry: Some(geometry),
     }
 }
@@ -856,7 +851,11 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
         };
         children.push(Box::new(device_row(
             format!("bluetooth:{path}"),
-            material::icon::BLUETOOTH,
+            if connected {
+                material::icon::BLUETOOTH_CONNECTED
+            } else {
+                material::icon::BLUETOOTH
+            },
             &name,
             description,
             connected,

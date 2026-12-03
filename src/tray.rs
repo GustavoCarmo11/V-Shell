@@ -500,14 +500,20 @@ pub fn popout(
     let interactive = motion.is_open && !blocked && item_present;
     let width = 304.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
     let screen_height = monitor.height as f32;
-    let (incoming, preferred_height) =
-        menu_content(&menu, theme, width, screen_height, interactive);
+    let (incoming, preferred_height) = menu_content(
+        &menu,
+        theme,
+        width,
+        screen_height,
+        interactive,
+        ScrollArea::offset(MENU_SCROLL),
+    );
     let (panel_height, center_y) = menu_size(preferred_height, menu.anchor);
     let top = (center_y - panel_height * 0.5).clamp(0.0, (screen_height - panel_height).max(0.0));
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
     if let Some((previous, fade)) = previous {
         request_frame();
-        let (outgoing, _) = menu_content(&previous, theme, width, screen_height, false);
+        let (outgoing, _) = menu_content(&previous, theme, width, screen_height, false, 0.0);
         layers.push(Box::new(outgoing.opacity(1.0 - fade)));
         layers.push(Box::new(incoming.opacity(fade)));
     } else {
@@ -532,7 +538,7 @@ pub fn popout(
     } else {
         viewport
     };
-    Some((widget, geometry))
+    Some((Geometry::clip_to_rail(widget), geometry))
 }
 
 fn menu_content(
@@ -541,6 +547,7 @@ fn menu_content(
     width: f32,
     screen_height: f32,
     interactive: bool,
+    scroll_offset: f32,
 ) -> (Rectangle, f32) {
     let key = |id| format!("tray-{}-{}-{id}", menu.item.address.key(), menu.generation);
     let mut rows: Vec<Box<dyn Widget>> = Vec::new();
@@ -681,12 +688,19 @@ fn menu_content(
                 .height(viewport),
         )
     } else {
+        let offset = scroll_offset.clamp(0.0, (rows_height - viewport).max(0.0));
         Box::new(
             Rectangle::new()
                 .width(Parent)
                 .height(viewport)
                 .clip()
-                .child(rows),
+                .child(
+                    Rectangle::new()
+                        .width(Parent)
+                        .height(rows_height)
+                        .translate(0.0, -offset)
+                        .child(rows),
+                ),
         )
     };
     let panel = Rectangle::new()

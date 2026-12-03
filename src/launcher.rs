@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use amane::{
@@ -25,6 +28,7 @@ const CONTENT_GAP: f32 = material_space::MD;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
 const LIST_HEIGHT: f32 = PANEL_HEIGHT - PANEL_CHROME_HEIGHT;
 const ROW_HEIGHT: f32 = 56.0;
+const ICON_SIZE: f32 = material::component::ICON_BUTTON;
 const ROW_GAP: f32 = material_space::XS;
 const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
 const SEARCH_ID: &str = "v-shell-launcher-search";
@@ -455,39 +459,86 @@ fn list_height(count: usize) -> f32 {
     (count as f32 * ROW_PITCH - ROW_GAP).clamp(ROW_HEIGHT, LIST_HEIGHT)
 }
 
+thread_local! {
+    static ICON_VARIANTS: RefCell<HashMap<PathBuf, PathBuf>> = RefCell::new(HashMap::new());
+}
+
+fn closest_icon_variant(path: &Path) -> Option<PathBuf> {
+    // Amane already resolved the theme and icon name. Check the raster sizes
+    // within that theme because some applications install different artwork.
+    let filename = path.file_name()?;
+    let context = path.parent()?;
+    let context_name = context.file_name()?;
+    let size_dir = context.parent()?;
+    let theme = size_dir.parent()?;
+    if theme.parent()?.file_name()? != "icons" || path.extension()? != "png" {
+        return None;
+    }
+    let parse_size = |name: &str| -> Option<u32> {
+        let (width, height) = name.split_once('x')?;
+        if width != height {
+            return None;
+        }
+        width.parse().ok()
+    };
+    let original_size = parse_size(size_dir.file_name()?.to_str()?)?;
+    let desired_size = ICON_SIZE as u32;
+    let score = |size: u32| (size.abs_diff(desired_size), size < desired_size);
+    let mut best = score(original_size);
+    let mut variant = None;
+    for entry in theme.read_dir().ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(size) = name.to_str().and_then(parse_size) else {
+            continue;
+        };
+        let candidate = score(size);
+        if candidate < best {
+            let file = entry.path().join(context_name).join(filename);
+            if file.is_file() {
+                best = candidate;
+                variant = Some(file);
+            }
+        }
+    }
+    variant
+}
+
+fn launcher_icon(app: &DesktopApp) -> Option<PathBuf> {
+    let original = app.icon_path()?;
+    if app.icon().is_some_and(|name| Path::new(name).is_absolute()) {
+        return Some(original.to_owned());
+    }
+    Some(ICON_VARIANTS.with_borrow_mut(|variants| {
+        variants
+            .entry(original.to_owned())
+            .or_insert_with(|| {
+                closest_icon_variant(original).unwrap_or_else(|| original.to_owned())
+            })
+            .clone()
+    }))
+}
+
 fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle {
-    const ICON_SIZE: f32 = material::component::ICON_BUTTON;
     let name = compact_name(app.name(), 56);
     let description = app.description().map(str::to_owned);
     let launch_app = app.clone();
 
-    // Render the desktop-entry icon directly, without a colored tile.
-    let icon: Box<dyn Widget> = if let Some(path) = app.icon_path() {
-        Box::new(
-            Rectangle::new()
-                .width(ICON_SIZE)
-                .height(ICON_SIZE)
-                .align_child(Center, Center)
-                .child(Rectangle::new().width(Parent).height(Parent).fill(
-                    crate::image_preview::thumbnail(
-                        Image::contain(path.to_path_buf()),
-                        ICON_SIZE,
-                        ICON_SIZE,
-                    ),
-                )),
-        )
+    let icon = Rectangle::new()
+        .width(ICON_SIZE)
+        .height(ICON_SIZE)
+        .align_child(Center, Center);
+    let icon = if let Some(path) = launcher_icon(&app) {
+        icon.fill(crate::image_preview::thumbnail(
+            Image::contain(path),
+            ICON_SIZE,
+            ICON_SIZE,
+        ))
     } else {
-        Box::new(
-            Rectangle::new()
-                .width(ICON_SIZE)
-                .height(ICON_SIZE)
-                .align_child(Center, Center)
-                .child(material_icon(
-                    material::icon::EXPAND_MORE,
-                    27.0,
-                    theme.muted,
-                )),
-        )
+        icon.child(material_icon(
+            material::icon::BROKEN_IMAGE,
+            material::component::ICON_COMPACT,
+            theme.muted,
+        ))
     };
 
     let mut text_items: Vec<Box<dyn Widget>> = vec![Box::new(
@@ -517,7 +568,7 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
         .padding(material_space::SM)
         .align_child(Start, Center)
         .child(
-            Row::new(vec![icon, Box::new(text)])
+            Row::new(vec![Box::new(icon), Box::new(text)])
                 .width(Parent)
                 .height(Parent)
                 .gap(material_space::LG)

@@ -1,6 +1,7 @@
 mod dash;
 mod media;
 mod performance;
+mod playback;
 mod size_motion;
 mod visualizer;
 mod wallpapers;

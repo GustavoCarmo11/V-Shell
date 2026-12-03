@@ -21,6 +21,7 @@ pub mod icon {
     pub const HOME: &str = "\u{e871}";
     pub const MUSIC_NOTE: &str = "\u{e405}";
     pub const MONITORING: &str = "\u{e9e4}";
+    pub const BROKEN_IMAGE: &str = "\u{e3ad}";
     pub const WALLPAPER: &str = "\u{e1bc}";
     pub const PERSON: &str = "\u{e7fd}";
     pub const REFRESH: &str = "\u{e5d5}";

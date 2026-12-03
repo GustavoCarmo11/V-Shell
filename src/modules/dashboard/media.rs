@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
@@ -8,8 +10,8 @@ use std::thread;
 use std::time::Duration;
 
 use amane::{
-    Argument, Bus, Canvas, Center, Color, Column, Image, Key, Media, Parent, Path, Rectangle, Row,
-    ScrollArea, Service, Shape, Stack, Start, Text, Widget,
+    Animation, Argument, Blend, Bus, Canvas, Cap, Center, Color, Column, Image, Key, Media, Parent,
+    Path, Pointer, Rectangle, Row, ScrollArea, Service, Shape, Stack, Start, Text, Widget,
 };
 
 use crate::material::{
@@ -18,12 +20,15 @@ use crate::material::{
 };
 use crate::theme::ThemeColors;
 
-use super::visualizer;
+use super::{
+    playback::{Playback, Track},
+    visualizer,
+};
 
 const COVER_SIZE: f32 = 290.0;
 const COVER_DIAMETER: f32 = 208.0;
-const WAVE_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
-const WAVE_AMPLITUDE: f32 = COVER_SIZE * 0.5 - material_space::XS - WAVE_RADIUS;
+const SPECTRUM_INNER_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
+const SPECTRUM_OUTER_RADIUS: f32 = COVER_SIZE * 0.5 - material_space::XS;
 const PLAYER_WIDTH: f32 = 448.0;
 const LYRICS_WIDTH: f32 = 416.0;
 const COLUMN_GAP: f32 = material_space::LG;
@@ -47,12 +52,20 @@ pub(super) enum Control {
 }
 
 impl Control {
-    fn activate(self) {
+    fn key(self) -> &'static str {
         match self {
-            Self::Previous => Media::previous(),
-            Self::PlayPause => Media::play_pause(),
-            Self::Next => Media::next(),
+            Self::Previous => "media-previous",
+            Self::PlayPause => "media-play-pause",
+            Self::Next => "media-next",
         }
+    }
+
+    fn activate(self) {
+        Playback::transport(match self {
+            Self::Previous => "Previous",
+            Self::PlayPause => "PlayPause",
+            Self::Next => "Next",
+        });
     }
 }
 
@@ -71,12 +84,12 @@ pub(super) fn handle_key(key: Key, focus: Option<Control>) -> Option<Control> {
             Control::PlayPause | Control::Next => Control::Next,
         }),
         Key::Enter | Key::Space => {
+            material::interaction::press(current.key());
             current.activate();
             Some(current)
         }
         Key::Up | Key::Down => {
-            let step = material_space::XL * if key == Key::Up { -1.0 } else { 1.0 };
-            scroll_lyrics(step);
+            navigate_lyrics(key == Key::Down);
             focus
         }
         _ => focus,
@@ -92,23 +105,46 @@ fn plain_lyrics_text(lines: &[LyricLine]) -> Text {
     Text::new(contents).size(material_type::BODY_MEDIUM).wrap()
 }
 
-fn scroll_lyrics(step: f32) {
+fn navigate_lyrics(forward: bool) {
     let media = Media::read();
     let Some(player) = media.active() else {
         return;
     };
     let key = lyrics_key(player.title(), player.artist());
+    let (position, track) = Playback::timeline(player.name(), player.title(), player.position());
     drop(media);
     let extras = TrackExtras::read();
     if extras.lyrics_key != key {
         return;
     }
     let lines = parse_lyrics(&extras.lyrics);
-    if lines.is_empty() || lines.iter().any(|line| line.at.is_some()) {
+    let mut times = lines.iter().filter_map(|line| line.at);
+    if lines.iter().any(|line| line.at.is_some()) {
+        if let Some(track) = track {
+            let time = if forward {
+                times.find(|&at| at > position)
+            } else {
+                let mut previous = None;
+                for at in times.take_while(|&at| at <= position) {
+                    if at < position.saturating_sub(Duration::from_millis(350)) {
+                        previous = Some(at);
+                    }
+                }
+                previous
+            };
+            if let Some(time) = time {
+                Playback::seek(&track, time);
+            }
+        }
         return;
     }
     let farthest =
         (plain_lyrics_text(&lines).height_in(LYRICS_TEXT_WIDTH) - LYRICS_VIEWPORT_HEIGHT).max(0.0);
+    let step = if forward {
+        material_space::XL
+    } else {
+        -material_space::XL
+    };
     let current = ScrollArea::offset(LYRICS_SCROLL_ID).min(farthest);
     ScrollArea::set_offset(LYRICS_SCROLL_ID, (current + step).clamp(0.0, farthest));
 }
@@ -194,11 +230,18 @@ pub(super) fn set_enabled(enabled: bool) {
 }
 
 pub(super) fn disable() {
+    LYRICS_MOTION.with_borrow_mut(|motion| {
+        if motion.session.is_some() {
+            *motion = LyricsMotion::default();
+        }
+    });
+    Playback::enable(false);
     set_enabled(false);
     visualizer::set_enabled(false);
 }
 
 struct PlayerSnapshot {
+    name: String,
     title: String,
     artist: String,
     identity: String,
@@ -217,9 +260,11 @@ pub(super) fn content_size() -> (f32, f32) {
 }
 
 pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
+    Playback::enable(true);
     let snapshot = {
         let media = Media::read();
         media.active().map(|player| PlayerSnapshot {
+            name: player.name().to_owned(),
             title: player.title().to_owned(),
             artist: player.artist().to_owned(),
             identity: player.identity().to_owned(),
@@ -236,7 +281,9 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     };
 
     set_enabled(true);
-    visualizer::set_enabled(player.playing);
+    let playing = Playback::playing(&player.name, player.playing);
+    let (position, seek_target) = Playback::timeline(&player.name, &player.title, player.position);
+    visualizer::set_enabled(playing);
 
     let extras = TrackExtras::read();
     let extras_match = extras.lyrics_key == lyrics_key(&player.title, &player.artist);
@@ -258,33 +305,17 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     let spectrum = visualizer::snapshot();
     let art = artwork_view(theme, artwork_path, spectrum.as_ref());
     let inner_details_width = PLAYER_WIDTH - 2.0 * material_space::LG;
-    let progress = if player.length.as_secs() > 0 {
-        (player.position.as_secs_f32() / player.length.as_secs_f32()).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let progress_bar = Stack::new(vec![
-        Box::new(
-            Rectangle::new()
-                .width(Parent)
-                .height(material_space::XS)
-                .radius(material_shape::EXTRA_SMALL)
-                .fill(theme.divider),
-        ),
-        Box::new(
-            Rectangle::new()
-                .width(inner_details_width * progress)
-                .height(material_space::XS)
-                .radius(material_shape::EXTRA_SMALL)
-                .fill(theme.accent),
-        ),
-    ])
-    .width(inner_details_width)
-    .height(material_space::XS);
+    let progress_bar = seek_bar(
+        inner_details_width,
+        position,
+        player.length,
+        seek_target.clone(),
+        theme,
+    );
 
     let time_row = Row::new(vec![
         Box::new(
-            Text::new(format_duration(player.position))
+            Text::new(format_duration(position))
                 .size(material::type_size::LABEL_SMALL)
                 .color(theme.muted),
         ),
@@ -300,7 +331,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
     .align(Center)
     .justify(amane::SpaceBetween);
 
-    let play_pause_icon = if player.playing {
+    let play_pause_icon = if playing {
         material::icon::PAUSE
     } else {
         material::icon::PLAY
@@ -384,11 +415,18 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>) -> Rectangle {
                 .justify(Start),
         );
 
+    let lyric_session = {
+        let mut key = DefaultHasher::new();
+        (&player.name, &player.title, &player.artist, &lyrics).hash(&mut key);
+        key.finish()
+    };
     let lyrics_panel = lyrics_panel(
+        lyric_session,
         &lyrics,
         &lyrics_source,
         loading_lyrics,
-        player.position,
+        position,
+        seek_target.as_ref(),
         theme,
     );
 
@@ -467,7 +505,7 @@ fn artwork_view(
     let visualizer_canvas = Canvas::new()
         .width(COVER_SIZE)
         .height(COVER_SIZE)
-        .shapes(vec![Box::new(polar_wave(spectrum).fill(theme.accent))]);
+        .shapes(spectrum_shapes(theme, spectrum));
     let disc = Rectangle::new()
         .width(COVER_DIAMETER)
         .height(COVER_DIAMETER)
@@ -505,58 +543,96 @@ fn artwork_view(
         .child(Stack::new(layers).width(Parent).height(Parent))
 }
 
-fn polar_wave(spectrum: Option<&visualizer::BandLevels>) -> Path {
+fn spectrum_shapes(
+    theme: ThemeColors,
+    spectrum: Option<&visualizer::BandLevels>,
+) -> Vec<Box<dyn Shape>> {
     let center = COVER_SIZE * 0.5;
+    let guide = Path::new()
+        .arc(center, center, SPECTRUM_OUTER_RADIUS, 0.0, 360.0)
+        .stroke(1.0, theme.divider);
+    let mut shapes: Vec<Box<dyn Shape>> = vec![Box::new(guide)];
     let Some(bands) = spectrum else {
-        return Path::new()
-            .arc(center, center, WAVE_RADIUS, 0.0, 360.0)
-            .close();
+        return shapes;
     };
 
-    // Interpolate the radius and its angular derivative together. This keeps
-    // the contour tangent continuous while retaining the original band order.
-    let last = bands.len() - 1;
-    let count = last * 2;
-    let step = std::f32::consts::TAU / count as f32;
-    let radius = |index: usize| {
-        let band = index.min(count - index);
-        let level = |i| (f32::from(bands[i]) - 4.0).max(0.0) / 96.0;
-        let smooth =
-            0.6 * level(band) + 0.2 * (level(band.saturating_sub(1)) + level((band + 1).min(last)));
-        WAVE_RADIUS + smooth.powf(1.15) * WAVE_AMPLITUDE
-    };
-    let point = |index: usize| {
-        let r = radius(index);
-        let before = radius((index + count - 1) % count);
-        let after = radius((index + 1) % count);
-        let slope = (after - before) * 0.5;
-        let (sin, cos) = (index as f32 * step - std::f32::consts::FRAC_PI_4).sin_cos();
-        (
-            center + sin * r,
-            center - cos * r,
-            (cos * r * step + sin * slope) / 3.0,
-            (sin * r * step - cos * slope) / 3.0,
-        )
-    };
-
-    let first = point(0);
-    let mut previous = first;
-    let mut path = Path::new().move_to(first.0, first.1);
-    for index in 1..=count {
-        let next = if index < count { point(index) } else { first };
-        let (x, y, dx, dy) = previous;
-        let (next_x, next_y, next_dx, next_dy) = next;
-        path = path.cubic_to(
-            x + dx,
-            y + dy,
-            next_x - next_dx,
-            next_y - next_dy,
-            next_x,
-            next_y,
-        );
-        previous = next;
+    let angle_step = std::f32::consts::TAU / bands.len() as f32;
+    let travel = SPECTRUM_OUTER_RADIUS - SPECTRUM_INNER_RADIUS - material_space::XS;
+    let mut bars = Path::new();
+    for (index, level) in bands
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, level)| *level > 0)
+    {
+        let angle = index as f32 * angle_step;
+        let (sin, cos) = angle.sin_cos();
+        let radius = SPECTRUM_INNER_RADIUS + travel * f32::from(level) / 100.0;
+        bars = bars
+            .move_to(
+                center + sin * SPECTRUM_INNER_RADIUS,
+                center - cos * SPECTRUM_INNER_RADIUS,
+            )
+            .line_to(center + sin * radius, center - cos * radius);
     }
-    path.close()
+    shapes.push(Box::new(bars.stroke(3.0, theme.accent).cap(Cap::Round)));
+    shapes
+}
+
+fn seek_bar(
+    width: f32,
+    position: Duration,
+    length: Duration,
+    seek: Option<Track>,
+    theme: ThemeColors,
+) -> Rectangle {
+    use material::component;
+    let length = seek.as_ref().map_or(length, |track| track.length);
+    let fraction = if length.is_zero() {
+        0.0
+    } else {
+        (position.as_secs_f32() / length.as_secs_f32()).clamp(0.0, 1.0)
+    };
+    let handle_width = component::SLIDER_HANDLE_WIDTH;
+    let travel = width - handle_width;
+    let handle_x = travel * fraction;
+    let track = |start: f32, end: f32, color| {
+        Rectangle::new()
+            .width((end - start).max(0.0))
+            .height(material_space::SM)
+            .radius(material_shape::EXTRA_SMALL)
+            .fill(color)
+            .translate(start, (24.0 - material_space::SM) * 0.5)
+    };
+    let gap = material_space::XS;
+    let bar = Rectangle::new().width(width).height(24.0).child(
+        Stack::new(vec![
+            Box::new(track(0.0, handle_x - gap, theme.accent)),
+            Box::new(track(
+                (handle_x + handle_width + gap).min(width),
+                width,
+                theme.divider,
+            )),
+            Box::new(
+                Rectangle::new()
+                    .width(handle_width)
+                    .height(20.0)
+                    .radius(material_shape::FULL)
+                    .fill(theme.accent)
+                    .translate(handle_x, 2.0),
+            ),
+        ])
+        .width(Parent)
+        .height(Parent),
+    );
+    if let Some(seek) = seek {
+        bar.cursor(Pointer).on_drag(move |point| {
+            let ratio = ((point.x - handle_width * 0.5) / travel).clamp(0.0, 1.0);
+            Playback::seek(&seek, seek.length.mul_f64(f64::from(ratio)));
+        })
+    } else {
+        bar
+    }
 }
 
 fn control_button(
@@ -567,43 +643,39 @@ fn control_button(
     size: f32,
 ) -> Rectangle {
     let primary = action == Control::PlayPause;
-    let button = Rectangle::new()
-        .width(if primary {
-            size + material_space::XL
-        } else {
-            size
-        })
+    let (fill, ink) = if primary {
+        (theme.accent, theme.on_accent)
+    } else {
+        (theme.secondary_container, theme.on_secondary_container)
+    };
+    let width = if primary {
+        size + material_space::XL
+    } else {
+        size
+    };
+    let mut button = Rectangle::new()
+        .width(Parent)
         .height(size)
         .radius(material_shape::FULL)
-        .fill(if primary {
-            theme.accent
-        } else {
-            theme.secondary_container
-        })
-        .cursor(amane::Pointer)
+        .fill(fill)
         .align_child(Center, Center)
-        .child(material_icon(
-            icon,
-            material::component::ICON,
-            if primary {
-                theme.on_accent
-            } else {
-                theme.on_secondary_container
-            },
-        ))
-        .on_click(move |_| action.activate());
+        .child(material_icon(icon, material::component::ICON, ink));
     if focus == Some(action) {
-        button.border(
-            2.0,
-            if primary {
-                theme.on_accent
-            } else {
-                theme.accent
-            },
-        )
-    } else {
-        button
+        button = button.border(2.0, if primary { ink } else { theme.accent });
     }
+    Rectangle::new()
+        .width(width)
+        .height(size)
+        .child(material::interaction::action(
+            button,
+            size,
+            action.key().to_owned(),
+            material::interaction::StateLayer {
+                color: ink,
+                radius: material_shape::FULL.into(),
+            },
+            move || action.activate(),
+        ))
 }
 
 fn format_duration(duration: Duration) -> String {
@@ -670,10 +742,12 @@ fn parse_lyric_timestamp(value: &str) -> Option<Duration> {
 }
 
 fn lyrics_panel(
+    session: u64,
     raw: &str,
     source: &str,
     loading: bool,
     position: Duration,
+    seek: Option<&Track>,
     theme: ThemeColors,
 ) -> Rectangle {
     let lines = parse_lyrics(raw);
@@ -704,43 +778,7 @@ fn lyrics_panel(
             .gap(material_space::MD),
         )
     } else if lines.iter().any(|line| line.at.is_some()) {
-        let active_index = lines
-            .iter()
-            .rposition(|line| line.at.is_some_and(|at| at <= position))
-            .unwrap_or(0);
-        let start = active_index.saturating_sub(2);
-        let end = (active_index + 4).min(lines.len());
-        let visible = lines[start..end]
-            .iter()
-            .enumerate()
-            .map(|(offset, line)| {
-                let active = start + offset == active_index;
-                let line = Text::new(line.text.clone())
-                    .size(if active {
-                        material_type::TITLE_LARGE
-                    } else {
-                        material_type::BODY_MEDIUM
-                    })
-                    .color(if active { theme.accent } else { theme.muted })
-                    .wrap()
-                    .max_lines(3);
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(line.height_in(LYRICS_TEXT_WIDTH))
-                        .align_child(Start, Start)
-                        .child(line),
-                ) as Box<dyn Widget>
-            })
-            .collect();
-        Box::new(
-            Column::new(visible)
-                .width(Parent)
-                .height(LYRICS_VIEWPORT_HEIGHT)
-                .gap(material_space::MD)
-                .align(Start)
-                .justify(Center),
-        )
+        Box::new(synced_lyrics(session, &lines, position, seek, theme))
     } else {
         let text = plain_lyrics_text(&lines).color(theme.text);
         let text_height = text.height_in(LYRICS_TEXT_WIDTH);
@@ -798,6 +836,207 @@ fn lyrics_panel(
             .align(Start)
             .justify(Start),
         )
+}
+
+#[derive(Clone, Copy)]
+struct LyricPlacement {
+    index: usize,
+    center: f32,
+    emphasized: bool,
+}
+
+struct LyricMotion {
+    center: Animation<f32>,
+    opacity: Animation<f32>,
+    emphasis: Animation<f32>,
+    exiting: bool,
+}
+
+#[derive(Default)]
+struct LyricsMotion {
+    session: Option<u64>,
+    active: usize,
+    rows: BTreeMap<usize, LyricMotion>,
+}
+
+thread_local! {
+    static LYRICS_MOTION: RefCell<LyricsMotion> = RefCell::default();
+}
+
+impl LyricsMotion {
+    fn retarget(&mut self, session: u64, active: usize, placements: &[LyricPlacement]) {
+        let new_song = self.session != Some(session);
+        if new_song {
+            self.rows.clear();
+            self.session = Some(session);
+        }
+        let shift = match active.cmp(&self.active) {
+            std::cmp::Ordering::Less => -material_space::XL,
+            std::cmp::Ordering::Greater => material_space::XL,
+            std::cmp::Ordering::Equal => 0.0,
+        };
+        for (&index, motion) in &mut self.rows {
+            if !motion.exiting && !placements.iter().any(|row| row.index == index) {
+                motion.exiting = true;
+                motion.center.to(motion.center.value() - shift);
+                motion.opacity.to(0.0);
+            }
+        }
+
+        for row in placements {
+            let emphasis = if row.emphasized { 1.0 } else { 0.0 };
+            let motion = self.rows.entry(row.index).or_insert_with(|| {
+                let center = if new_song {
+                    row.center
+                } else {
+                    row.center + shift
+                };
+                LyricMotion {
+                    center: Animation::new(center)
+                        .duration(material::motion::SPATIAL_FAST)
+                        .easing(amane::Easing::InOut),
+                    opacity: Animation::new(if new_song { 1.0 } else { 0.0 })
+                        .duration(material::motion::EFFECTS_FAST),
+                    emphasis: Animation::new(emphasis)
+                        .duration(material::motion::EFFECTS_FAST)
+                        .easing(amane::Easing::InOut),
+                    exiting: false,
+                }
+            });
+            motion.center.to(row.center);
+            motion.opacity.to(1.0);
+            motion.emphasis.to(emphasis);
+            motion.exiting = false;
+        }
+        self.active = active;
+    }
+}
+
+fn lyric_text(line: &LyricLine, emphasis: f32, theme: ThemeColors) -> (Text, f32, amane::Align) {
+    let font_size = f32::blend(
+        material_type::BODY_LARGE,
+        material_type::HEADLINE_MEDIUM,
+        emphasis,
+    );
+    let color = Color::blend(theme.muted, theme.accent, emphasis);
+    let text = Text::new(line.text.clone()).size(font_size).color(color);
+    let text_width = LYRICS_TEXT_WIDTH - 2.0 * material_space::MD;
+    let single_line = matches!(text.width(), amane::Size::Fixed(width) if width <= text_width);
+    let (text, align) = if single_line {
+        (text, amane::Align::Center)
+    } else {
+        (text.wrap().elide().max_lines(3), amane::Align::Start)
+    };
+    let height = text.height_in(text_width) + 2.0 * material_space::SM;
+    (text, height, align)
+}
+
+fn lyric_placements(
+    lines: &[&LyricLine],
+    active: usize,
+    theme: ThemeColors,
+) -> Vec<LyricPlacement> {
+    // Place the emphasized line at the midpoint of the full card, accounting
+    // for the title and gap above this viewport.
+    let center = (LYRICS_VIEWPORT_HEIGHT - LYRICS_HEADER_HEIGHT - material_space::MD) / 2.0;
+    let (_, height, _) = lyric_text(lines[active], 1.0, theme);
+    let mut above = center - height / 2.0;
+    let mut below = center + height / 2.0;
+    let mut rows = vec![LyricPlacement {
+        index: active,
+        center,
+        emphasized: true,
+    }];
+    for index in (active.saturating_sub(3)..active).rev() {
+        let (_, height, _) = lyric_text(lines[index], 0.0, theme);
+        above -= material_space::MD + height;
+        if above < 0.0 {
+            break;
+        }
+        rows.push(LyricPlacement {
+            index,
+            center: above + height / 2.0,
+            emphasized: false,
+        });
+    }
+    for index in active + 1..(active + 4).min(lines.len()) {
+        let (_, height, _) = lyric_text(lines[index], 0.0, theme);
+        below += material_space::MD;
+        if below + height > LYRICS_VIEWPORT_HEIGHT {
+            break;
+        }
+        rows.push(LyricPlacement {
+            index,
+            center: below + height / 2.0,
+            emphasized: false,
+        });
+        below += height;
+    }
+    rows
+}
+
+fn synced_lyrics(
+    session: u64,
+    lines: &[LyricLine],
+    position: Duration,
+    seek: Option<&Track>,
+    theme: ThemeColors,
+) -> Rectangle {
+    let lines: Vec<_> = lines.iter().filter(|line| line.at.is_some()).collect();
+    let active = lines
+        .partition_point(|line| line.at.is_some_and(|at| at <= position))
+        .saturating_sub(1);
+    let positions = lyric_placements(&lines, active, theme);
+    let rows = LYRICS_MOTION.with_borrow_mut(|motion| {
+        motion.retarget(session, active, &positions);
+        let mut items: Vec<Box<dyn Widget>> = Vec::new();
+        motion.rows.retain(|&index, row| {
+            let opacity = row.opacity.value();
+            if row.exiting && opacity <= 0.0 {
+                return false;
+            }
+            let line = lines[index];
+            let (text, height, align) = lyric_text(line, row.emphasis.value(), theme);
+            let content = Rectangle::new()
+                .width(Parent)
+                .height(height)
+                .padding(amane::Padding {
+                    left: material_space::MD,
+                    right: material_space::MD,
+                    top: material_space::SM,
+                    bottom: material_space::SM,
+                })
+                .align_child(align, Start)
+                .child(text);
+            let item = if !row.exiting
+                && let (Some(track), Some(time)) = (seek.cloned(), line.at)
+            {
+                material::interaction::action(
+                    content,
+                    height,
+                    format!("lyric-{session}-{index}"),
+                    material::interaction::StateLayer {
+                        color: theme.accent,
+                        radius: material_shape::SMALL.into(),
+                    },
+                    move || Playback::seek(&track, time),
+                )
+            } else {
+                content
+            };
+            items.push(Box::new(
+                item.translate(0.0, row.center.value() - height / 2.0)
+                    .opacity(opacity),
+            ));
+            true
+        });
+        items
+    });
+    Rectangle::new()
+        .width(Parent)
+        .height(LYRICS_VIEWPORT_HEIGHT)
+        .clip()
+        .child(Stack::new(rows).width(Parent).height(Parent))
 }
 
 fn fetch_track_extras(
@@ -1122,4 +1361,26 @@ fn percent_decode(value: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&decoded).into_owned()
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn lyric_changes_keep_outgoing_rows_and_reset_on_a_new_song() {
+        let mut motion = LyricsMotion::default();
+        let row = |index| LyricPlacement {
+            index,
+            center: 220.0,
+            emphasized: true,
+        };
+        motion.retarget(1, 0, &[row(0)]);
+        motion.retarget(1, 1, &[row(1)]);
+        assert!(motion.rows[&0].exiting);
+        assert!(!motion.rows[&1].exiting);
+        motion.retarget(2, 0, &[row(0)]);
+        assert_eq!(motion.rows.len(), 1);
+        assert!(!motion.rows[&0].exiting);
+    }
 }

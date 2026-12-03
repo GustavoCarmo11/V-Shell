@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use amane::Service;
 
-const BAND_COUNT: usize = 32;
+const BAND_COUNT: usize = 48;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) type BandLevels = [u8; BAND_COUNT];
 
@@ -88,7 +88,7 @@ fn capture(child: &mut Child) {
 fn cava_config() -> String {
     format!(
         r#"[general]
-framerate = 30
+framerate = 60
 bars = {BAND_COUNT}
 lower_cutoff_freq = 50
 higher_cutoff_freq = 12000
@@ -103,8 +103,6 @@ ascii_max_range = 100
 bar_delimiter = 59
 frame_delimiter = 10
 
-[smoothing]
-noise_reduction = 55
 "#
     )
 }

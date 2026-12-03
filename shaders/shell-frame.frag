@@ -175,15 +175,19 @@ void main() {
         );
 
         float statusRadius = statusStyle.x;
+        // The tray is suspended above the clock; give its lower return
+        // into the rail a wider curve than the bottom-anchored status panel.
+        float trayBottomRadius = statusRadius * 1.5;
         float statusDistance = sdRoundedBoxPerCorner(
             statusLocal,
             statusSize * 0.5,
             0.0,
             statusRadius,
-            i == 0 ? 0.0 : statusRadius,
+            i == 0 ? 0.0 : trayBottomRadius,
             0.0
         );
-        shapeDistance = smoothMin(shapeDistance, statusDistance, statusStyle.z);
+        float seam = i == 1 && statusLocal.y > 0.0 ? statusStyle.z * 1.75 : statusStyle.z;
+        shapeDistance = smoothMin(shapeDistance, statusDistance, seam);
     }
 
     for (int i = 0; i < 2; ++i) {

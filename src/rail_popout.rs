@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use amane::{InputArea, Rectangle, Transform};
+use amane::{End, InputArea, Parent, Rectangle, Start, Transform};
 
 use crate::material::{motion, shape};
 use crate::motion::{PanelMotionSample, SpringConfig};
@@ -43,9 +43,20 @@ impl Geometry {
             .width(width)
             .height(height)
             .clip()
-            .child(content.opacity(smoothstep((self.progress - 0.45) / 0.55)))
+            .align_child(End, Start)
+            .child(content)
             .transform_matrix(self.deformation)
-            .translate(x, y)
+            .translate(x - crate::RAIL_WIDTH, y)
+    }
+
+    /// The surface merges into the rail, while its content slides behind it.
+    pub fn clip_to_rail(viewport: Rectangle) -> Rectangle {
+        Rectangle::new()
+            .width(Parent)
+            .height(Parent)
+            .translate(crate::RAIL_WIDTH, 0.0)
+            .clip()
+            .child(viewport)
     }
 
     pub fn matrix(self) -> [f32; 4] {
@@ -63,7 +74,7 @@ impl Geometry {
         let center_y = y + height * 0.5;
         let extent_x = (sx.abs() * width + kx.abs() * height) * 0.5;
         let extent_y = (ky.abs() * width + sy.abs() * height) * 0.5;
-        let left = (center_x - extent_x).floor().max(0.0);
+        let left = (center_x - extent_x).floor().max(crate::RAIL_WIDTH);
         let top = (center_y - extent_y).floor().max(0.0);
         let right = (center_x + extent_x).ceil().min(screen_width);
         let bottom = (center_y + extent_y).ceil().min(screen_height);
