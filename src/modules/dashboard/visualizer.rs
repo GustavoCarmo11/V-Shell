@@ -155,11 +155,11 @@ pub(super) fn clear() {
     state.gain = spectrum_gain();
 }
 
-pub(super) fn snapshot() -> Option<(BandLevels, f32)> {
+pub(super) fn snapshot() -> (BandLevels, f32) {
     let state = SpectrumState::read();
-    let frame = state.frame?;
-    let gain = state.gain.value();
-    (gain > 0.0).then_some((frame, gain))
+    state
+        .frame
+        .map_or(([0; BAND_COUNT], 0.0), |frame| (frame, state.gain.value()))
 }
 
 fn publish(run: u64, frame: Option<BandLevels>) {

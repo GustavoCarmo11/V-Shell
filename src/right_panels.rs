@@ -14,9 +14,9 @@ use crate::material::{self, component, icon, interaction, shape, space, type_siz
 use crate::motion::{Motion, PanelId};
 use crate::theme::ThemeColors;
 
-const POWER_BUTTON_SIZE: f32 = 48.0;
-const POWER_WIDTH: f32 = 112.0;
-const POWER_HEIGHT: f32 = 348.0;
+const POWER_BUTTON_SIZE: f32 = 64.0;
+const POWER_WIDTH: f32 = 128.0;
+const POWER_HEIGHT: f32 = 380.0;
 const POWER_ICON_SIZE: f32 = component::ICON + space::XS;
 const POWER_SELECTED_RADIUS: f32 = shape::LARGE + space::XS;
 
@@ -112,30 +112,28 @@ struct SliderState {
     pending_until: Option<Instant>,
     position: crate::motion::Spring,
     percentage: Animation<f32>,
-    show_until: Instant,
     glyph: &'static str,
     previous_glyph: &'static str,
     glyph_slide: Animation<f32>,
 }
 
 impl SliderState {
-    fn new(value: u8, glyph: &'static str, now: Instant) -> Self {
+    fn new(value: u8, glyph: &'static str) -> Self {
         Self {
             target: value,
             pending_until: None,
             position: crate::motion::Spring::new(
                 value.into(),
                 crate::motion::SpringConfig {
-                    stiffness: 360.0,
-                    damping: 38.0,
+                    stiffness: 300.0,
+                    damping: 35.0,
                     mass: 1.0,
-                    rest_delta: 0.02,
-                    rest_speed: 0.1,
-                    max_duration: Duration::from_millis(650),
+                    rest_delta: 0.2,
+                    rest_speed: 2.0,
+                    max_duration: material::motion::EFFECTS_SLOW,
                 },
             ),
             percentage: Animation::new(0.0).duration(material::motion::EFFECTS_SHORT),
-            show_until: now,
             glyph,
             previous_glyph: glyph,
             glyph_slide: Animation::new(1.0).duration(material::motion::EFFECTS_SHORT),
@@ -154,16 +152,15 @@ impl SliderState {
             }
             self.pending_until = None;
         }
-        self.retarget(actual, now)
+        self.retarget(actual)
     }
 
-    fn retarget(&mut self, target: u8, now: Instant) -> bool {
+    fn retarget(&mut self, target: u8) -> bool {
         if target == self.target {
             return false;
         }
         self.target = target;
         self.position.set_target(target.into());
-        self.show_until = self.show_until.max(now + Duration::from_millis(650));
         true
     }
 
@@ -176,13 +173,9 @@ impl SliderState {
         }
     }
 
-    fn sample(&mut self, now: Instant) -> SliderView {
-        let show = now < self.show_until;
-        self.percentage.to(if show { 1.0 } else { 0.0 });
-        if show {
-            request_frame();
-        }
+    fn sample(&mut self) -> SliderView {
         let position = self.position.sample();
+        self.percentage.to(if position.settled { 0.0 } else { 1.0 });
         if !position.settled {
             request_frame();
         }
@@ -214,12 +207,12 @@ struct ControlState {
 }
 
 impl ControlState {
-    fn new(levels: Levels, now: Instant) -> Self {
+    fn new(levels: Levels) -> Self {
         let brightness = levels.brightness.unwrap_or_default();
         Self {
             brightness_available: levels.brightness.is_some(),
-            volume: SliderState::new(levels.volume, volume_icon(levels.volume, levels.muted), now),
-            brightness: SliderState::new(brightness, brightness_icon(brightness), now),
+            volume: SliderState::new(levels.volume, volume_icon(levels.volume, levels.muted)),
+            brightness: SliderState::new(brightness, brightness_icon(brightness)),
             hovered: false,
             feedback_until: None,
             reveal: Animation::new(0.0).duration(material::motion::SPATIAL_DEFAULT),
@@ -261,7 +254,6 @@ impl ControlState {
             Controller::Brightness => &mut self.brightness,
         };
         slider.pending_until = None;
-        slider.show_until = now + MEDIA_FEEDBACK_DURATION;
         self.feedback_until = Some(now + MEDIA_FEEDBACK_DURATION);
     }
 }
@@ -309,7 +301,7 @@ fn adjust_slider(output: &str, controller: Controller, input: SliderInput) {
             (i16::from(slider.target) + step).clamp(i16::from(min), 100) as u8
         }
     };
-    if !slider.retarget(value, now) {
+    if !slider.retarget(value) {
         return;
     }
     slider.pending_until = Some(now + Duration::from_secs(2));
@@ -453,7 +445,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
         .enumerate()
         .map(|(index, action)| {
             let progress = interaction::selection(action.key, index == focused);
-            let radius = f32::blend(shape::SMALL, POWER_SELECTED_RADIUS, progress);
+            let radius = f32::blend(shape::MEDIUM, POWER_SELECTED_RADIUS, progress);
             let button = Rectangle::new()
                 .width(Parent)
                 .height(Parent)
@@ -514,7 +506,7 @@ pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool
     let mut states = state.0.lock().unwrap_or_else(|error| error.into_inner());
     let state = states
         .entry(monitor.name.clone())
-        .or_insert_with(|| ControlState::new(levels, now));
+        .or_insert_with(|| ControlState::new(levels));
     state.update(levels, now, power_visible);
     let progress = if power_visible {
         0.0
@@ -526,12 +518,12 @@ pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool
         let output = monitor.name.clone();
         controls.push(Box::new(filled_slider(
             theme,
-            state.volume.sample(now),
+            state.volume.sample(),
             move |input| adjust_slider(&output, Controller::Volume, input),
         )));
         controls.push(Box::new(if state.brightness_available {
             let output = monitor.name.clone();
-            filled_slider(theme, state.brightness.sample(now), move |input| {
+            filled_slider(theme, state.brightness.sample(), move |input| {
                 adjust_slider(&output, Controller::Brightness, input);
             })
         } else {
@@ -727,7 +719,7 @@ mod tests {
             muted: false,
             brightness: Some(50),
         };
-        let mut controls = ControlState::new(levels, now);
+        let mut controls = ControlState::new(levels);
         controls.update(
             Levels {
                 volume: 60,
@@ -751,26 +743,25 @@ mod tests {
             muted: false,
             brightness: Some(50),
         };
-        let mut controls = ControlState::new(levels, now);
+        let mut controls = ControlState::new(levels);
         controls.show_feedback(Controller::Brightness, now);
         controls.update(levels, now, false);
         assert!(!controls.hovered);
         assert!(controls.feedback_until.is_some());
-        assert!(controls.brightness.show_until > now);
 
         controls.update(levels, now + MEDIA_FEEDBACK_DURATION, false);
         assert!(controls.feedback_until.is_none());
     }
 
     #[test]
-    fn backend_update_keeps_function_key_percentage_visible_through_feedback() {
+    fn backend_update_retargets_the_level_without_extending_the_panel_feedback() {
         let now = Instant::now();
         let levels = Levels {
             volume: 35,
             muted: false,
             brightness: Some(50),
         };
-        let mut controls = ControlState::new(levels, now);
+        let mut controls = ControlState::new(levels);
         controls.show_feedback(Controller::Brightness, now);
         controls.update(
             Levels {
@@ -780,19 +771,31 @@ mod tests {
             now + Duration::from_millis(100),
             false,
         );
-        assert_eq!(
-            controls.brightness.show_until,
-            controls.feedback_until.unwrap()
-        );
+        assert_eq!(controls.feedback_until, Some(now + MEDIA_FEEDBACK_DURATION));
         assert_eq!(controls.brightness.target, 60);
-        assert!(controls.volume.show_until <= now);
+        assert_eq!(controls.brightness.position.target(), 60.0);
+        assert_eq!(controls.volume.position.target(), 35.0);
+    }
+
+    #[test]
+    fn a_settled_level_restores_the_icon_even_while_feedback_is_open() {
+        let now = Instant::now();
+        let mut controls = ControlState::new(Levels {
+            volume: 40,
+            muted: false,
+            brightness: Some(50),
+        });
+        controls.show_feedback(Controller::Volume, now);
+        controls.volume.percentage = Animation::new(1.0).duration(Duration::ZERO);
+        assert_eq!(controls.volume.sample().percentage, 0.0);
+        assert_eq!(controls.feedback_until, Some(now + MEDIA_FEEDBACK_DURATION));
     }
 
     #[test]
     fn slider_keeps_requested_level_until_the_backend_replies() {
         let now = Instant::now();
-        let mut slider = SliderState::new(45, volume_icon(45, false), now);
-        assert!(slider.retarget(46, now));
+        let mut slider = SliderState::new(45, volume_icon(45, false));
+        assert!(slider.retarget(46));
         slider.pending_until = Some(now + Duration::from_secs(2));
 
         assert!(!slider.sync(45, now));
@@ -807,8 +810,8 @@ mod tests {
     #[test]
     fn slider_restores_the_device_level_when_the_request_times_out() {
         let now = Instant::now();
-        let mut slider = SliderState::new(42, brightness_icon(42), now);
-        slider.retarget(60, now);
+        let mut slider = SliderState::new(42, brightness_icon(42));
+        slider.retarget(60);
         slider.pending_until = Some(now + Duration::from_secs(2));
 
         assert!(slider.sync(42, now + Duration::from_secs(2)));

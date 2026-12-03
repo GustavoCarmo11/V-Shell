@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -8,6 +9,7 @@ use amane::{
     Battery, Center, Color, Column, Cpu, Memory, Network, Parent, Rectangle, Row, Service, Stack,
     Start, Text,
 };
+use serde_json::Value;
 
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
@@ -31,7 +33,7 @@ struct HardwareStats {
     upload_bps: u64,
     temperature: Option<i32>,
     temperature_source: String,
-    root_usage: Option<DiskUsage>,
+    disk_usage: Option<DiskUsage>,
 }
 
 impl Service for HardwareStats {
@@ -73,7 +75,7 @@ impl Service for HardwareStats {
                 !current.sampled
                     || current.temperature != fresh.temperature
                     || current.temperature_source != fresh.temperature_source
-                    || current.root_usage != fresh.root_usage
+                    || current.disk_usage != fresh.disk_usage
                     || current.download_bps != fresh.download_bps
                     || current.upload_bps != fresh.upload_bps
             };
@@ -157,19 +159,25 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
     } else {
         network.1
     };
-    let (disk_value, disk_detail) = hardware.root_usage.map_or_else(
+    let (disk_label, disk_value, disk_detail) = hardware.disk_usage.map_or_else(
         || {
             (
+                "Disco do sistema",
                 "Indisponível".to_owned(),
-                "Partição do sistema (/)".to_owned(),
+                "Sem dados de armazenamento".to_owned(),
             )
         },
         |usage| {
             (
-                format_bytes(usage.used),
+                if usage.whole_disk {
+                    "Disco do sistema"
+                } else {
+                    "Partição do sistema"
+                },
+                format!("Total {}", format_storage(usage.capacity)),
                 format!(
-                    "Ocupado de {} · {}%",
-                    format_bytes(usage.capacity),
+                    "{} ocupados · {}%",
+                    format_storage(usage.used),
                     usage.percent
                 ),
             )
@@ -222,7 +230,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
                 )),
                 Box::new(small_metric_card(
                     material::icon::STORAGE,
-                    "Disco do sistema",
+                    disk_label,
                     &disk_value,
                     &disk_detail,
                     theme,
@@ -505,13 +513,13 @@ fn battery_tank_card(
 
 fn collect_hardware() -> HardwareStats {
     let (temperature, temperature_source) = read_temperature();
-    let root_usage = read_root_usage();
+    let disk_usage = read_system_disk_usage().or_else(read_root_usage);
 
     HardwareStats {
         sampled: true,
         temperature,
         temperature_source,
-        root_usage,
+        disk_usage,
         ..HardwareStats::default()
     }
 }
@@ -576,6 +584,101 @@ struct DiskUsage {
     used: u64,
     capacity: u64,
     percent: u16,
+    whole_disk: bool,
+}
+
+fn read_system_disk_usage() -> Option<DiskUsage> {
+    let output = Command::new("timeout")
+        .args([
+            "2s",
+            "lsblk",
+            "--json",
+            "--bytes",
+            "--output",
+            "NAME,TYPE,SIZE,FSUSED,UUID,MAJ:MIN,MOUNTPOINTS",
+        ])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    system_disk_usage(&serde_json::from_slice(&output.stdout).ok()?)
+}
+
+fn system_disk_usage(layout: &Value) -> Option<DiskUsage> {
+    let disks = layout["blockdevices"]
+        .as_array()?
+        .iter()
+        .filter(|device| device["type"] == "disk");
+    let mut system_disks = disks
+        .clone()
+        .filter(|disk| disk_devices(disk).any(is_root_mount));
+    let disk = system_disks.next()?;
+    if system_disks.next().is_some() {
+        return None;
+    }
+    let capacity = device_bytes(&disk["size"])?;
+    let root = disk_devices(disk).find(|device| is_root_mount(device))?;
+    device_bytes(&root["fsused"])?;
+
+    let shared_filesystems: HashSet<_> = disks
+        .filter(|device| device["name"] != disk["name"])
+        .flat_map(disk_devices)
+        .filter_map(filesystem_id)
+        .collect();
+    let mut counted = HashSet::new();
+    let mut used = 0_u64;
+    for device in disk_devices(disk) {
+        let Some(bytes) = device_bytes(&device["fsused"]) else {
+            continue;
+        };
+        let id = filesystem_id(device)?;
+        if shared_filesystems.contains(id) {
+            // Usage of a filesystem spanning drives cannot be attributed to one drive.
+            return None;
+        }
+        if counted.insert(id) {
+            used = used.checked_add(bytes)?;
+        }
+    }
+    if capacity == 0 || used > capacity {
+        return None;
+    }
+    Some(DiskUsage {
+        used,
+        capacity,
+        percent: (100.0 * used as f64 / capacity as f64).round() as u16,
+        whole_disk: true,
+    })
+}
+
+fn disk_devices(disk: &Value) -> impl Iterator<Item = &Value> {
+    let mut pending = vec![disk];
+    std::iter::from_fn(move || {
+        let device = pending.pop()?;
+        if let Some(children) = device["children"].as_array() {
+            pending.extend(children.iter());
+        }
+        Some(device)
+    })
+}
+
+fn is_root_mount(device: &Value) -> bool {
+    device["mountpoints"]
+        .as_array()
+        .is_some_and(|mounts| mounts.iter().any(|mount| mount == "/"))
+}
+
+fn filesystem_id(device: &Value) -> Option<&str> {
+    device["uuid"]
+        .as_str()
+        .filter(|uuid| !uuid.is_empty())
+        .or_else(|| device["maj:min"].as_str())
+}
+
+fn device_bytes(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
 fn read_root_usage() -> Option<DiskUsage> {
@@ -600,6 +703,7 @@ fn read_root_usage() -> Option<DiskUsage> {
         used,
         capacity,
         percent,
+        whole_disk: false,
     })
 }
 
@@ -634,13 +738,16 @@ fn read_trimmed(path: impl AsRef<Path>) -> String {
         .unwrap_or_default()
 }
 
-fn format_bytes(bytes: u64) -> String {
-    const GIB: f64 = 1_073_741_824.0;
-    const MIB: f64 = 1_048_576.0;
-    if bytes >= GIB as u64 {
-        format!("{:.1} GiB", bytes as f64 / GIB)
+fn format_storage(bytes: u64) -> String {
+    const TB: u64 = 1_000_000_000_000;
+    const GB: u64 = 1_000_000_000;
+    const MB: u64 = 1_000_000;
+    if bytes >= TB {
+        format!("{:.1} TB", bytes as f64 / TB as f64)
+    } else if bytes >= GB {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
     } else {
-        format!("{:.0} MiB", bytes as f64 / MIB)
+        format!("{:.0} MB", bytes as f64 / MB as f64)
     }
 }
 
@@ -655,5 +762,45 @@ fn format_rate(bytes_per_second: u64) -> String {
         format!("{:.0} KB/s", bytes_per_second as f64 / 1_000.0)
     } else {
         format!("{bytes_per_second} B/s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn disk_usage_counts_mounted_filesystems_once_on_the_system_drive() {
+        let devices = json!({
+            "blockdevices": [
+                { "name": "nvme0n1", "type": "disk", "size": 512_000_000_000_u64, "children": [
+                    { "name": "root", "uuid": "system", "fsused": 30_000_000_000_u64, "mountpoints": ["/"] },
+                    { "name": "home", "uuid": "home", "fsused": 170_000_000_000_u64, "mountpoints": ["/home"] },
+                    { "name": "home-alias", "uuid": "home", "fsused": 170_000_000_000_u64, "mountpoints": ["/another-home"] },
+                    { "name": "swap", "uuid": "swap", "fsused": null }
+                ] },
+                { "name": "sda", "type": "disk", "size": 512_000_000_000_u64, "children": [
+                    { "name": "other", "uuid": "external", "fsused": 60_000_000_000_u64 }
+                ] }
+            ]
+        });
+        let usage = system_disk_usage(&devices).unwrap();
+        assert!(usage.whole_disk);
+        assert_eq!(format_storage(usage.capacity), "512.0 GB");
+        assert_eq!(format_storage(usage.used), "200.0 GB");
+        assert_eq!(usage.percent, 39);
+    }
+
+    #[test]
+    fn root_shared_by_multiple_disks_cannot_be_attributed_to_one_drive() {
+        let root = json!({ "uuid": "shared", "fsused": 200, "mountpoints": ["/"] });
+        let devices = json!({
+            "blockdevices": [
+                { "name": "sda", "type": "disk", "size": 512, "children": [root] },
+                { "name": "sdb", "type": "disk", "size": 512, "children": [root] }
+            ]
+        });
+        assert!(system_disk_usage(&devices).is_none());
     }
 }

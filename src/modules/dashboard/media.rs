@@ -26,16 +26,17 @@ use super::{
     visualizer,
 };
 
-const COVER_SIZE: f32 = 290.0;
+const COVER_SIZE: f32 = 344.0;
 const COVER_DIAMETER: f32 = 208.0;
 const SPECTRUM_INNER_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
-const SPECTRUM_OUTER_RADIUS: f32 = COVER_SIZE * 0.5 - material_space::XS;
 const SPECTRUM_BAR_WIDTH: f32 = 6.0;
+const SPECTRUM_OUTER_RADIUS: f32 = (COVER_SIZE - SPECTRUM_BAR_WIDTH) * 0.5 - material_space::XS;
+const SPECTRUM_MIN_LENGTH: f32 = 1.0;
 const PLAYER_WIDTH: f32 = 448.0;
 const LYRICS_WIDTH: f32 = 416.0;
 const COLUMN_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = PLAYER_WIDTH + COLUMN_GAP + LYRICS_WIDTH;
-const CONTENT_HEIGHT: f32 = 592.0;
+const CONTENT_HEIGHT: f32 = 616.0;
 const EMPTY_WIDTH: f32 = 752.0;
 const EMPTY_HEIGHT: f32 = 376.0;
 const DETAILS_HEIGHT: f32 =
@@ -498,7 +499,7 @@ fn no_player_view(theme: ThemeColors, navigation_width: f32) -> Rectangle {
 fn artwork_view(
     theme: ThemeColors,
     artwork: Option<PathBuf>,
-    spectrum: Option<(visualizer::BandLevels, f32)>,
+    (bands, gain): (visualizer::BandLevels, f32),
 ) -> Rectangle {
     let disc = Rectangle::new()
         .width(COVER_DIAMETER)
@@ -529,47 +530,29 @@ fn artwork_view(
         .align_child(Center, Center)
         .child(cover);
 
-    let mut layers: Vec<Box<dyn Widget>> = Vec::new();
-    if let Some((bands, gain)) = spectrum {
-        let accent = theme.accent;
-        let color = Color::rgba(
-            accent.red(),
-            accent.green(),
-            accent.blue(),
-            (f32::from(accent.alpha()) * gain).round() as u8,
-        );
-        let bars = spectrum_bars(&bands, gain)
-            .stroke(SPECTRUM_BAR_WIDTH, color)
-            .cap(Cap::Round);
-        layers.push(Box::new(
-            Canvas::new()
-                .width(COVER_SIZE)
-                .height(COVER_SIZE)
-                .shapes(vec![Box::new(bars)]),
-        ));
-    }
-    layers.push(Box::new(cover_center));
-
-    Rectangle::new()
+    let bars = spectrum_bars(&bands, gain)
+        .stroke(SPECTRUM_BAR_WIDTH, theme.accent)
+        .cap(Cap::Round);
+    let spectrum = Canvas::new()
         .width(COVER_SIZE)
         .height(COVER_SIZE)
-        .child(Stack::new(layers).width(Parent).height(Parent))
+        .shapes(vec![Box::new(bars)]);
+
+    Rectangle::new().width(COVER_SIZE).height(COVER_SIZE).child(
+        Stack::new(vec![Box::new(spectrum), Box::new(cover_center)])
+            .width(Parent)
+            .height(Parent),
+    )
 }
 
 fn spectrum_bars(bands: &visualizer::BandLevels, gain: f32) -> Path {
     let center = COVER_SIZE * 0.5;
     let angle_step = std::f32::consts::TAU / bands.len() as f32;
-    let travel = (SPECTRUM_OUTER_RADIUS - SPECTRUM_INNER_RADIUS - material_space::XS) * gain;
     let mut bars = Path::new();
-    for (index, level) in bands
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, level)| *level > 0)
-    {
+    for (index, level) in bands.iter().copied().enumerate() {
         let angle = index as f32 * angle_step;
         let (sin, cos) = angle.sin_cos();
-        let radius = SPECTRUM_INNER_RADIUS + travel * f32::from(level) / 100.0;
+        let radius = spectrum_radius(level, gain);
         bars = bars
             .move_to(
                 center + sin * SPECTRUM_INNER_RADIUS,
@@ -578,6 +561,12 @@ fn spectrum_bars(bands: &visualizer::BandLevels, gain: f32) -> Path {
             .line_to(center + sin * radius, center - cos * radius);
     }
     bars
+}
+
+fn spectrum_radius(level: u8, gain: f32) -> f32 {
+    let minimum = SPECTRUM_INNER_RADIUS + SPECTRUM_MIN_LENGTH;
+    let intensity = f32::from(level) / 100.0 * gain;
+    f32::blend(minimum, SPECTRUM_OUTER_RADIUS, intensity)
 }
 
 fn seek_bar(
@@ -1367,6 +1356,18 @@ fn percent_decode(value: &str) -> String {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+
+    #[test]
+    fn spectrum_bars_keep_a_minimum_when_silent_or_paused() {
+        let minimum = SPECTRUM_INNER_RADIUS + SPECTRUM_MIN_LENGTH;
+        assert_eq!(spectrum_radius(0, 1.0), minimum);
+        assert_eq!(spectrum_radius(100, 0.0), minimum);
+        assert_eq!(
+            spectrum_radius(100, 0.5),
+            (minimum + SPECTRUM_OUTER_RADIUS) * 0.5
+        );
+        assert_eq!(spectrum_radius(100, 1.0), SPECTRUM_OUTER_RADIUS);
+    }
 
     #[test]
     fn lyric_changes_keep_outgoing_rows_and_reset_on_a_new_song() {
