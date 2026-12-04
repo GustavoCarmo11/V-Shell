@@ -7,6 +7,7 @@ mod material_shapes;
 mod modules;
 mod monitor_brightness;
 mod motion;
+mod notification_popout;
 mod rail_battery;
 mod rail_clock;
 mod rail_icons;
@@ -267,6 +268,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let controls_panel = right_panels::controls_panel(theme, monitor, power_visible);
     let (controls_hover, controls_input) =
         right_panels::controls_hover_area(monitor, BORDER_SIZE, &controls_panel, power_visible);
+    let notification = notification_popout::panel(theme, monitor);
 
     // Keep origin hover targets independent of the panel animation, so
     // dismissing a panel under a stationary pointer does not re-enter it.
@@ -307,6 +309,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     ];
     input_areas.extend(controls_input);
     input_areas.extend(power_panel.input_area(monitor));
+    input_areas.extend(notification.as_ref().and_then(|panel| panel.input));
     for geometry in [status_panel.geometry, tray_geometry].into_iter().flatten() {
         input_areas.extend(geometry.input(monitor.width as f32, monitor.height as f32));
     }
@@ -401,8 +404,13 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         ],
         // Dashboard geometry in full-window coordinates.
         [panel_left, panel_top, panel_width, panel_height],
-        // Dashboard radius, progress and merge radius.
-        [BORDER_RADIUS, shape_progress, DASHBOARD_MERGE_RADIUS, 0.0],
+        // Dashboard style and notification width.
+        [
+            BORDER_RADIUS,
+            shape_progress,
+            DASHBOARD_MERGE_RADIUS,
+            notification.as_ref().map_or(0.0, |panel| panel.width),
+        ],
         // Same centered 2D deformation matrix used by the Dashboard widget.
         [
             deformation.sx,
@@ -417,12 +425,14 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             LAUNCHER_WIDTH,
             launcher_height,
         ],
-        // Launcher corner radius, visibility progress and merge radius.
+        // Launcher style and visible notification height.
         [
             material_shape::PANEL,
             launcher_progress,
             material_shape::CARD,
-            0.0,
+            notification
+                .as_ref()
+                .map_or(0.0, |panel| panel.visible_height),
         ],
         // Same centered 2D deformation matrix used by the Launcher clip.
         [
@@ -589,6 +599,10 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                         Box::new(status_panel.widget),
                         Box::new(controls_panel.widget),
                         Box::new(power_panel.widget),
+                        Box::new(notification.map_or_else(
+                            || Rectangle::new().width(0.0).height(0.0),
+                            |panel| panel.widget,
+                        )),
                     ])
                     .width(Parent)
                     .height(Parent),

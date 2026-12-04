@@ -43,10 +43,57 @@ const SCROLL_ID: &str = "v-shell-launcher-app-list";
 struct LauncherUiState {
     query: String,
     selected: usize,
-    selection: Option<Animation<f32>>,
+    selection: Mutex<Option<SelectionMotion>>,
     height: Mutex<Option<Spring>>,
     previous_rows: Vec<VisibleResult>,
     filter_motion: Option<Animation<f32>>,
+}
+
+struct SelectionMotion {
+    position: Animation<f32>,
+    followed_offset: Option<f32>,
+}
+
+impl SelectionMotion {
+    fn sample(&mut self, selected: usize, maximum_offset: f32, viewport: f32) -> (f32, f32) {
+        let stored_offset = ScrollArea::offset(SCROLL_ID);
+        let offset = stored_offset.clamp(0.0, maximum_offset);
+        let target = selected as f32 * ROW_PITCH;
+        let y = self.position.value();
+
+        // Wheel and touchpad scrolling can take over before the key animation ends.
+        if self.followed_offset != Some(stored_offset) {
+            self.followed_offset = None;
+            return (y, offset);
+        }
+
+        let visible_offset = selection_offset(y, offset, viewport).clamp(0.0, maximum_offset);
+        if visible_offset != stored_offset {
+            ScrollArea::set_offset(SCROLL_ID, visible_offset);
+        }
+        self.followed_offset = (y != target).then_some(visible_offset);
+        (y, visible_offset)
+    }
+}
+
+fn selection_offset(y: f32, offset: f32, viewport: f32) -> f32 {
+    offset.clamp(y + ROW_HEIGHT - viewport, y)
+}
+
+#[cfg(test)]
+#[test]
+fn the_launcher_indicator_stays_at_the_bottom_while_rows_scroll() {
+    let viewport = 3.0 * ROW_PITCH - ROW_GAP;
+    let bottom = viewport - ROW_HEIGHT;
+    assert_eq!(selection_offset(bottom, 0.0, viewport), 0.0);
+
+    let next = bottom + ROW_PITCH;
+    let offset = selection_offset(next, 0.0, viewport);
+    assert_eq!(offset, ROW_PITCH);
+    assert_eq!(next - offset, bottom);
+
+    let next = next + ROW_PITCH;
+    assert_eq!(next - selection_offset(next, offset, viewport), bottom);
 }
 
 struct VisibleResult {
@@ -188,7 +235,7 @@ impl LauncherState {
         state.filter_motion = Some(motion);
         state.query = query;
         state.selected = 0;
-        state.selection = None;
+        state.selection = Mutex::default();
         drop(state);
         ScrollArea::set_offset(SCROLL_ID, 0.0);
     }
@@ -239,33 +286,18 @@ impl LauncherState {
 
         let mut state = LauncherUiState::write();
         state.selected = selected;
-        state
+        let selection = state
             .selection
-            .get_or_insert_with(|| {
-                Animation::new(current as f32)
-                    .duration(material::motion::EFFECTS_FAST)
-                    .easing(amane::Easing::Out)
-            })
-            .to(selected as f32);
-        drop(state);
-
-        // Keep the highlighted result inside the viewport while navigating.
-        let current_offset = ScrollArea::offset(SCROLL_ID);
-        let item_top = selected as f32 * ROW_PITCH;
-        let item_bottom = item_top + ROW_HEIGHT;
-        let viewport_height = (Self::height() - PANEL_CHROME_HEIGHT).max(ROW_HEIGHT);
-        let viewport_bottom = current_offset + viewport_height;
-        let next_offset = if item_top < current_offset {
-            item_top
-        } else if item_bottom > viewport_bottom {
-            item_bottom - viewport_height
-        } else {
-            current_offset
-        };
-
-        if (next_offset - current_offset).abs() > f32::EPSILON {
-            ScrollArea::set_offset(SCROLL_ID, next_offset);
-        }
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner());
+        let motion = selection.get_or_insert_with(|| SelectionMotion {
+            position: Animation::new(current as f32 * ROW_PITCH)
+                .duration(material::motion::EFFECTS_FAST)
+                .easing(amane::Easing::Out),
+            followed_offset: None,
+        });
+        motion.followed_offset = Some(ScrollArea::offset(SCROLL_ID));
+        motion.position.to(selected as f32 * ROW_PITCH);
     }
 
     fn launch_selected() {
@@ -381,19 +413,28 @@ impl LauncherState {
             .collect();
         let count = matches.len();
         let content_height = (count as f32 * ROW_PITCH - ROW_GAP).max(viewport);
-        let offset = ScrollArea::offset(SCROLL_ID).clamp(0.0, content_height - viewport);
+        let maximum_offset = content_height - viewport;
+        let selected = state.selected.min(count.saturating_sub(1));
+        let last_row = count.saturating_sub(1) as f32 * ROW_PITCH;
+        let mut selection = state
+            .selection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (selection_y, offset) = if let Some(motion) = selection.as_mut() {
+            motion.sample(selected, maximum_offset, viewport)
+        } else {
+            (
+                selected as f32 * ROW_PITCH,
+                ScrollArea::offset(SCROLL_ID).clamp(0.0, maximum_offset),
+            )
+        };
+        drop(selection);
         let first = (offset / ROW_PITCH).floor() as usize;
         let visible = (viewport / ROW_PITCH).ceil() as usize + 1;
         let progress = state.filter_progress();
-        let selected = state.selected.min(count.saturating_sub(1));
         let mut rows: Vec<Box<dyn Widget>> = Vec::new();
         if count > 0 {
-            let y = state
-                .selection
-                .as_ref()
-                .map_or(selected as f32, Animation::value)
-                .clamp(0.0, count.saturating_sub(1) as f32)
-                * ROW_PITCH;
+            let y = selection_y.clamp(0.0, last_row);
             let (y, opacity) = if progress < 1.0 {
                 let (position, opacity) =
                     state.result_appearance(matches[selected], y - offset, progress);

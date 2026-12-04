@@ -570,7 +570,7 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
         material::type_size::TITLE_MEDIUM,
     )));
     children.push(Box::new(profile_picker(theme)));
-    card_content(children, theme)
+    card_content_with_justify(children, amane::SpaceBetween.into())
 }
 
 const PROFILES: [(&str, &str); 3] = [

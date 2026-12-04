@@ -113,16 +113,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     println!("Thumbnail: {}x{}", thumbnail.width(), thumbnail.height());
 
     let colorfulness = calc_colourfulness(&pixels);
-    let seed = extract::source_color(&pixels, average_argb);
-    let (variant, variant_name) = if colorfulness < 10.0 && seed.chroma() < 15.0 {
+    let source = extract::source_color(&pixels, average_argb);
+    let (variant, variant_name) = if source.dominant || colorfulness >= 20.0 {
+        (Variant::TonalSpot, "tonalspot")
+    } else if colorfulness < 10.0 && source.color.chroma() < 15.0 {
         (Variant::Neutral, "neutral")
-    } else if colorfulness < 20.0 {
+    } else {
         // Preserve small colored details on generally muted wallpapers.
         (Variant::Content, "content")
-    } else {
-        (Variant::TonalSpot, "tonalspot")
     };
-    let source_seed = seed.to_argb();
+    let source_seed = source.color.to_argb();
 
     println!("Colorfulness: {colorfulness:.2}");
     println!("Selected variant: {variant_name}");
@@ -137,7 +137,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut content = String::new();
 
     // Informações da extração.
-    content.push_str("version=2\n");
+    content.push_str("version=3\n");
 
     content.push_str(&format!("source={}\n", source_seed.to_hex()));
 

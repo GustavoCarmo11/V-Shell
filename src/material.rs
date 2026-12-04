@@ -72,6 +72,8 @@ pub mod icon {
     pub const LOCK: &str = "\u{e897}";
     pub const LINK: &str = "\u{e157}";
     pub const SEARCH: &str = "\u{e8b6}";
+    pub const NOTIFICATIONS: &str = "\u{e7f4}";
+    pub const CLOSE: &str = "\u{e5cd}";
     pub const CHECK: &str = "\u{e5ca}";
     pub const RADIO_CHECKED: &str = "\u{e837}";
     pub const RADIO_UNCHECKED: &str = "\u{e836}";
@@ -174,6 +176,7 @@ pub mod motion {
     pub const EFFECTS_MEDIUM: Duration = Duration::from_millis(250);
     pub const EFFECTS_DEFAULT: Duration = Duration::from_millis(300);
     pub const EFFECTS_SLOW: Duration = Duration::from_millis(700);
+    pub const ICON_SWAP_GAP: Duration = Duration::from_micros(500);
     /// Small spatial controls such as switches use a brief spring response.
     pub const SPATIAL_FAST: Duration = Duration::from_millis(240);
     /// Panels and section changes use the standard spatial time scale.

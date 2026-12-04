@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Audio, Blend, Center, Color, Column, InputArea, Key, Monitor, Padding, Parent,
-    Pointer, Rectangle, Service, Stack, Text, Widget, request_frame,
+    Pointer, Rectangle, Service, SpaceBetween, Stack, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
-use crate::motion::{Motion, PanelId};
+use crate::motion::{Motion, PanelId, icon_gap_elapsed};
 use crate::theme::ThemeColors;
 
 const POWER_BUTTON_SIZE: f32 = 64.0;
@@ -99,6 +99,7 @@ const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
 const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(1800);
+const CONTROL_ICON_GAP: Duration = Duration::from_millis(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Levels {
@@ -112,6 +113,9 @@ struct SliderState {
     pending_until: Option<Instant>,
     position: crate::motion::Spring,
     percentage: Animation<f32>,
+    icon_visibility: Animation<f32>,
+    icon_return_pending: bool,
+    icon_gap_until: Option<Instant>,
     glyph: &'static str,
     previous_glyph: &'static str,
     glyph_slide: Animation<f32>,
@@ -134,9 +138,12 @@ impl SliderState {
                 },
             ),
             percentage: Animation::new(0.0).duration(material::motion::EFFECTS_SHORT),
+            icon_visibility: Animation::new(1.0).duration(material::motion::EFFECTS_FAST),
+            icon_return_pending: false,
+            icon_gap_until: None,
             glyph,
             previous_glyph: glyph,
-            glyph_slide: Animation::new(1.0).duration(material::motion::EFFECTS_SHORT),
+            glyph_slide: Animation::new(1.0).duration(material::motion::EFFECTS_FAST),
         }
     }
 
@@ -168,20 +175,33 @@ impl SliderState {
         if self.glyph != glyph {
             self.previous_glyph = self.glyph;
             self.glyph = glyph;
-            self.glyph_slide = Animation::new(0.0).duration(material::motion::EFFECTS_SHORT);
+            self.glyph_slide = Animation::new(0.0).duration(material::motion::EFFECTS_FAST);
             self.glyph_slide.to(1.0);
         }
     }
 
-    fn sample(&mut self) -> SliderView {
+    fn sample(&mut self, now: Instant) -> SliderView {
         let position = self.position.sample();
         self.percentage.to(if position.settled { 0.0 } else { 1.0 });
+        let percentage = self.percentage.value();
         if !position.settled {
+            self.icon_return_pending = true;
+            self.icon_gap_until = None;
             request_frame();
+        } else if self.icon_return_pending
+            && percentage == 0.0
+            && self.icon_visibility.value() == 0.0
+            && icon_gap_elapsed(&mut self.icon_gap_until, now, CONTROL_ICON_GAP)
+        {
+            self.icon_return_pending = false;
+            self.icon_gap_until = None;
         }
+        self.icon_visibility
+            .to(if self.icon_return_pending { 0.0 } else { 1.0 });
         SliderView {
             position: position.position.clamp(0.0, 100.0),
-            percentage: self.percentage.value(),
+            percentage,
+            icon_visibility: self.icon_visibility.value(),
             glyph: self.glyph,
             previous_glyph: self.previous_glyph,
             glyph_slide: self.glyph_slide.value(),
@@ -192,6 +212,7 @@ impl SliderState {
 struct SliderView {
     position: f32,
     percentage: f32,
+    icon_visibility: f32,
     glyph: &'static str,
     previous_glyph: &'static str,
     glyph_slide: f32,
@@ -434,7 +455,7 @@ pub fn power_key(key: Key) {
 }
 
 pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
-    let progress = Motion::progress(PanelId::PowerMenu).max(0.0);
+    let progress = Motion::progress(PanelId::PowerMenu).clamp(0.0, 1.0);
     let content = Rectangle::new().width(Parent).height(Parent);
     if progress <= 0.001 {
         return panel(monitor, POWER_WIDTH, POWER_HEIGHT, progress, content);
@@ -488,7 +509,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
                 .height(Parent)
                 .gap(space::LG)
                 .align(Center)
-                .justify(Center),
+                .justify(SpaceBetween),
         );
     panel(monitor, POWER_WIDTH, POWER_HEIGHT, progress, content)
 }
@@ -518,12 +539,12 @@ pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool
         let output = monitor.name.clone();
         controls.push(Box::new(filled_slider(
             theme,
-            state.volume.sample(),
+            state.volume.sample(now),
             move |input| adjust_slider(&output, Controller::Volume, input),
         )));
         controls.push(Box::new(if state.brightness_available {
             let output = monitor.name.clone();
-            filled_slider(theme, state.brightness.sample(), move |input| {
+            filled_slider(theme, state.brightness.sample(now), move |input| {
                 adjust_slider(&output, Controller::Brightness, input);
             })
         } else {
@@ -601,7 +622,7 @@ fn filled_slider(
 ) -> Rectangle {
     let handle_y = SLIDER_TRAVEL * (1.0 - slider.position.clamp(0.0, 100.0) / 100.0);
     let drag = update.clone();
-    let icon_opacity = 1.0 - slider.percentage;
+    let icon_opacity = slider.icon_visibility;
     let indicator = |label: Text, y, opacity| {
         Rectangle::new()
             .width(Parent)
@@ -615,12 +636,12 @@ fn filled_slider(
     let contents = Stack::new(vec![
         Box::new(indicator(
             icon(slider.previous_glyph),
-            -space::SM * (slider.percentage + slider.glyph_slide),
+            -space::SM * (1.0 - icon_opacity + slider.glyph_slide),
             icon_opacity * (1.0 - slider.glyph_slide),
         )),
         Box::new(indicator(
             icon(slider.glyph),
-            space::SM * (1.0 - slider.glyph_slide - slider.percentage),
+            space::SM * (icon_opacity - slider.glyph_slide),
             icon_opacity * slider.glyph_slide,
         )),
         Box::new(indicator(
@@ -778,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_level_restores_the_icon_even_while_feedback_is_open() {
+    fn a_settled_level_clears_the_value_before_the_icon_returns() {
         let now = Instant::now();
         let mut controls = ControlState::new(Levels {
             volume: 40,
@@ -786,8 +807,21 @@ mod tests {
             brightness: Some(50),
         });
         controls.show_feedback(Controller::Volume, now);
-        controls.volume.percentage = Animation::new(1.0).duration(Duration::ZERO);
-        assert_eq!(controls.volume.sample().percentage, 0.0);
+        let slider = &mut controls.volume;
+        slider.percentage = Animation::new(1.0).duration(Duration::ZERO);
+        slider.icon_visibility = Animation::new(0.0).duration(Duration::ZERO);
+        slider.icon_return_pending = true;
+
+        let blank = slider.sample(now);
+        assert_eq!(blank.percentage, 0.0);
+        assert_eq!(blank.icon_visibility, 0.0);
+        assert_eq!(
+            slider
+                .sample(now + CONTROL_ICON_GAP - Duration::from_micros(1))
+                .icon_visibility,
+            0.0
+        );
+        assert_eq!(slider.sample(now + CONTROL_ICON_GAP).icon_visibility, 1.0);
         assert_eq!(controls.feedback_until, Some(now + MEDIA_FEEDBACK_DURATION));
     }
 

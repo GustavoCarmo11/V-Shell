@@ -10,6 +10,8 @@ V-Shell is a Rust Wayland shell built with Amane, Vello/WGPU and GLSL. It integr
 
 The status and tray pop-outs use the geometry in `src/rail_popout.rs`. Keep its animated bounds and deformation consistent with the uniforms in `src/main.rs` and `shaders/shell-frame.frag` so the pop-outs remain joined to the shell surface.
 
+`src/notification_popout.rs` displays notifications from Amane's session D-Bus service. Keep the visible height, input region and top-right shape in sync with the shared shader. The notification slides down from the top with easing.
+
 `src/right_panels.rs` builds the power menu opened by the rail button or IPC and the volume/brightness controls. Keep their input regions aligned with the shared shader. `src/monitor_brightness.rs` uses `brightnessctl` or logind for internal backlights and optional DDC/CI for external displays. `src/rail_locks.rs` reads Caps Lock and Num Lock from Linux keyboard LEDs. Hyprland blurs the translucent `caelestia-rs-bar` layer.
 
 Use `ThemeColors::surface` for backgrounds with their own alpha. The shell, workspace capsule, status icon capsule, dashboard cards and calendar use separate opacity tokens in `src/material.rs`. The backgrounds are composited in the shared Wayland layer. Apply alpha to the fill so foreground text, icons and controls retain their contrast.

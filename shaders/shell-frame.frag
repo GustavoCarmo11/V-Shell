@@ -5,10 +5,10 @@
 // values[0] = rail width, frame thickness, inner-left radius, inner-right radius
 // values[1] = shared surface RGBA
 // values[2] = Dashboard x, y, width, height (undeformed layout rectangle)
-// values[3] = Dashboard radius, open progress, merge radius, reserved
+// values[3] = Dashboard radius, open progress, merge radius, notification width
 // values[4] = Dashboard affine deformation matrix: m00, m01, m10, m11
 // values[5] = Launcher x, y, width, height
-// values[6] = Launcher radius, progress, merge radius, reserved
+// values[6] = Launcher radius, progress, merge radius, visible notification height
 // values[7] = Launcher affine deformation matrix: m00, m01, m10, m11
 // values[8] = Status pop-out x, y, width, height
 // values[9] = shared left pop-out radius, status progress, merge radius, tray progress
@@ -146,8 +146,8 @@ void main() {
         shapeDistance = smoothMin(shapeDistance, launcherDistance, launcherMerge);
     }
 
-    // Status pop-outs share one surface with the rail. Their left corners are
-    // square so the morphing SDF can join the panel to the bar without a seam.
+    // Status and tray pop-outs share the rail connection and exposed corner
+    // radius. The status panel also joins the frame along its bottom edge.
     vec4 statusStyle = values[9];
     for (int i = 0; i < 2; ++i) {
         float progress = i == 0 ? statusStyle.y : statusStyle.w;
@@ -175,19 +175,15 @@ void main() {
         );
 
         float statusRadius = statusStyle.x;
-        // The tray is suspended above the clock; give its lower return
-        // into the rail a wider curve than the bottom-anchored status panel.
-        float trayBottomRadius = statusRadius * 1.5;
         float statusDistance = sdRoundedBoxPerCorner(
             statusLocal,
             statusSize * 0.5,
             0.0,
             statusRadius,
-            i == 0 ? 0.0 : trayBottomRadius,
+            i == 0 ? 0.0 : statusRadius,
             0.0
         );
-        float seam = i == 1 && statusLocal.y > 0.0 ? statusStyle.z * 1.75 : statusStyle.z;
-        shapeDistance = smoothMin(shapeDistance, statusDistance, seam);
+        shapeDistance = smoothMin(shapeDistance, statusDistance, statusStyle.z);
     }
 
     for (int i = 0; i < 2; ++i) {
@@ -203,6 +199,19 @@ void main() {
             radius, 0.0, 0.0, radius
         );
         shapeDistance = smoothMin(shapeDistance, rightDistance, values[13].w);
+    }
+
+    // The notification extends down from the top and stays joined to the right frame.
+    if (values[6].w > 0.001) {
+        vec2 notificationSize = vec2(values[3].w, values[6].w) + vec2(frameThickness);
+        vec2 notificationHalf = notificationSize * 0.5;
+        vec2 notificationCenter = vec2(size.x - notificationHalf.x, notificationHalf.y);
+        float notificationDistance = sdRoundedBoxPerCorner(
+            p - notificationCenter,
+            notificationHalf,
+            0.0, 0.0, 0.0, values[13].z
+        );
+        shapeDistance = smoothMin(shapeDistance, notificationDistance, values[13].w);
     }
 
     // Keep a uniform surface alpha inside and feather only the outer half pixel.

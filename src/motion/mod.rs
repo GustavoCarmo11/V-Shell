@@ -22,6 +22,16 @@ use self::presets::{
 pub const PANEL_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(180);
 pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(600);
 
+/// Start the gap after the outgoing content has cleared and keep drawing until it expires.
+pub fn icon_gap_elapsed(deadline: &mut Option<Instant>, now: Instant, duration: Duration) -> bool {
+    let until = *deadline.get_or_insert(now + duration);
+    if now < until {
+        request_frame();
+        return false;
+    }
+    true
+}
+
 /// Stable identifiers for independent shell-panel transitions.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
