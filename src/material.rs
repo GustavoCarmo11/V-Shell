@@ -157,14 +157,12 @@ pub mod component {
 }
 
 pub mod opacity {
-    pub const SHELL: f32 = 0.935;
-    pub const WORKSPACES: f32 = 0.9075;
-    pub const STATUS_ICONS: f32 = 0.78375;
-    pub const TRAY_ICONS: f32 = 0.825;
+    pub const SHELL: f32 = 0.85;
+    pub const RAIL_GROUPS: f32 = 0.78375;
     pub const LAUNCHER_SEARCH: f32 = 0.55;
-    pub const DASHBOARD_CARD: f32 = 0.7315;
+    pub const DASHBOARD_CARD: f32 = 0.65835;
     pub const DASHBOARD_CALENDAR: f32 = DASHBOARD_CARD;
-    pub const DASHBOARD_MEDIA_CARD: f32 = 0.78375;
+    pub const DASHBOARD_MEDIA_CARD: f32 = 0.705375;
     pub const CPU_TEMPERATURE: f32 = 0.55;
 }
 

@@ -14,7 +14,7 @@ The status and tray pop-outs use the geometry in `src/rail_popout.rs`. Keep its 
 
 `src/right_panels.rs` builds the power menu opened by the rail button or IPC and the volume/brightness controls. Keep their input regions aligned with the shared shader. `src/monitor_brightness.rs` uses `brightnessctl` or logind for internal backlights and optional DDC/CI for external displays. `src/rail_locks.rs` reads Caps Lock and Num Lock from Linux keyboard LEDs. Hyprland blurs the translucent `caelestia-rs-bar` layer.
 
-Use `ThemeColors::surface` for backgrounds with their own alpha. The shell, workspace capsule, status icon capsule, dashboard cards and calendar use separate opacity tokens in `src/material.rs`. The backgrounds are composited in the shared Wayland layer. Apply alpha to the fill so foreground text, icons and controls retain their contrast.
+Use `ThemeColors::surface` for backgrounds with their own alpha. The workspace, tray and status capsules share the rail opacity token in `src/material.rs`. The shell and dashboard have their own opacity tokens. The backgrounds are composited in the shared Wayland layer. Apply alpha to the fill so foreground text, icons and controls retain their contrast.
 
 Use Amane widgets for UI and `Service` implementations for reactive state. Keep state updates distinct from rendering. Hyprland events use Unix sockets.
 

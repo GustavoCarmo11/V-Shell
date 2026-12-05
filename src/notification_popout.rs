@@ -15,6 +15,7 @@ use crate::theme::ThemeColors;
 const WIDTH: f32 = 384.0;
 const IMAGE_SIZE: f32 = 2.0 * component::ICON;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const CLOSING_CONTENT_OPACITY: f32 = 0.30;
 
 pub struct Popout {
     pub widget: Rectangle,
@@ -49,9 +50,10 @@ impl State {
         };
         let reveal = self.reveal.value();
         if open && reveal <= 0.001 {
-            self.content_opacity = Animation::new(1.0).duration(motion::EFFECTS_FAST);
+            self.content_opacity = Animation::new(1.0).duration(motion::EFFECTS_MEDIUM);
         }
-        self.content_opacity.to(target);
+        self.content_opacity
+            .to(if open { 1.0 } else { CLOSING_CONTENT_OPACITY });
         self.reveal = Animation::new(reveal).duration(duration).easing(easing);
         self.reveal.to(target);
     }
@@ -61,7 +63,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
         toast: None,
         reveal: Animation::new(0.0),
-        content_opacity: Animation::new(1.0).duration(motion::EFFECTS_FAST),
+        content_opacity: Animation::new(1.0).duration(motion::EFFECTS_MEDIUM),
         open: false,
     });
 }

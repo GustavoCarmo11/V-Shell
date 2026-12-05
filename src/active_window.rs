@@ -1,5 +1,4 @@
 use std::{
-    cell::RefCell,
     env,
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
@@ -9,60 +8,39 @@ use std::{
 use amane::{Animation, Easing, Service};
 use serde_json::Value;
 
-use crate::material::motion::{EFFECTS_DEFAULT, EFFECTS_SHORT};
-
-thread_local! {
-    static TITLE_LAYERS: RefCell<Vec<TitleLayer>> = const { RefCell::new(Vec::new()) };
-}
-
-struct TitleLayer {
-    title: String,
-    opacity: Animation<f32>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ActiveWindowInfo {
-    class: String,
-    title: String,
+pub struct ActiveWindowInfo {
+    pub class: String,
+    pub title: String,
 }
 
 #[derive(Default)]
 pub struct ActiveWindow {
     current: Option<ActiveWindowInfo>,
+    previous_title: Option<String>,
+    title_transition: Option<Animation<f32>>,
 }
 
 impl ActiveWindow {
-    /// Starts the fade on the first frame showing a title change.
-    pub fn title_layers() -> Vec<(String, f32)> {
+    pub fn current() -> Option<ActiveWindowInfo> {
+        Self::read().current.clone()
+    }
+
+    /// Returns the outgoing title and the incoming title's crossfade progress.
+    pub fn title_transition() -> (Option<String>, f32) {
         let active = Self::read();
-        let title = Self::display_title(active.current.as_ref());
-        TITLE_LAYERS.with_borrow_mut(|layers| {
-            let mut has_current = false;
-            let mut visible = Vec::new();
-            layers.retain_mut(|layer| {
-                let selected = layer.title == title;
-                has_current |= selected;
-                layer.opacity.to(if selected { 1.0 } else { 0.0 });
-                let opacity = layer.opacity.value();
-                if opacity > 0.0 {
-                    visible.push((layer.title.clone(), opacity));
-                }
-                selected || opacity > 0.0
-            });
-            if !has_current {
-                let initial = if visible.is_empty() { 1.0 } else { 0.0 };
-                let mut opacity = Animation::new(initial)
-                    .duration(EFFECTS_DEFAULT + EFFECTS_SHORT)
-                    .easing(Easing::InOut);
-                opacity.to(1.0);
-                visible.push((title.to_owned(), opacity.value()));
-                layers.push(TitleLayer {
-                    title: title.to_owned(),
-                    opacity,
-                });
-            }
-            visible
-        })
+        let Some(animation) = active.title_transition.as_ref() else {
+            return (None, 1.0);
+        };
+
+        let progress = animation.value().clamp(0.0, 1.0);
+        let previous_title = if progress < 1.0 {
+            active.previous_title.clone()
+        } else {
+            None
+        };
+
+        (previous_title, progress)
     }
 
     fn socket_path(name: &str) -> Option<PathBuf> {
@@ -123,6 +101,19 @@ impl ActiveWindow {
 
         if active.current == next {
             return;
+        }
+
+        let previous_title = Self::display_title(active.current.as_ref());
+        let next_title = Self::display_title(next.as_ref());
+
+        if previous_title != next_title {
+            active.previous_title = Some(previous_title.to_owned());
+
+            let mut transition = Animation::new(0.0)
+                .duration(crate::material::motion::EFFECTS_DEFAULT)
+                .easing(Easing::InOut);
+            transition.to(1.0);
+            active.title_transition = Some(transition);
         }
 
         active.current = next;

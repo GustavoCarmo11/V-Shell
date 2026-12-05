@@ -47,7 +47,7 @@ use wallpaper::WallpaperService;
 use workspace_motion::WorkspaceMotion;
 
 const RAIL_WIDTH: f32 = 60.0;
-const WINDOW_TITLE_MAX_SPAN: f32 = 460.0;
+const WINDOW_TITLE_MAX_CHARS: usize = 48;
 const UI_FONT: &str = material::FONT_BODY;
 const WORKSPACE_INDICATOR_SIZE: f32 = 44.0;
 const WORKSPACE_PILL_HEIGHT: f32 = 23.0;
@@ -79,7 +79,7 @@ const ORIGIN_HOVER_DEPTH: f32 = BORDER_SIZE + 28.0;
 
 fn main() {
     // Subscribe to Hyprland's active-window events before the first frame.
-    drop(ActiveWindow::read());
+    let _ = ActiveWindow::current();
 
     // Start Amane's desktop-entry scan before the Launcher is first opened.
     // Apps::listen scans XDG application and icon directories asynchronously.
@@ -796,10 +796,16 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     let rail_content_height = (height - 2.0 * material_space::SM).max(0.0);
     let workspace_bottom = 10.0 + material_space::SM + workspace_group_height;
     let locks = RailLocks::read().indicators();
-    let [(_, first), (_, second)] = locks;
-    let locks_height = LOCK_ICON_SIZE * (first + second) + LOCK_ICON_GAP * first * second;
-    let locks_base =
-        rail_content_height - BOTTOM_SECTION_HEIGHT - LOCK_CLOCK_GAP * first.max(second);
+    let visible_locks = locks.iter().filter(|(_, opacity)| *opacity > 0.0).count();
+    let locks_height = LOCK_ICON_SIZE * visible_locks as f32
+        + LOCK_ICON_GAP * visible_locks.saturating_sub(1) as f32;
+    let locks_base = rail_content_height
+        - BOTTOM_SECTION_HEIGHT
+        - if visible_locks > 0 {
+            LOCK_CLOCK_GAP
+        } else {
+            0.0
+        };
     let lower_group_top = locks_base - locks_height;
     let tray_height = tray::height(
         tray_items,
@@ -1029,43 +1035,49 @@ fn active_window_area(
     if title_span < material_space::XL {
         return area;
     }
-    let max_width = title_span.min(WINDOW_TITLE_MAX_SPAN);
-    let title_layers = ActiveWindow::title_layers()
-        .into_iter()
-        .map(|(label, opacity)| {
-            let color = Color::rgba(
-                theme.accent.red(),
-                theme.accent.green(),
-                theme.accent.blue(),
-                (f32::from(theme.accent.alpha()) * opacity).round() as u8,
-            );
-            let text = window_title_text(&label, max_width, color);
-            let width = match text.width() {
-                amane::Size::Fixed(width) => width.min(max_width),
-                _ => max_width,
-            };
-            let offset = window_title_offset(top, title_span, rail_center, width);
-            let line = Rectangle::new()
-                .width(width)
-                .height(text.height())
-                .align_child(Center, Center)
-                .child(text)
-                .rotate(90.0);
-            Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(width)
-                    .align_child(Center, Center)
-                    .translate(0.0, offset)
-                    .child(line),
-            ) as Box<dyn Widget>
-        });
+    let window = ActiveWindow::current();
+    let title = window
+        .as_ref()
+        .map(|window| window.title.as_str())
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or("Desktop");
 
-    area.clip().child(
-        Stack::new(title_layers.collect())
+    let max_width = title_span.min(480.0);
+    let (previous_title, title_progress) = ActiveWindow::title_transition();
+    let incoming_opacity = title_progress.clamp(0.0, 1.0);
+    let outgoing_opacity = 1.0 - incoming_opacity;
+
+    let title_layer = |label: &str, opacity: f32| {
+        let text = window_title_text(label, max_width, theme.accent);
+        let width = match text.width() {
+            amane::Size::Fixed(width) => width.min(max_width),
+            _ => max_width,
+        };
+        let offset = window_title_offset(top, title_span, rail_center, width);
+        let line = Rectangle::new()
+            .width(width)
+            .height(text.height())
+            .align_child(Center, Center)
+            .child(text)
+            .rotate(90.0);
+        Rectangle::new()
             .width(Parent)
-            .height(Parent),
-    )
+            .height(width)
+            .align_child(Center, Center)
+            .translate(0.0, offset)
+            .opacity(opacity)
+            .child(line)
+    };
+    let mut title_layers: Vec<Box<dyn Widget>> = Vec::new();
+    if let Some(previous_title) = previous_title
+        && outgoing_opacity > 0.001
+    {
+        title_layers.push(Box::new(title_layer(&previous_title, outgoing_opacity)));
+    }
+    title_layers.push(Box::new(title_layer(title, incoming_opacity)));
+
+    area.clip()
+        .child(Stack::new(title_layers).width(Parent).height(Parent))
 }
 
 fn window_title_offset(top: f32, free_height: f32, rail_center: f32, width: f32) -> f32 {
@@ -1074,40 +1086,36 @@ fn window_title_offset(top: f32, free_height: f32, rail_center: f32, width: f32)
 }
 
 fn window_title_text(title: &str, width: f32, color: Color) -> Text {
-    let style = |text: String, size| {
+    let style = |text: String| {
         Text::new(text)
             .font(UI_FONT)
-            .size(size)
+            .size(17.0)
             .tight()
             .color(color)
     };
     let title = title.trim();
     let fits = |text: &Text| matches!(text.width(), amane::Size::Fixed(size) if size <= width);
-    for size in [
-        material::type_size::BODY_LARGE,
-        material::type_size::BODY_MEDIUM,
-    ] {
-        let text = style(title.to_owned(), size);
+    let mut boundaries: Vec<_> = title
+        .char_indices()
+        .take(WINDOW_TITLE_MAX_CHARS + 1)
+        .map(|(index, _)| index)
+        .collect();
+    if boundaries.len() <= WINDOW_TITLE_MAX_CHARS {
+        let text = style(title.to_owned());
         if fits(&text) {
             return text;
         }
     }
 
     // Measure prefixes in the actual font so proportional text stays centered.
-    let boundaries: Vec<_> = title.char_indices().map(|(index, _)| index).collect();
-    let abbreviated = |index| {
-        style(
-            format!("{}…", &title[..index]),
-            material::type_size::BODY_MEDIUM,
-        )
-    };
-    let end = boundaries.partition_point(|&index| fits(&abbreviated(index)));
-    abbreviated(
-        boundaries
-            .get(end.saturating_sub(1))
-            .copied()
-            .unwrap_or_default(),
-    )
+    // Count the ellipsis toward the character limit.
+    boundaries.truncate(WINDOW_TITLE_MAX_CHARS);
+    let end = boundaries.partition_point(|&index| fits(&style(format!("{}…", &title[..index]))));
+    let prefix_end = boundaries
+        .get(end.saturating_sub(1))
+        .copied()
+        .unwrap_or_default();
+    style(format!("{}…", &title[..prefix_end]))
 }
 
 // --------------------------------------------------
@@ -1159,7 +1167,7 @@ fn rail_lock_indicators(
             Box::new(
                 Rectangle::new()
                     .width(LOCK_ICON_SIZE)
-                    .height(LOCK_ICON_SIZE * opacity)
+                    .height(LOCK_ICON_SIZE)
                     .opacity(opacity)
                     .align_child(Center, Center)
                     .child(material::icon(glyph, LOCK_ICON_SIZE, theme.accent)),
@@ -1178,7 +1186,7 @@ fn rail_lock_indicators(
                 .child(
                     Column::new(icons)
                         .width(Parent)
-                        .gap(LOCK_ICON_GAP * locks[0].1 * locks[1].1)
+                        .gap(LOCK_ICON_GAP)
                         .align(Center),
                 ),
         )

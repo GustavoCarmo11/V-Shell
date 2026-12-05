@@ -125,9 +125,10 @@ impl ThemeColors {
 
         let (color, alpha) = match layer {
             SurfaceLayer::Shell => (self.bar_surface, opacity::SHELL),
-            SurfaceLayer::Workspaces => (self.button_surface, opacity::WORKSPACES),
-            SurfaceLayer::StatusIcons => (self.workspace_group_surface, opacity::STATUS_ICONS),
-            SurfaceLayer::TrayIcons => (self.workspace_group_surface, opacity::TRAY_ICONS),
+            SurfaceLayer::Workspaces => (self.button_surface, opacity::RAIL_GROUPS),
+            SurfaceLayer::StatusIcons | SurfaceLayer::TrayIcons => {
+                (self.workspace_group_surface, opacity::RAIL_GROUPS)
+            }
             SurfaceLayer::LauncherSearch => (self.button_surface, opacity::LAUNCHER_SEARCH),
             SurfaceLayer::DashboardCard => (self.button_surface, opacity::DASHBOARD_CARD),
             SurfaceLayer::DashboardCalendar => (self.button_surface, opacity::DASHBOARD_CALENDAR),

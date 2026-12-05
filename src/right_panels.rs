@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Audio, Blend, Center, Color, Column, InputArea, Key, Monitor, Padding, Parent,
-    Pointer, Rectangle, Service, SpaceBetween, Stack, Text, Widget, request_frame,
+    Pointer, Rectangle, Service, Stack, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
@@ -99,7 +99,8 @@ const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
 const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(1800);
-const CONTROL_ICON_GAP: Duration = Duration::from_millis(60);
+const CONTROL_ICON_GAP: Duration = Duration::from_millis(80);
+const CONTROL_ICON_FADE: Duration = material::motion::EFFECTS_MEDIUM;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Levels {
@@ -118,7 +119,7 @@ struct SliderState {
     icon_gap_until: Option<Instant>,
     glyph: &'static str,
     previous_glyph: &'static str,
-    glyph_slide: Animation<f32>,
+    glyph_fade: Animation<f32>,
 }
 
 impl SliderState {
@@ -137,13 +138,13 @@ impl SliderState {
                     max_duration: material::motion::EFFECTS_SLOW,
                 },
             ),
-            percentage: Animation::new(0.0).duration(material::motion::EFFECTS_SHORT),
-            icon_visibility: Animation::new(1.0).duration(material::motion::EFFECTS_FAST),
+            percentage: Animation::new(0.0).duration(material::motion::EFFECTS_FAST),
+            icon_visibility: Animation::new(1.0).duration(CONTROL_ICON_FADE),
             icon_return_pending: false,
             icon_gap_until: None,
             glyph,
             previous_glyph: glyph,
-            glyph_slide: Animation::new(1.0).duration(material::motion::EFFECTS_FAST),
+            glyph_fade: Animation::new(1.0).duration(CONTROL_ICON_FADE),
         }
     }
 
@@ -175,8 +176,8 @@ impl SliderState {
         if self.glyph != glyph {
             self.previous_glyph = self.glyph;
             self.glyph = glyph;
-            self.glyph_slide = Animation::new(0.0).duration(material::motion::EFFECTS_FAST);
-            self.glyph_slide.to(1.0);
+            self.glyph_fade = Animation::new(0.0).duration(CONTROL_ICON_FADE);
+            self.glyph_fade.to(1.0);
         }
     }
 
@@ -204,7 +205,7 @@ impl SliderState {
             icon_visibility: self.icon_visibility.value(),
             glyph: self.glyph,
             previous_glyph: self.previous_glyph,
-            glyph_slide: self.glyph_slide.value(),
+            glyph_fade: self.glyph_fade.value(),
         }
     }
 }
@@ -215,7 +216,7 @@ struct SliderView {
     icon_visibility: f32,
     glyph: &'static str,
     previous_glyph: &'static str,
-    glyph_slide: f32,
+    glyph_fade: f32,
 }
 
 struct ControlState {
@@ -509,7 +510,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
                 .height(Parent)
                 .gap(space::LG)
                 .align(Center)
-                .justify(SpaceBetween),
+                .justify(Center),
         );
     panel(monitor, POWER_WIDTH, POWER_HEIGHT, progress, content)
 }
@@ -623,12 +624,11 @@ fn filled_slider(
     let handle_y = SLIDER_TRAVEL * (1.0 - slider.position.clamp(0.0, 100.0) / 100.0);
     let drag = update.clone();
     let icon_opacity = slider.icon_visibility;
-    let indicator = |label: Text, y, opacity| {
+    let indicator = |label: Text, opacity| {
         Rectangle::new()
             .width(Parent)
             .height(Parent)
             .align_child(Center, Center)
-            .translate(0.0, y)
             .opacity(opacity)
             .child(label)
     };
@@ -636,19 +636,16 @@ fn filled_slider(
     let contents = Stack::new(vec![
         Box::new(indicator(
             icon(slider.previous_glyph),
-            -space::SM * (1.0 - icon_opacity + slider.glyph_slide),
-            icon_opacity * (1.0 - slider.glyph_slide),
+            icon_opacity * (1.0 - slider.glyph_fade),
         )),
         Box::new(indicator(
             icon(slider.glyph),
-            space::SM * (icon_opacity - slider.glyph_slide),
-            icon_opacity * slider.glyph_slide,
+            icon_opacity * slider.glyph_fade,
         )),
         Box::new(indicator(
             Text::new(format!("{:.0}%", slider.position))
                 .size(type_size::LABEL_SMALL)
                 .color(theme.bar_surface),
-            space::SM * (1.0 - slider.percentage),
             slider.percentage,
         )),
     ])
