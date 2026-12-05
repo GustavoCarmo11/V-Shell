@@ -118,7 +118,7 @@ impl DashboardTab {
                 };
                 media::view(theme, focus, NAVIGATION_SLOT, available_width)
             }
-            Self::Performance => performance::view(theme),
+            Self::Performance => performance::view(theme, available_width),
             Self::Wallpapers => wallpapers::view(theme, focused),
         }
     }
@@ -157,7 +157,9 @@ pub fn dashboard_dimensions(available_panel_width: f32) -> DashboardDimensions {
     let (content_width, content_height) = match selected_tab() {
         DashboardTab::Dash => dash::content_size(),
         DashboardTab::Media => media::content_size(available_content_width(available_panel_width)),
-        DashboardTab::Performance => performance::content_size(),
+        DashboardTab::Performance => {
+            performance::content_size(available_content_width(available_panel_width))
+        }
         DashboardTab::Wallpapers => wallpapers::content_size(),
     };
 

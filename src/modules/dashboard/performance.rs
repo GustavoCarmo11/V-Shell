@@ -30,6 +30,7 @@ const TEMPERATURE_BADGE: f32 = 96.0;
 const TRAFFIC_SAMPLES: usize = 45;
 const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
 const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
+const PREFERRED_SCALE: f32 = 1.10;
 
 thread_local! {
     static TEMPERATURE_MORPH: RefCell<Option<ShapeMorph>> = const { RefCell::new(None) };
@@ -111,11 +112,16 @@ pub(super) fn set_enabled(enabled: bool) {
     }
 }
 
-pub(super) fn content_size() -> (f32, f32) {
-    (CONTENT_WIDTH, CONTENT_HEIGHT)
+fn layout_scale(available_width: f32) -> f32 {
+    (available_width / CONTENT_WIDTH).clamp(1.0, PREFERRED_SCALE)
 }
 
-pub(super) fn view(theme: ThemeColors) -> Rectangle {
+pub(super) fn content_size(available_width: f32) -> (f32, f32) {
+    let scale = layout_scale(available_width);
+    (CONTENT_WIDTH * scale, CONTENT_HEIGHT * scale)
+}
+
+pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
     set_enabled(true);
 
     let cpu = Cpu::read().percent();
@@ -243,7 +249,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
 
     let battery_card = battery_tank_card(battery.0, battery.1 as f32, battery.2, battery.3, theme);
 
-    Rectangle::new()
+    let cards = Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(CONTENT_HEIGHT)
         .fill(Color::TRANSPARENT)
@@ -254,7 +260,13 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
                 .gap(COLUMN_GAP)
                 .align(Start)
                 .justify(Start),
-        )
+        );
+    let (width, height) = content_size(available_width);
+    Rectangle::new()
+        .width(width)
+        .height(height)
+        .align_child(Center, Center)
+        .child(cards.scale(layout_scale(available_width)))
 }
 
 fn hero_card(

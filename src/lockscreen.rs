@@ -1,14 +1,14 @@
 pub(crate) mod desktop;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Blend, Center, Color, Column, Easing, End, Full, Gradient, Image, Key, Layer,
-    LayerWindow, Lock, Monitor, Parent, Rectangle, Row, Service, Stack, Text, TextInput, Weight,
-    Widget, Zone,
+    Animation, Blend, Center, Color, Column, Easing, End, Full, Image, Key, Layer, LayerWindow,
+    Lock, Monitor, Parent, Rectangle, Row, Service, Stack, Text, TextInput, Weight, Widget, Zone,
 };
 
 use crate::image_preview;
@@ -27,20 +27,19 @@ const ENTRANCE_LIFT: f32 = space::XL + space::LG;
 const EXIT_DURATION: Duration = Duration::from_millis(520);
 const DESKTOP_REVEAL_DURATION: Duration = Duration::from_millis(400);
 const EXIT_CONTENT_END: f32 = 0.65;
-const EXIT_DIM_END: f32 = 0.94;
-const EXIT_DIM_FEATHER: f32 = 0.24;
+const EXIT_BACKDROP_OPACITY: f32 = 0.72;
 const WALLPAPER_BLUR: u32 = 12;
 
 thread_local! {
     static PRESENTATION: RefCell<Option<Presentation>> = const { RefCell::new(None) };
-    static DESKTOP_SCRIM: RefCell<DesktopScrim> = const { RefCell::new(DesktopScrim::Hidden) };
+    static DESKTOP_REVEAL: RefCell<DesktopReveal> = RefCell::default();
 }
 
 struct Presentation {
     wallpaper: Option<PathBuf>,
     portrait: Option<PathBuf>,
     entrance: Animation<f32>,
-    scrim: Animation<f32>,
+    backdrop: Animation<f32>,
     exit_origin: Option<(f32, f32)>,
     has_input: bool,
     field_emphasis: Animation<f32>,
@@ -49,8 +48,7 @@ struct Presentation {
 
 struct LockFrame {
     visibility: f32,
-    entry_dim: f32,
-    closing: f32,
+    backdrop_opacity: f32,
 }
 
 impl Presentation {
@@ -61,8 +59,8 @@ impl Presentation {
             entrance: Animation::new(0.0)
                 .duration(motion::SPATIAL_DEFAULT + motion::EFFECTS_SHORT)
                 .easing(Easing::InOut),
-            scrim: Animation::new(1.0)
-                .duration(motion::EFFECTS_FAST)
+            backdrop: Animation::new(0.0)
+                .duration(motion::EFFECTS_DEFAULT)
                 .easing(Easing::InOut),
             exit_origin: None,
             has_input: false,
@@ -73,37 +71,43 @@ impl Presentation {
         }
     }
 
+    fn exit_origin(&mut self) -> (f32, f32) {
+        *self
+            .exit_origin
+            .get_or_insert_with(|| (self.entrance.value(), self.backdrop.value()))
+    }
+
     fn transition(&mut self, capture_pending: bool, exit_progress: Option<f32>) -> LockFrame {
         let Some(progress) = exit_progress else {
             self.exit_origin = None;
             if !capture_pending {
-                self.scrim.to(0.0);
+                self.backdrop.to(1.0);
                 self.entrance.to(1.0);
             }
             return LockFrame {
                 visibility: self.entrance.value(),
-                entry_dim: self.scrim.value(),
-                closing: 0.0,
+                backdrop_opacity: self.backdrop.value(),
             };
         };
 
-        let (content, scrim) = *self
-            .exit_origin
-            .get_or_insert_with(|| (self.entrance.value(), self.scrim.value()));
+        let (content, backdrop) = self.exit_origin();
         if progress < 1.0 {
             amane::request_frame();
         }
-        exit_transition(content, scrim, progress)
+        exit_transition(content, backdrop, progress)
     }
 }
 
-fn exit_transition(content: f32, dim: f32, progress: f32) -> LockFrame {
+fn exit_backdrop_opacity(backdrop: f32) -> f32 {
+    backdrop.min(EXIT_BACKDROP_OPACITY)
+}
+
+fn exit_transition(content: f32, backdrop: f32, progress: f32) -> LockFrame {
     let ease =
         |time: f32| (time * time * time * (time * (6.0 * time - 15.0) + 10.0)).clamp(0.0, 1.0);
     LockFrame {
         visibility: content * (1.0 - ease((progress / EXIT_CONTENT_END).min(1.0))),
-        entry_dim: dim,
-        closing: ease((progress / EXIT_DIM_END).min(1.0)),
+        backdrop_opacity: f32::blend(backdrop, exit_backdrop_opacity(backdrop), ease(progress)),
     }
 }
 
@@ -112,116 +116,137 @@ fn exit_transition(content: f32, dim: f32, progress: f32) -> LockFrame {
 fn exit_darkens_from_the_current_frame_before_releasing_the_lock() {
     let start = exit_transition(0.6, 0.2, 0.0);
     assert_eq!(start.visibility, 0.6);
-    assert_eq!(start.entry_dim, 0.2);
-    assert_eq!(start.closing, 0.0);
+    assert_eq!(start.backdrop_opacity, 0.2);
+    assert_eq!(exit_transition(0.6, 0.2, 1.0).backdrop_opacity, 0.2);
 
-    let middle = exit_transition(1.0, 0.0, EXIT_DIM_END / 2.0);
+    let middle = exit_transition(1.0, 1.0, 0.5);
     assert!(middle.visibility > 0.0 && middle.visibility < 1.0);
-    assert_eq!(middle.closing, 0.5);
+    assert!(middle.backdrop_opacity > EXIT_BACKDROP_OPACITY && middle.backdrop_opacity < 1.0);
     assert_eq!(exit_transition(1.0, 0.0, EXIT_CONTENT_END).visibility, 0.0);
-    assert_eq!(exit_transition(1.0, 0.0, EXIT_DIM_END).closing, 1.0);
+    assert_eq!(
+        exit_transition(1.0, 1.0, 1.0).backdrop_opacity,
+        exit_backdrop_opacity(1.0)
+    );
 }
 
-enum DesktopScrim {
-    Hidden,
-    Covered,
-    Revealing(Animation<f32>),
+#[derive(Default)]
+struct DesktopReveal {
+    images: HashMap<String, Option<Image>>,
+    backdrop_opacity: f32,
+    latest_start: Option<Instant>,
+    fade: Option<Animation<f32>>,
 }
 
-impl DesktopScrim {
-    fn opacity(&mut self, locked: bool, authenticated: bool) -> f32 {
-        if !authenticated {
-            *self = Self::Hidden;
-            return 0.0;
-        }
+impl DesktopReveal {
+    fn opacity(&mut self, locked: bool) -> f32 {
         if locked {
-            *self = Self::Covered;
             return 1.0;
         }
-        if matches!(self, Self::Covered) {
-            let mut reveal = Animation::new(1.0)
-                .duration(DESKTOP_REVEAL_DURATION)
-                .easing(Easing::InOut);
-            reveal.to(0.0);
-            *self = Self::Revealing(reveal);
-        }
-        match self {
-            Self::Revealing(reveal) => reveal.value(),
-            _ => 0.0,
-        }
+        self.fade
+            .get_or_insert_with(|| {
+                let mut fade = Animation::new(1.0)
+                    .duration(DESKTOP_REVEAL_DURATION)
+                    .easing(Easing::InOut);
+                fade.to(0.0);
+                fade
+            })
+            .value()
     }
 }
 
 #[cfg(test)]
 #[test]
-fn desktop_scrim_reveals_only_after_an_authenticated_unlock() {
-    let mut scrim = DesktopScrim::Hidden;
-    assert_eq!(scrim.opacity(true, false), 0.0);
-    assert_eq!(scrim.opacity(false, false), 0.0);
-    assert_eq!(scrim.opacity(true, true), 1.0);
-    assert!(matches!(scrim, DesktopScrim::Covered));
-    scrim.opacity(false, true);
-    assert!(matches!(scrim, DesktopScrim::Revealing(_)));
-    assert_eq!(scrim.opacity(true, false), 0.0);
-    assert!(matches!(scrim, DesktopScrim::Hidden));
+fn desktop_reveal_waits_for_the_wayland_lock_to_end() {
+    let mut reveal = DesktopReveal::default();
+    assert_eq!(reveal.opacity(true), 1.0);
+    assert!(reveal.fade.is_none());
+    assert!(reveal.opacity(false) > 0.0);
+    assert!(reveal.fade.is_some());
 }
 
-pub fn desktop_reveal(_monitor: &Monitor) -> LayerWindow {
-    let (locked, authenticated) = {
+pub fn desktop_reveal(monitor: &Monitor) -> LayerWindow {
+    let (locked, exit_progress) = {
         let lock = Lock::read();
-        (lock.active(), lock.unlock_progress().is_some())
+        (lock.active(), lock.unlock_progress())
     };
-    // Map this layer while PAM's exit transition still holds the session lock.
-    // When Wayland removes the lock surface, the matching black layer is ready.
-    let opacity = DESKTOP_SCRIM.with_borrow_mut(|scrim| scrim.opacity(locked, authenticated));
-
-    LayerWindow::new()
+    let mut window = LayerWindow::new()
         .width(Full)
         .height(Full)
         .space(Zone::Ignore)
         .layer(Layer::Overlay)
         .namespace("v-shell-lock-reveal")
-        .click_through()
-        .visible(opacity > 0.0)
-        .child(dimming_layer(opacity))
+        .click_through();
+    let background = DESKTOP_REVEAL.with_borrow_mut(|reveal| {
+        let Some(progress) = exit_progress else {
+            *reveal = DesktopReveal::default();
+            return None;
+        };
+        let now = Instant::now();
+        if locked {
+            // Commit the same blurred frame while the lock still covers the desktop.
+            let (image, _) = desktop::snapshot(&monitor.name);
+            let (wallpaper, opacity) = PRESENTATION.with_borrow_mut(|presentation| {
+                let presentation = presentation.get_or_insert_with(Presentation::new);
+                let (_, backdrop) = presentation.exit_origin();
+                (
+                    presentation.wallpaper.clone(),
+                    exit_backdrop_opacity(backdrop),
+                )
+            });
+            reveal
+                .images
+                .insert(monitor.name.clone(), backdrop_image(image, wallpaper));
+            reveal.backdrop_opacity = opacity;
+            reveal.latest_start =
+                Some(now + EXIT_DURATION.mul_f32(1.0 - progress) + DESKTOP_REVEAL_DURATION);
+        } else if reveal.fade.is_none() && reveal.latest_start.is_some_and(|limit| now >= limit) {
+            // A monitor reconnected after the handoff should show the current desktop.
+            *reveal = DesktopReveal::default();
+        }
+        if reveal.images.is_empty() {
+            return None;
+        }
+        let opacity = reveal.opacity(locked);
+        if opacity == 0.0 {
+            *reveal = DesktopReveal::default();
+            return None;
+        }
+        let image = reveal.images.get(&monitor.name)?.clone();
+        Some(backdrop_view(image, reveal.backdrop_opacity).opacity(opacity))
+    });
+    window = window.visible(background.is_some());
+    if let Some(background) = background {
+        window = window.child(background);
+    }
+    window
 }
 
-fn dimming_layer(opacity: f32) -> Rectangle {
-    Rectangle::new()
-        .width(Parent)
-        .height(Parent)
-        .fill(Color::blend(Color::TRANSPARENT, Color::BLACK, opacity))
-}
-
-fn closing_stops(progress: f32) -> [(f32, Color); 4] {
-    let opaque = (1.0 - progress) * (1.0 + EXIT_DIM_FEATHER);
-    let clear = opaque - EXIT_DIM_FEATHER;
-    [0.0, clear.clamp(0.0, 1.0), opaque.clamp(0.0, 1.0), 1.0].map(|radius| {
-        let amount = ((radius - clear) / EXIT_DIM_FEATHER).clamp(0.0, 1.0);
-        (
-            radius,
-            Color::blend(Color::TRANSPARENT, Color::BLACK, amount),
-        )
+fn backdrop_image(desktop: Option<Image>, wallpaper: Option<PathBuf>) -> Option<Image> {
+    desktop.or_else(|| {
+        wallpaper.map(|path| {
+            Image::cover(path)
+                .thumbnail(480, 270)
+                .blurred(WALLPAPER_BLUR)
+        })
     })
 }
 
-#[cfg(test)]
-#[test]
-fn closing_gradient_reaches_the_edges_before_the_center() {
-    assert!(
-        closing_stops(0.0)
-            .iter()
-            .all(|(_, color)| *color == Color::TRANSPARENT)
-    );
-    let middle = closing_stops(0.5);
-    assert_eq!(middle[0].1, Color::TRANSPARENT);
-    assert_eq!(middle[3].1, Color::BLACK);
-    assert!(middle.windows(2).all(|stops| stops[0].0 <= stops[1].0));
-    assert!(
-        closing_stops(1.0)
-            .iter()
-            .all(|(_, color)| *color == Color::BLACK)
-    );
+fn backdrop_view(image: Option<Image>, opacity: f32) -> Rectangle {
+    let background = Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .fill(Color::BLACK);
+    if let Some(image) = image {
+        background.child(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .fill(image)
+                .opacity(opacity),
+        )
+    } else {
+        background
+    }
 }
 
 fn set_has_input(has_input: bool) {
@@ -243,7 +268,7 @@ pub fn start() {
     Motion::close(PanelId::PowerMenu);
     TextInput::set_text(PASSWORD_FIELD, "");
     PRESENTATION.with_borrow_mut(|presentation| *presentation = None);
-    DESKTOP_SCRIM.with_borrow_mut(|scrim| *scrim = DesktopScrim::Hidden);
+    DESKTOP_REVEAL.with_borrow_mut(|reveal| *reveal = DesktopReveal::default());
     desktop::start();
 }
 
@@ -282,39 +307,10 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             )
         });
 
-    let mut layers: Vec<Box<dyn Widget>> = Vec::new();
-    if let Some(image) = desktop_image {
-        layers.push(Box::new(
-            Rectangle::new().width(Parent).height(Parent).fill(image),
-        ));
-    } else if let Some(path) = wallpaper {
-        // Cache a small blurred copy so drawing the lock UI does not blur every frame.
-        layers.push(Box::new(
-            Rectangle::new().width(Parent).height(Parent).fill(
-                Image::cover(path)
-                    .thumbnail(480, 270)
-                    .blurred(WALLPAPER_BLUR),
-            ),
-        ));
-    }
-
-    let (red, green, blue) = (
-        theme.accent.red(),
-        theme.accent.green(),
-        theme.accent.blue(),
+    let background = backdrop_view(
+        backdrop_image(desktop_image, wallpaper),
+        frame.backdrop_opacity,
     );
-    let glow = Color::rgba(red, green, blue, 41);
-    let glow_edge = Color::rgba(red, green, blue, 0);
-    layers.push(Box::new(
-        Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .fill(Gradient::radial([
-                (0.0, glow),
-                (0.65, glow_edge),
-                (1.0, glow_edge),
-            ])),
-    ));
 
     let width = (monitor.width as f32 - 2.0 * space::LG).clamp(0.0, FIELD_WIDTH);
     let scale = (monitor.height as f32 / 900.0).clamp(0.45, 1.0);
@@ -335,39 +331,22 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     .gap(space::XL)
     .align(Center);
 
-    if frame.entry_dim > 0.0 {
-        layers.push(Box::new(dimming_layer(frame.entry_dim)));
-    }
-    layers.push(Box::new(
-        Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .align_child(Center, Center)
-            .child(
-                Rectangle::new()
-                    .width(width)
-                    .height(Widget::height(&content))
-                    .opacity(frame.visibility)
-                    .translate(0.0, ENTRANCE_LIFT * (1.0 - frame.visibility))
-                    .child(content),
-            ),
-    ));
-    if frame.closing >= 1.0 {
-        layers.push(Box::new(dimming_layer(1.0)));
-    } else if frame.closing > 0.0 {
-        layers.push(Box::new(
+    let content_layer = Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .align_child(Center, Center)
+        .child(
             Rectangle::new()
-                .width(Parent)
-                .height(Parent)
-                .fill(Gradient::radial(closing_stops(frame.closing))),
-        ));
-    }
+                .width(width)
+                .height(Widget::height(&content))
+                .opacity(frame.visibility)
+                .translate(0.0, ENTRANCE_LIFT * (1.0 - frame.visibility))
+                .child(content),
+        );
     LayerWindow::new().width(Full).height(Full).child(
-        Rectangle::new()
+        Stack::new(vec![Box::new(background), Box::new(content_layer)])
             .width(Parent)
-            .height(Parent)
-            .fill(theme.bar_surface)
-            .child(Stack::new(layers).width(Parent).height(Parent)),
+            .height(Parent),
     )
 }
 

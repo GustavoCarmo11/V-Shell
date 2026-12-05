@@ -275,7 +275,7 @@ pub(super) fn view(
 
 pub(super) fn follow_button(theme: ThemeColors) -> Rectangle {
     let height = LYRICS_HEADER_HEIGHT;
-    let label = Text::new("Acompanhar")
+    let label = Text::new("Sincronizar")
         .size(type_size::LABEL_MEDIUM)
         .color(theme.on_secondary_container);
     let button = Rectangle::new()

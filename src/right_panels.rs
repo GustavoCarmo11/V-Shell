@@ -17,6 +17,7 @@ use crate::theme::ThemeColors;
 const POWER_BUTTON_SIZE: f32 = 64.0;
 const POWER_WIDTH: f32 = 128.0;
 const POWER_HEIGHT: f32 = 380.0;
+const POWER_SCALE: f32 = 1.375;
 const POWER_ICON_SIZE: f32 = component::ICON + space::XS;
 const POWER_SELECTED_RADIUS: f32 = shape::LARGE + space::XS;
 
@@ -98,7 +99,8 @@ const SLIDER_HEIGHT: f32 = 140.0;
 const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
-const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(1800);
+const CONTROL_VALUE_HOLD: Duration = Duration::from_secs(1);
+const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(2800);
 const CONTROL_ICON_GAP: Duration = Duration::from_millis(80);
 const CONTROL_ICON_FADE: Duration = material::motion::EFFECTS_MEDIUM;
 
@@ -114,6 +116,7 @@ struct SliderState {
     pending_until: Option<Instant>,
     position: crate::motion::Spring,
     percentage: Animation<f32>,
+    value_hold_until: Option<Instant>,
     icon_visibility: Animation<f32>,
     icon_return_pending: bool,
     icon_gap_until: Option<Instant>,
@@ -139,6 +142,7 @@ impl SliderState {
                 },
             ),
             percentage: Animation::new(0.0).duration(material::motion::EFFECTS_FAST),
+            value_hold_until: None,
             icon_visibility: Animation::new(1.0).duration(CONTROL_ICON_FADE),
             icon_return_pending: false,
             icon_gap_until: None,
@@ -183,11 +187,20 @@ impl SliderState {
 
     fn sample(&mut self, now: Instant) -> SliderView {
         let position = self.position.sample();
-        self.percentage.to(if position.settled { 0.0 } else { 1.0 });
-        let percentage = self.percentage.value();
         if !position.settled {
             self.icon_return_pending = true;
+            self.value_hold_until = None;
             self.icon_gap_until = None;
+        }
+        let show_percentage = !position.settled
+            || (self.icon_return_pending
+                && now
+                    < *self
+                        .value_hold_until
+                        .get_or_insert(now + CONTROL_VALUE_HOLD));
+        self.percentage.to(if show_percentage { 1.0 } else { 0.0 });
+        let percentage = self.percentage.value();
+        if show_percentage {
             request_frame();
         } else if self.icon_return_pending
             && percentage == 0.0
@@ -195,6 +208,7 @@ impl SliderState {
             && icon_gap_elapsed(&mut self.icon_gap_until, now, CONTROL_ICON_GAP)
         {
             self.icon_return_pending = false;
+            self.value_hold_until = None;
             self.icon_gap_until = None;
         }
         self.icon_visibility
@@ -457,9 +471,17 @@ pub fn power_key(key: Key) {
 
 pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
     let progress = Motion::progress(PanelId::PowerMenu).clamp(0.0, 1.0);
-    let content = Rectangle::new().width(Parent).height(Parent);
+    let available_height = (monitor.height as f32 - 2.0 * crate::BORDER_SIZE).max(1.0);
+    let scale = POWER_SCALE
+        .min(available_height / POWER_HEIGHT)
+        .min((monitor.width as f32).max(1.0) / POWER_WIDTH);
+    let (width, height) = (POWER_WIDTH * scale, POWER_HEIGHT * scale);
+    let content = Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .align_child(Center, Center);
     if progress <= 0.001 {
-        return panel(monitor, POWER_WIDTH, POWER_HEIGHT, progress, content);
+        return panel(monitor, width, height, progress, content);
     }
     let focused = POWER_FOCUS.load(Ordering::Relaxed);
     let buttons = POWER_ACTIONS
@@ -496,7 +518,10 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
         })
         .collect();
 
-    let content = content
+    let menu = Rectangle::new()
+        .width(POWER_WIDTH)
+        .height(POWER_HEIGHT)
+        .scale(scale)
         .align_child(Center, Center)
         .padding(Padding {
             top: space::LG,
@@ -512,7 +537,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
                 .align(Center)
                 .justify(Center),
         );
-    panel(monitor, POWER_WIDTH, POWER_HEIGHT, progress, content)
+    panel(monitor, width, height, progress, content.child(menu))
 }
 
 pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool) -> RightPanel {
@@ -809,16 +834,27 @@ mod tests {
         slider.icon_visibility = Animation::new(0.0).duration(Duration::ZERO);
         slider.icon_return_pending = true;
 
-        let blank = slider.sample(now);
+        assert_eq!(slider.sample(now).percentage, 1.0);
+        let fade_until = now + CONTROL_VALUE_HOLD;
+        assert_eq!(
+            slider
+                .sample(fade_until - Duration::from_micros(1))
+                .percentage,
+            1.0
+        );
+        let blank = slider.sample(fade_until);
         assert_eq!(blank.percentage, 0.0);
         assert_eq!(blank.icon_visibility, 0.0);
         assert_eq!(
             slider
-                .sample(now + CONTROL_ICON_GAP - Duration::from_micros(1))
+                .sample(fade_until + CONTROL_ICON_GAP - Duration::from_micros(1))
                 .icon_visibility,
             0.0
         );
-        assert_eq!(slider.sample(now + CONTROL_ICON_GAP).icon_visibility, 1.0);
+        assert_eq!(
+            slider.sample(fade_until + CONTROL_ICON_GAP).icon_visibility,
+            1.0
+        );
         assert_eq!(controls.feedback_until, Some(now + MEDIA_FEEDBACK_DURATION));
     }
 
