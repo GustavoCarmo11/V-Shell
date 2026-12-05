@@ -160,7 +160,7 @@ pub mod opacity {
     pub const SHELL: f32 = 0.85;
     pub const LOCK_FIELD: f32 = 0.92;
     pub const RAIL_GROUPS: f32 = 0.78375;
-    pub const LAUNCHER_SEARCH: f32 = 0.55;
+    pub const LAUNCHER_SEARCH: f32 = 0.82;
     pub const DASHBOARD_CARD: f32 = 0.65835;
     pub const DASHBOARD_CALENDAR: f32 = DASHBOARD_CARD;
     pub const DASHBOARD_MEDIA_CARD: f32 = 0.705375;

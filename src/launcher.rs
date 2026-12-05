@@ -498,7 +498,7 @@ impl LauncherState {
                 Rectangle::new()
                     .width(Parent)
                     .height(ROW_HEIGHT)
-                    .radius(material_shape::SMALL)
+                    .radius(material_shape::MEDIUM)
                     .fill(theme.accent)
                     .opacity(0.18 * opacity)
                     .translate(0.0, y + offset),

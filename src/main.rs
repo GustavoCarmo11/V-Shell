@@ -148,6 +148,7 @@ fn main() {
         .window_per_monitor(exclusion_bottom)
         // Uma única janela reúne moldura, rail, Dashboard e Launcher.
         .window_per_monitor(content_window)
+        .window_per_monitor(lockscreen::desktop_reveal)
         .run();
 }
 
@@ -156,6 +157,7 @@ fn main() {
 // --------------------------------------------------
 
 fn background(_monitor: &Monitor) -> LayerWindow {
+    lockscreen::desktop::clear_if_unlocked();
     let (previous, current, progress) = WallpaperService::transition_snapshot();
 
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();

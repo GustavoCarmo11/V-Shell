@@ -132,7 +132,7 @@ impl ThemeColors {
             SurfaceLayer::Workspaces | SurfaceLayer::StatusIcons | SurfaceLayer::TrayIcons => {
                 (self.layer_surface, opacity::RAIL_GROUPS)
             }
-            SurfaceLayer::LauncherSearch => (self.button_surface, opacity::LAUNCHER_SEARCH),
+            SurfaceLayer::LauncherSearch => (self.layer_surface, opacity::LAUNCHER_SEARCH),
             SurfaceLayer::DashboardCard => (self.layer_surface, opacity::DASHBOARD_CARD),
             SurfaceLayer::DashboardCalendar => (self.layer_surface, opacity::DASHBOARD_CALENDAR),
             SurfaceLayer::DashboardMediaCard => (self.layer_surface, opacity::DASHBOARD_MEDIA_CARD),
@@ -594,6 +594,7 @@ mod tests {
                 SurfaceLayer::Workspaces,
                 SurfaceLayer::StatusIcons,
                 SurfaceLayer::TrayIcons,
+                SurfaceLayer::LauncherSearch,
                 SurfaceLayer::DashboardCard,
                 SurfaceLayer::DashboardCalendar,
                 SurfaceLayer::DashboardMediaCard,
