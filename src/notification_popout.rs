@@ -32,6 +32,7 @@ struct Toast {
 struct State {
     toast: Option<Toast>,
     reveal: Animation<f32>,
+    content_opacity: Animation<f32>,
     open: bool,
 }
 
@@ -46,9 +47,12 @@ impl State {
         } else {
             (motion::SPATIAL_DEFAULT, Easing::InOut, 0.0)
         };
-        self.reveal = Animation::new(self.reveal.value())
-            .duration(duration)
-            .easing(easing);
+        let reveal = self.reveal.value();
+        if open && reveal <= 0.001 {
+            self.content_opacity = Animation::new(1.0).duration(motion::EFFECTS_FAST);
+        }
+        self.content_opacity.to(target);
+        self.reveal = Animation::new(reveal).duration(duration).easing(easing);
         self.reveal.to(target);
     }
 }
@@ -57,6 +61,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
         toast: None,
         reveal: Animation::new(0.0),
+        content_opacity: Animation::new(1.0).duration(motion::EFFECTS_FAST),
         open: false,
     });
 }
@@ -147,6 +152,7 @@ pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
         let active = current.is_some();
         state.set_open(active);
         let reveal = state.reveal.value();
+        let content_opacity = state.content_opacity.value();
         let toast = state.toast.as_mut()?;
         if active && reveal == 1.0 && !toast.expiration_scheduled {
             schedule_expiration(&toast.notification);
@@ -164,7 +170,11 @@ pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
             .clip()
             .align_child(Start, Start)
             .translate(left, crate::BORDER_SIZE)
-            .child(content.translate(0.0, visible_height - height));
+            .child(
+                content
+                    .opacity(content_opacity)
+                    .translate(0.0, visible_height - height),
+            );
         Some(Popout {
             widget,
             width,

@@ -26,17 +26,19 @@ use super::{
     visualizer,
 };
 
-const COVER_SIZE: f32 = 300.0;
+mod lyrics_browser;
+
+const COVER_SIZE: f32 = 280.0;
 const COVER_DIAMETER: f32 = 192.0;
 const SPECTRUM_INNER_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const SPECTRUM_BAR_WIDTH: f32 = 6.0;
 const SPECTRUM_OUTER_RADIUS: f32 = (COVER_SIZE - SPECTRUM_BAR_WIDTH) * 0.5 - material_space::XS;
 const SPECTRUM_MIN_LENGTH: f32 = 1.0;
 const PLAYER_WIDTH: f32 = 368.0;
-const LYRICS_WIDTH: f32 = 440.0;
+const LYRICS_WIDTH: f32 = 504.0;
 const COLUMN_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = PLAYER_WIDTH + COLUMN_GAP + LYRICS_WIDTH;
-const CONTENT_HEIGHT: f32 = 560.0;
+const CONTENT_HEIGHT: f32 = 528.0;
 const EMPTY_WIDTH: f32 = 752.0;
 const EMPTY_HEIGHT: f32 = 376.0;
 const DETAILS_HEIGHT: f32 =
@@ -109,6 +111,14 @@ fn plain_lyrics_text(lines: &[LyricLine]) -> Text {
 }
 
 fn navigate_lyrics(forward: bool) {
+    let step = if forward {
+        material_space::XL
+    } else {
+        -material_space::XL
+    };
+    if lyrics_browser::scroll(step) {
+        return;
+    }
     let media = Media::read();
     let Some(player) = media.active() else {
         return;
@@ -143,11 +153,6 @@ fn navigate_lyrics(forward: bool) {
     }
     let farthest =
         (plain_lyrics_text(&lines).height_in(LYRICS_TEXT_WIDTH) - LYRICS_VIEWPORT_HEIGHT).max(0.0);
-    let step = if forward {
-        material_space::XL
-    } else {
-        -material_space::XL
-    };
     let current = ScrollArea::offset(LYRICS_SCROLL_ID).min(farthest);
     ScrollArea::set_offset(LYRICS_SCROLL_ID, (current + step).clamp(0.0, farthest));
 }
@@ -233,6 +238,7 @@ pub(super) fn set_enabled(enabled: bool) {
 }
 
 pub(super) fn disable() {
+    lyrics_browser::reset();
     LYRICS_MOTION.with_borrow_mut(|motion| {
         if motion.session.is_some() {
             *motion = LyricsMotion::default();
@@ -399,7 +405,7 @@ pub(super) fn view(theme: ThemeColors, focus: Option<Control>, navigation_width:
     ])
     .width(Parent)
     .height(DETAILS_HEIGHT)
-    .gap(material_space::SM)
+    .gap((material_space::SM + material_space::XS) * 0.5)
     .align(Start)
     .justify(Center);
 
@@ -740,7 +746,10 @@ fn lyrics_panel(
     seek: Option<&Track>,
     theme: ThemeColors,
 ) -> Rectangle {
+    lyrics_browser::set_session(session);
     let lines = parse_lyrics(raw);
+    let timed_start = lines.partition_point(|line| line.at.is_none());
+    let mut browsing = false;
     let content: Box<dyn Widget> = if loading {
         Box::new(super::loading_state(
             "Buscando a letra…",
@@ -767,8 +776,21 @@ fn lyrics_panel(
             .justify(Center)
             .gap(material_space::MD),
         )
-    } else if lines.iter().any(|line| line.at.is_some()) {
-        Box::new(synced_lyrics(session, &lines, position, seek, theme))
+    } else if timed_start < lines.len() {
+        let timed = &lines[timed_start..];
+        let active = timed
+            .partition_point(|line| line.at.is_some_and(|at| at <= position))
+            .saturating_sub(1);
+        let active_in_song = timed_start + active;
+        if let Some(reader) = lyrics_browser::view(session, &lines, active_in_song, seek, theme) {
+            browsing = true;
+            Box::new(reader)
+        } else {
+            let following = synced_lyrics(session, timed, active, seek, theme);
+            Box::new(following.on_scroll(move |scroll| {
+                lyrics_browser::begin(session, &lines, active_in_song, scroll.y);
+            }))
+        }
     } else {
         let text = plain_lyrics_text(&lines).color(theme.text);
         let text_height = text.height_in(LYRICS_TEXT_WIDTH);
@@ -785,6 +807,27 @@ fn lyrics_panel(
         )
     };
 
+    let mut header: Vec<Box<dyn Widget>> = vec![
+        Box::new(material_icon(
+            material::icon::LYRICS,
+            material::component::ICON,
+            theme.accent,
+        )),
+        Box::new(
+            Text::new("Letra")
+                .size(material_type::TITLE_LARGE)
+                .color(theme.text),
+        ),
+        Box::new(
+            Text::new(source)
+                .size(material::type_size::LABEL_SMALL)
+                .color(theme.muted)
+                .elide(),
+        ),
+    ];
+    if browsing {
+        header.push(Box::new(lyrics_browser::follow_button(theme)));
+    }
     Rectangle::new()
         .width(LYRICS_WIDTH)
         .height(CONTENT_HEIGHT)
@@ -794,29 +837,12 @@ fn lyrics_panel(
         .child(
             Column::new(vec![
                 Box::new(
-                    Row::new(vec![
-                        Box::new(material_icon(
-                            material::icon::LYRICS,
-                            material::component::ICON,
-                            theme.accent,
-                        )),
-                        Box::new(
-                            Text::new("Letra")
-                                .size(material_type::TITLE_LARGE)
-                                .color(theme.text),
-                        ),
-                        Box::new(
-                            Text::new(source.to_owned())
-                                .size(material::type_size::LABEL_SMALL)
-                                .color(theme.muted)
-                                .elide(),
-                        ),
-                    ])
-                    .width(Parent)
-                    .height(LYRICS_HEADER_HEIGHT)
-                    .gap(material_space::SM)
-                    .align(Center)
-                    .justify(Start),
+                    Row::new(header)
+                        .width(Parent)
+                        .height(LYRICS_HEADER_HEIGHT)
+                        .gap(material_space::SM)
+                        .align(Center)
+                        .justify(Start),
                 ),
                 content,
             ])
@@ -921,15 +947,11 @@ fn lyric_text(line: &LyricLine, emphasis: f32, theme: ThemeColors) -> (Text, f32
     (text, height, align)
 }
 
-fn lyric_placements(
-    lines: &[&LyricLine],
-    active: usize,
-    theme: ThemeColors,
-) -> Vec<LyricPlacement> {
+fn lyric_placements(lines: &[LyricLine], active: usize, theme: ThemeColors) -> Vec<LyricPlacement> {
     // Place the emphasized line at the midpoint of the full card, accounting
     // for the title and gap above this viewport.
     let center = (LYRICS_VIEWPORT_HEIGHT - LYRICS_HEADER_HEIGHT - material_space::MD) / 2.0;
-    let (_, height, _) = lyric_text(lines[active], 1.0, theme);
+    let (_, height, _) = lyric_text(&lines[active], 1.0, theme);
     let mut above = center - height / 2.0;
     let mut below = center + height / 2.0;
     let mut rows = vec![LyricPlacement {
@@ -938,7 +960,7 @@ fn lyric_placements(
         emphasized: true,
     }];
     for index in (active.saturating_sub(3)..active).rev() {
-        let (_, height, _) = lyric_text(lines[index], 0.0, theme);
+        let (_, height, _) = lyric_text(&lines[index], 0.0, theme);
         above -= material_space::MD + height;
         if above < 0.0 {
             break;
@@ -950,7 +972,7 @@ fn lyric_placements(
         });
     }
     for index in active + 1..(active + 4).min(lines.len()) {
-        let (_, height, _) = lyric_text(lines[index], 0.0, theme);
+        let (_, height, _) = lyric_text(&lines[index], 0.0, theme);
         below += material_space::MD;
         if below + height > LYRICS_VIEWPORT_HEIGHT {
             break;
@@ -968,15 +990,11 @@ fn lyric_placements(
 fn synced_lyrics(
     session: u64,
     lines: &[LyricLine],
-    position: Duration,
+    active: usize,
     seek: Option<&Track>,
     theme: ThemeColors,
 ) -> Rectangle {
-    let lines: Vec<_> = lines.iter().filter(|line| line.at.is_some()).collect();
-    let active = lines
-        .partition_point(|line| line.at.is_some_and(|at| at <= position))
-        .saturating_sub(1);
-    let positions = lyric_placements(&lines, active, theme);
+    let positions = lyric_placements(lines, active, theme);
     let rows = LYRICS_MOTION.with_borrow_mut(|motion| {
         motion.retarget(session, active, &positions);
         let mut items: Vec<Box<dyn Widget>> = Vec::new();
@@ -985,7 +1003,7 @@ fn synced_lyrics(
             if row.exiting && opacity <= 0.0 {
                 return false;
             }
-            let line = lines[index];
+            let line = &lines[index];
             let (text, height, align) = lyric_text(line, row.emphasis.value(), theme);
             let content = Rectangle::new()
                 .width(Parent)

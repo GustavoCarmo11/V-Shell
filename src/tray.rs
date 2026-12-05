@@ -222,7 +222,7 @@ pub fn rail(icons: &[Icon], output: &str, top: f32, height: f32, theme: ThemeCol
         .width(component::ICON_BUTTON)
         .height(height)
         .radius(shape::CARD)
-        .fill(theme.surface(SurfaceLayer::StatusIcons))
+        .fill(theme.surface(SurfaceLayer::TrayIcons))
         .opacity(edge)
         .clip()
         .padding(pad)
@@ -454,9 +454,10 @@ fn action_row(
                 .align(Center),
         );
     if enabled && interactive {
-        interaction::action(
+        interaction::action_with_layer_height(
             content,
             height,
+            height - 2.0 * space::XS,
             key,
             interaction::StateLayer {
                 radius: shape::SMALL.into(),

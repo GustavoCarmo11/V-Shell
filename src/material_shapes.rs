@@ -9,9 +9,12 @@
 // RoundedPolygon/Cubic: Copyright 2022 The Android Open Source Project.
 // Licensed under the Apache License, Version 2.0.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::{
+    f32::consts::{FRAC_PI_2, TAU},
+    sync::OnceLock,
+};
 
-use amane::{Canvas, Color, Path, Shape};
+use amane::{Animation, Blend, Canvas, Color, Easing, Path, Shape};
 
 const COOKIE4_START: [f32; 2] = [0.918609930, 0.621309279];
 const COOKIE6_START: [f32; 2] = [0.770333088, 0.850117729];
@@ -430,6 +433,24 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn expressive_shape_morphs_keep_a_closed_contour_around_the_center() {
+        let outlines = expressive_outlines();
+        for from in outlines {
+            for to in outlines {
+                let outline = ShapeOutline::blend(*from, *to, 0.5);
+                for ([x, y], [nx, ny]) in outline.0.iter().zip(outline.0.iter().cycle().skip(1)) {
+                    assert!(x.abs() <= 0.501 && y.abs() <= 0.501);
+                    assert!(
+                        x.hypot(*y) >= 0.25,
+                        "contour approaches center at ({x}, {y})"
+                    );
+                    assert!(x * ny - y * nx > 0.0);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,21 +461,79 @@ pub enum ExpressiveShape {
     SoftBurst,
 }
 
-/// Rounded contours based on the Material 3 vertex and rounding parameters in MaterialShapes.kt.
-pub fn expressive_canvas(size: f32, shape: ExpressiveShape, fill: Color) -> Canvas {
-    match shape {
-        ExpressiveShape::Cookie4Sided => cookie_canvas(size, 4, fill),
-        ExpressiveShape::Cookie7Sided => {
-            let vertices = star_vertices::<14>(0.75, -FRAC_PI_2);
-            rounded_polygon_canvas(size, &vertices, 0.5, fill)
-        }
-        ExpressiveShape::VerySunny => {
-            repeated_polygon_canvas(size, [(0.0, 0.58), (-0.142, 0.343)], 8, 0.085, fill)
-        }
-        ExpressiveShape::SoftBurst => {
-            repeated_polygon_canvas(size, [(-0.307, -0.223), (-0.324, -0.445)], 10, 0.053, fill)
-        }
+#[derive(Clone, Copy, PartialEq)]
+struct ShapeOutline(Outline);
+
+impl Blend for ShapeOutline {
+    fn blend(from: Self, to: Self, amount: f32) -> Self {
+        Self(std::array::from_fn(|i| {
+            std::array::from_fn(|axis| f32::blend(from.0[i][axis], to.0[i][axis], amount))
+        }))
     }
+}
+
+pub struct ShapeMorph(Animation<ShapeOutline>);
+
+impl ShapeMorph {
+    pub fn new(shape: ExpressiveShape) -> Self {
+        Self(
+            Animation::new(expressive_outlines()[shape as usize])
+                .duration(crate::material::motion::SPATIAL_DEFAULT)
+                .easing(Easing::InOut),
+        )
+    }
+
+    pub fn canvas(&mut self, size: f32, shape: ExpressiveShape, fill: Color) -> Canvas {
+        self.0.to(expressive_outlines()[shape as usize]);
+        let points = self.0.value().0;
+        let project = |value: f32| (value + 0.5) * size;
+        let [x, y] = points[0];
+        let mut path = Path::new().move_to(project(x), project(y));
+        for [x, y] in points.into_iter().skip(1) {
+            path = path.line_to(project(x), project(y));
+        }
+        Canvas::new()
+            .width(size)
+            .height(size)
+            .shapes(vec![Box::new(path.close().fill(fill))])
+    }
+}
+
+fn expressive_outlines() -> &'static [ShapeOutline; 4] {
+    static SHAPES: OnceLock<[ShapeOutline; 4]> = OnceLock::new();
+    SHAPES.get_or_init(|| {
+        [
+            radial_outline(&cookie_outline(COOKIE4_START, &COOKIE4)),
+            rounded_outline(&star_vertices::<14>(0.75, -FRAC_PI_2), 0.5),
+            repeated_outline([(0.0, 0.58), (-0.142, 0.343)], 8, 0.085),
+            repeated_outline([(-0.307, -0.223), (-0.324, -0.445)], 10, 0.053),
+        ]
+    })
+}
+
+// Matching polar angles preserves the winding as lobes appear and disappear.
+fn radial_outline(contour: &[[f32; 2]]) -> ShapeOutline {
+    let cross = |[x, y]: [f32; 2], [u, v]: [f32; 2]| x * v - y * u;
+    ShapeOutline(std::array::from_fn(|i| {
+        let (sin, cos) = (i as f32 * TAU / OUTLINE_POINTS as f32).sin_cos();
+        let ray = [cos, sin];
+        let radius = contour
+            .iter()
+            .zip(contour.iter().cycle().skip(1))
+            .filter_map(|(&from, &to)| {
+                let edge = [to[0] - from[0], to[1] - from[1]];
+                let span = cross(ray, edge);
+                if span.abs() < 1.0e-7 {
+                    return None;
+                }
+                let along_edge = cross(from, ray) / span;
+                (-1.0e-5..=1.00001)
+                    .contains(&along_edge)
+                    .then(|| cross(from, edge) / span)
+            })
+            .fold(0.0, f32::max);
+        [cos * radius, sin * radius]
+    }))
 }
 
 pub fn sunny_canvas(size: f32, fill: Color) -> Canvas {
@@ -469,13 +548,7 @@ fn star_vertices<const N: usize>(inner: f32, rotation: f32) -> [(f32, f32); N] {
     })
 }
 
-fn repeated_polygon_canvas(
-    size: f32,
-    sector: [(f32, f32); 2],
-    repeats: usize,
-    rounding: f32,
-    fill: Color,
-) -> Canvas {
+fn repeated_outline(sector: [(f32, f32); 2], repeats: usize, rounding: f32) -> ShapeOutline {
     let radius = sector[0]
         .0
         .hypot(sector[0].1)
@@ -486,7 +559,26 @@ fn repeated_polygon_canvas(
             sector.map(|(x, y)| ((cos * x - sin * y) / radius, (sin * x + cos * y) / radius))
         })
         .collect();
-    rounded_polygon_canvas(size, &vertices, rounding / radius, fill)
+    rounded_outline(&vertices, rounding / radius)
+}
+
+fn rounded_outline(vertices: &[(f32, f32)], rounding: f32) -> ShapeOutline {
+    let contour: Vec<_> = rounded_corners(vertices, rounding)
+        .flat_map(|[a, b, c, d]| {
+            (0..=8).map(move |step| {
+                let t = step as f32 / 8.0;
+                let u = 1.0 - t;
+                std::array::from_fn(|axis| {
+                    (u * u * u * a[axis]
+                        + 3.0 * u * u * t * b[axis]
+                        + 3.0 * u * t * t * c[axis]
+                        + t * t * t * d[axis])
+                        * 0.5
+                })
+            })
+        })
+        .collect();
+    radial_outline(&contour)
 }
 
 fn rounded_polygon_canvas(
@@ -497,7 +589,31 @@ fn rounded_polygon_canvas(
 ) -> Canvas {
     let project = |x: f32| (x + 1.0) * size * 0.5;
     let mut path = Path::new();
-    for (i, &(x, y)) in vertices.iter().enumerate() {
+    for (i, [[ax, ay], [cx, cy], [dx, dy], [bx, by]]) in
+        rounded_corners(vertices, rounding).enumerate()
+    {
+        path = if i == 0 {
+            path.move_to(project(ax), project(ay))
+        } else {
+            path.line_to(project(ax), project(ay))
+        };
+        path = path.cubic_to(
+            project(cx),
+            project(cy),
+            project(dx),
+            project(dy),
+            project(bx),
+            project(by),
+        );
+    }
+    Canvas::new()
+        .width(size)
+        .height(size)
+        .shapes(vec![Box::new(path.close().fill(fill))])
+}
+
+fn rounded_corners(vertices: &[(f32, f32)], rounding: f32) -> impl Iterator<Item = [[f32; 2]; 4]> {
+    vertices.iter().enumerate().map(move |(i, &(x, y))| {
         let count = vertices.len();
         let (px, py) = vertices[(i + count - 1) % count];
         let (nx, ny) = vertices[(i + 1) % count];
@@ -513,22 +629,11 @@ fn rounded_polygon_canvas(
         let handle = (4.0 / 3.0) * (cut / tangent_length) * (turn * 0.25).tan();
         let (ax, ay) = (x - ux * cut, y - uy * cut);
         let (bx, by) = (x + vx * cut, y + vy * cut);
-        path = if i == 0 {
-            path.move_to(project(ax), project(ay))
-        } else {
-            path.line_to(project(ax), project(ay))
-        };
-        path = path.cubic_to(
-            project(ax + ux * handle),
-            project(ay + uy * handle),
-            project(bx - vx * handle),
-            project(by - vy * handle),
-            project(bx),
-            project(by),
-        );
-    }
-    Canvas::new()
-        .width(size)
-        .height(size)
-        .shapes(vec![Box::new(path.close().fill(fill))])
+        [
+            [ax, ay],
+            [ax + ux * handle, ay + uy * handle],
+            [bx - vx * handle, by - vy * handle],
+            [bx, by],
+        ]
+    })
 }

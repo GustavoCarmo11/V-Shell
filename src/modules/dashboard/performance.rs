@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -14,8 +15,8 @@ use serde_json::Value;
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
 };
-use crate::material_shapes::{ExpressiveShape, expressive_canvas};
-use crate::theme::ThemeColors;
+use crate::material_shapes::{ExpressiveShape, ShapeMorph};
+use crate::theme::{SurfaceLayer, ThemeColors};
 
 const MAIN_WIDTH: f32 = 628.0;
 const BATTERY_WIDTH: f32 = 176.0;
@@ -30,11 +31,16 @@ const TRAFFIC_SAMPLES: usize = 45;
 const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
 const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
 
+thread_local! {
+    static TEMPERATURE_MORPH: RefCell<Option<ShapeMorph>> = const { RefCell::new(None) };
+}
+
 #[derive(Default, Clone, PartialEq, Eq)]
 struct HardwareStats {
     enabled: bool,
     sampled: bool,
     traffic: VecDeque<[u64; 2]>,
+    traffic_updated_at: Option<Instant>,
     temperature: Option<i32>,
     disk_usage: Option<DiskUsage>,
 }
@@ -79,10 +85,12 @@ impl Service for HardwareStats {
                         current.disk_usage = disk_usage;
                     }
                     if let Some(rates) = rates {
-                        if current.traffic.len() == TRAFFIC_SAMPLES {
+                        // Keep one sample beyond the left edge for the scrolling line.
+                        if current.traffic.len() > TRAFFIC_SAMPLES {
                             current.traffic.pop_front();
                         }
                         current.traffic.push_back(rates);
+                        current.traffic_updated_at = Some(Instant::now());
                     }
                 }
             }
@@ -98,6 +106,7 @@ pub(super) fn set_enabled(enabled: bool) {
         state.enabled = enabled;
         if !enabled {
             state.traffic.clear();
+            state.traffic_updated_at = None;
         }
     }
 }
@@ -199,7 +208,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
     let main_bottom = if hardware.sampled {
         main_bottom.child(
             Row::new(vec![
-                Box::new(network_card(&network, &hardware.traffic, theme)),
+                Box::new(network_card(&network, &hardware, theme)),
                 Box::new(small_metric_card(
                     material::icon::STORAGE,
                     disk_label,
@@ -337,20 +346,24 @@ fn temperature_shape(temperature: i32) -> ExpressiveShape {
 }
 
 fn temperature_badge(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
-    let (shape, label, foreground, background) = match temperature {
+    let (shape, label, foreground) = match temperature {
         Some(value) => (
             temperature_shape(value),
             format!("{value} °C"),
-            theme.on_accent,
-            theme.accent,
+            theme.on_secondary_container,
         ),
-        None => (
-            ExpressiveShape::Cookie4Sided,
-            "N/D".to_owned(),
-            theme.muted,
-            theme.workspace_group_surface,
-        ),
+        None => (ExpressiveShape::Cookie4Sided, "N/D".to_owned(), theme.muted),
     };
+    let background = theme.surface(SurfaceLayer::CpuTemperature {
+        available: temperature.is_some(),
+    });
+    let shape = TEMPERATURE_MORPH.with_borrow_mut(|morph| {
+        morph.get_or_insert_with(|| ShapeMorph::new(shape)).canvas(
+            TEMPERATURE_BADGE,
+            shape,
+            background,
+        )
+    });
     let reading = Rectangle::new()
         .width(Parent)
         .height(Parent)
@@ -375,19 +388,16 @@ fn temperature_badge(temperature: Option<i32>, theme: ThemeColors) -> Rectangle 
         .width(TEMPERATURE_BADGE)
         .height(TEMPERATURE_BADGE)
         .child(
-            Stack::new(vec![
-                Box::new(expressive_canvas(TEMPERATURE_BADGE, shape, background)),
-                Box::new(reading),
-            ])
-            .width(Parent)
-            .height(Parent),
+            Stack::new(vec![Box::new(shape), Box::new(reading)])
+                .width(Parent)
+                .height(Parent),
         )
 }
 
-fn network_card(connection: &str, history: &VecDeque<[u64; 2]>, theme: ThemeColors) -> Rectangle {
+fn network_card(connection: &str, hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
     const INNER_WIDTH: f32 = NETWORK_WIDTH - 2.0 * material_space::LG;
     const GRAPH_HEIGHT: f32 = 88.0;
-    let [download, upload] = history.back().copied().unwrap_or_default();
+    let [download, upload] = hardware.traffic.back().copied().unwrap_or_default();
     let rate = |label, value, color| {
         Text::new(format!("{label} {}", format_rate(value)))
             .size(material::type_size::BODY_MEDIUM)
@@ -427,10 +437,8 @@ fn network_card(connection: &str, history: &VecDeque<[u64; 2]>, theme: ThemeColo
     let graph = Rectangle::new()
         .width(INNER_WIDTH)
         .height(GRAPH_HEIGHT)
-        .radius(material_shape::SMALL)
-        .fill(theme.workspace_group_surface)
         .clip()
-        .child(traffic_graph(history, INNER_WIDTH, GRAPH_HEIGHT, theme));
+        .child(traffic_graph(hardware, INNER_WIDTH, GRAPH_HEIGHT, theme));
     Rectangle::new()
         .width(NETWORK_WIDTH)
         .height(METRIC_HEIGHT)
@@ -444,26 +452,29 @@ fn network_card(connection: &str, history: &VecDeque<[u64; 2]>, theme: ThemeColo
         )
 }
 
-fn traffic_graph(
-    history: &VecDeque<[u64; 2]>,
-    width: f32,
-    height: f32,
-    theme: ThemeColors,
-) -> Canvas {
-    let ceiling = history
-        .iter()
-        .flatten()
-        .copied()
-        .max()
-        .unwrap_or_default()
-        .max(1024) as f32;
+fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: ThemeColors) -> Canvas {
+    let history = &hardware.traffic;
+    let progress = hardware
+        .traffic_updated_at
+        .filter(|_| history.len() > 1)
+        .map_or(1.0, |updated| {
+            let fraction = (updated.elapsed().as_secs_f32()
+                / material::motion::SPATIAL_DEFAULT.as_secs_f32())
+            .min(1.0);
+            if fraction < 1.0 {
+                amane::request_frame();
+            }
+            fraction * fraction * (3.0 - 2.0 * fraction)
+        });
+    let ceiling = traffic_ceiling(history, progress);
     let baseline = height - material_space::XS;
     let step = width / (TRAFFIC_SAMPLES - 1) as f32;
+    let right = width + step * (1.0 - progress);
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     for (channel, color) in [(1, theme.muted), (0, theme.accent)] {
         let mut points = history.iter().enumerate().map(|(index, rates)| {
-            let x = width - (history.len() - 1 - index) as f32 * step;
-            let y = baseline * (1.0 - 0.9 * rates[channel] as f32 / ceiling);
+            let x = right - (history.len() - 1 - index) as f32 * step;
+            let y = baseline * (1.0 - 0.9 * (rates[channel] as f32 / ceiling).min(1.0));
             (x, y)
         });
         if let Some((x, y)) = points.next() {
@@ -474,11 +485,26 @@ fn traffic_graph(
                 area = area.line_to(x, y);
             }
             let fill = Color::rgba(color.red(), color.green(), color.blue(), 64);
-            shapes.push(Box::new(area.line_to(width, baseline).close().fill(fill)));
+            shapes.push(Box::new(area.line_to(right, baseline).close().fill(fill)));
             shapes.push(Box::new(line.stroke(2.0, color)));
         }
     }
     Canvas::new().width(width).height(height).shapes(shapes)
+}
+
+fn traffic_ceiling(history: &VecDeque<[u64; 2]>, progress: f32) -> f32 {
+    let peak = |start, end| {
+        history
+            .range(start..end)
+            .flatten()
+            .copied()
+            .max()
+            .unwrap_or_default()
+            .max(1024) as f32
+    };
+    let previous = peak(0, history.len().saturating_sub(1));
+    let next = peak(history.len().saturating_sub(TRAFFIC_SAMPLES), history.len());
+    previous + (next - previous) * progress
 }
 
 fn small_metric_card(
@@ -913,6 +939,15 @@ mod tests {
             traffic_rates(&before, &after, Duration::from_secs(2)),
             [1_000, 250]
         );
+    }
+
+    #[test]
+    fn traffic_ceiling_eases_out_a_peak_leaving_the_visible_history() {
+        let mut history = VecDeque::from(vec![[4_000, 2_000]; TRAFFIC_SAMPLES + 1]);
+        history[0][1] = 10_000;
+        assert_eq!(traffic_ceiling(&history, 0.0), 10_000.0);
+        assert_eq!(traffic_ceiling(&history, 0.5), 7_000.0);
+        assert_eq!(traffic_ceiling(&history, 1.0), 4_000.0);
     }
 
     #[test]

@@ -19,10 +19,12 @@ pub enum SurfaceLayer {
     Shell,
     Workspaces,
     StatusIcons,
+    TrayIcons,
     LauncherSearch,
     DashboardCard,
     DashboardCalendar,
     DashboardMediaCard,
+    CpuTemperature { available: bool },
 }
 
 // --------------------------------------------------
@@ -125,12 +127,21 @@ impl ThemeColors {
             SurfaceLayer::Shell => (self.bar_surface, opacity::SHELL),
             SurfaceLayer::Workspaces => (self.button_surface, opacity::WORKSPACES),
             SurfaceLayer::StatusIcons => (self.workspace_group_surface, opacity::STATUS_ICONS),
+            SurfaceLayer::TrayIcons => (self.workspace_group_surface, opacity::TRAY_ICONS),
             SurfaceLayer::LauncherSearch => (self.button_surface, opacity::LAUNCHER_SEARCH),
             SurfaceLayer::DashboardCard => (self.button_surface, opacity::DASHBOARD_CARD),
             SurfaceLayer::DashboardCalendar => (self.button_surface, opacity::DASHBOARD_CALENDAR),
             SurfaceLayer::DashboardMediaCard => {
                 (self.button_surface, opacity::DASHBOARD_MEDIA_CARD)
             }
+            SurfaceLayer::CpuTemperature { available } => (
+                if available {
+                    self.secondary_container
+                } else {
+                    self.workspace_group_surface
+                },
+                opacity::CPU_TEMPERATURE,
+            ),
         };
         Color::rgba(
             color.red(),

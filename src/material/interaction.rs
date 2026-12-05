@@ -104,6 +104,17 @@ pub fn action(
     layer: StateLayer,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
+    action_with_layer_height(content, height, height, key, layer, on_click)
+}
+
+pub fn action_with_layer_height(
+    content: Rectangle,
+    height: f32,
+    layer_height: f32,
+    key: String,
+    layer: StateLayer,
+    on_click: impl Fn() + 'static,
+) -> Rectangle {
     let opacity = opacity(&key);
     let hover_key = key.clone();
     Rectangle::new()
@@ -123,7 +134,8 @@ pub fn action(
                 Box::new(
                     Rectangle::new()
                         .width(Parent)
-                        .height(Parent)
+                        .height(layer_height)
+                        .translate(0.0, (height - layer_height) * 0.5)
                         .radius(layer.radius)
                         .fill(layer.color)
                         .opacity(opacity),
