@@ -17,7 +17,6 @@ pub enum ThemeMode {
 #[derive(Clone, Copy)]
 pub enum SurfaceLayer {
     Shell,
-    LockScrim,
     LockField,
     Workspaces,
     StatusIcons,
@@ -129,7 +128,6 @@ impl ThemeColors {
 
         let (color, alpha) = match layer {
             SurfaceLayer::Shell => (self.bar_surface, opacity::SHELL),
-            SurfaceLayer::LockScrim => (self.bar_surface, opacity::LOCK_SCRIM),
             SurfaceLayer::LockField => (self.layer_surface, opacity::LOCK_FIELD),
             SurfaceLayer::Workspaces | SurfaceLayer::StatusIcons | SurfaceLayer::TrayIcons => {
                 (self.layer_surface, opacity::RAIL_GROUPS)

@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use amane::{
     Animation, Blend, Center, Color, Column, Easing, Full, Image, Key, LayerWindow, Lock, Monitor,
-    Parent, Rectangle, Row, Service, Stack, Text, TextInput, Weight, Widget,
+    Parent, Rectangle, Row, Service, Stack, Start, Text, TextInput, Weight, Widget,
 };
 
 use crate::image_preview;
@@ -14,10 +15,12 @@ use crate::theme::{SurfaceLayer, Theme, ThemeColors};
 use crate::wallpaper::WallpaperService;
 
 const PASSWORD_FIELD: &str = "v-shell-lock-password";
-const FIELD_WIDTH: f32 = 360.0;
-const FIELD_IDLE_WIDTH: f32 = 312.0;
-const FIELD_HEIGHT: f32 = 56.0;
-const PORTRAIT_SIZE: f32 = 88.0;
+const FIELD_WIDTH: f32 = 416.0;
+const FIELD_IDLE_WIDTH: f32 = 368.0;
+const FIELD_HEIGHT: f32 = 64.0;
+const PORTRAIT_SIZE: f32 = 216.0;
+const ENTRANCE_LIFT: f32 = space::XL + space::LG;
+const EXIT_DURATION: Duration = motion::SPATIAL_DEFAULT;
 const WALLPAPER_BLUR: u32 = 12;
 
 thread_local! {
@@ -28,6 +31,7 @@ struct Presentation {
     wallpaper: Option<PathBuf>,
     portrait: Option<PathBuf>,
     entrance: Animation<f32>,
+    exit_origin: Option<f32>,
     has_input: bool,
     field_emphasis: Animation<f32>,
     verification: Animation<f32>,
@@ -36,19 +40,36 @@ struct Presentation {
 impl Presentation {
     fn new() -> Self {
         let mut entrance = Animation::new(0.0)
-            .duration(motion::SPATIAL_DEFAULT)
-            .easing(Easing::Out);
+            .duration(motion::SPATIAL_DEFAULT + motion::EFFECTS_SHORT)
+            .easing(Easing::InOut);
         entrance.to(1.0);
         Self {
             wallpaper: WallpaperService::applied_display_path(),
             portrait: image_preview::profile_photo_path(),
             entrance,
+            exit_origin: None,
             has_input: false,
             field_emphasis: Animation::new(0.0)
                 .duration(motion::SPATIAL_FAST)
                 .easing(Easing::Out),
             verification: Animation::new(0.0).duration(motion::EFFECTS_FAST),
         }
+    }
+
+    fn visibility(&mut self, exit_progress: Option<f32>) -> f32 {
+        let Some(progress) = exit_progress else {
+            self.exit_origin = None;
+            return self.entrance.value();
+        };
+
+        let origin = *self
+            .exit_origin
+            .get_or_insert_with(|| self.entrance.value());
+        if progress < 1.0 {
+            amane::request_frame();
+        }
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        origin * (1.0 - eased)
     }
 }
 
@@ -74,11 +95,16 @@ pub fn start() {
 pub fn view(monitor: &Monitor) -> LayerWindow {
     let theme = Theme::snapshot();
     let clock = RailClock::snapshot();
-    let (checking, failed) = {
+    let (checking, failed, exit_progress) = {
         let lock = Lock::read();
-        (lock.checking(), lock.failed())
+        let exit_progress = lock.unlock_progress();
+        (
+            lock.checking() || exit_progress.is_some(),
+            lock.failed(),
+            exit_progress,
+        )
     };
-    let (wallpaper, portrait, entrance, field_emphasis, verification) = PRESENTATION
+    let (wallpaper, portrait, visibility, field_emphasis, verification) = PRESENTATION
         .with_borrow_mut(|presentation| {
             let presentation = presentation.get_or_insert_with(Presentation::new);
             presentation
@@ -94,7 +120,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             (
                 presentation.wallpaper.clone(),
                 presentation.portrait.clone(),
-                presentation.entrance.value(),
+                presentation.visibility(exit_progress),
                 presentation.field_emphasis.value(),
                 presentation.verification.value(),
             )
@@ -110,35 +136,14 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                     .blurred(WALLPAPER_BLUR),
             ),
         ));
-        layers.push(Box::new(
-            Rectangle::new()
-                .width(Parent)
-                .height(Parent)
-                .fill(theme.surface(SurfaceLayer::LockScrim)),
-        ));
     }
 
     let width = (monitor.width as f32 - 2.0 * space::LG).clamp(0.0, FIELD_WIDTH);
-    let scale = (monitor.height as f32 / 900.0).clamp(0.70, 1.0);
-    let clock_size = (type_size::DISPLAY_LARGE * 1.65 * scale).min(width / 3.5);
-    let date_time = Column::new(vec![
-        Box::new(
-            Text::new(clock.time)
-                .size(clock_size)
-                .weight(Weight::Medium)
-                .color(theme.accent),
-        ),
-        Box::new(
-            Text::new(clock.day_month)
-                .size(type_size::BODY_LARGE)
-                .color(theme.text),
-        ),
-    ])
-    .align(Center)
-    .gap(space::XS);
+    let scale = (monitor.height as f32 / 900.0).clamp(0.45, 1.0);
+    let portrait_size = (PORTRAIT_SIZE * scale).min(width);
     let content = Column::new(vec![
-        Box::new(date_time),
-        Box::new(portrait_tile(portrait, PORTRAIT_SIZE * scale, theme)),
+        Box::new(clock_display(&clock, width, scale, theme)),
+        Box::new(portrait_view(portrait, portrait_size, theme)),
         Box::new(password_form(
             width,
             theme,
@@ -161,8 +166,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                 Rectangle::new()
                     .width(width)
                     .height(Widget::height(&content))
-                    .opacity(entrance)
-                    .translate(0.0, space::MD * (1.0 - entrance))
+                    .opacity(visibility)
+                    .translate(0.0, ENTRANCE_LIFT * (1.0 - visibility))
                     .child(content),
             ),
     ));
@@ -176,40 +181,54 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     )
 }
 
-fn portrait_tile(portrait: Option<PathBuf>, size: f32, theme: ThemeColors) -> Rectangle {
-    let initial = Rectangle::new()
-        .width(Parent)
-        .height(Parent)
-        .align_child(Center, Center)
-        .child(crate::material::icon(
-            icon::PERSON,
-            component::ICON_LARGE,
-            theme.on_secondary_container,
-        ));
-    let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(initial)];
-    if let Some(path) = portrait {
-        layers.push(Box::new(
-            Rectangle::new()
-                .width(Parent)
-                .height(Parent)
-                .fill(image_preview::thumbnail(Image::cover(path), size, size)),
-        ));
-    }
+fn clock_display(clock: &RailClock, width: f32, scale: f32, theme: ThemeColors) -> Row {
+    let (hours, minutes) = clock.time.split_once(':').unwrap_or(("--", "--"));
+    let hours_size = (type_size::DISPLAY_LARGE * 1.75 * scale).min(width / 3.5);
+    let minutes_size = hours_size * 0.58;
 
-    Rectangle::new()
-        .width(size + 2.0 * space::XS)
-        .height(size + 2.0 * space::XS)
-        .radius(shape::EXTRA_LARGE)
-        .fill(theme.secondary_container)
-        .align_child(Center, Center)
-        .child(
+    Row::new(vec![
+        Box::new(
+            Text::new(hours)
+                .size(hours_size)
+                .weight(Weight::SemiBold)
+                .color(theme.accent),
+        ),
+        Box::new(
             Rectangle::new()
-                .width(size)
-                .height(size)
-                .radius(shape::FULL)
-                .clip()
-                .child(Stack::new(layers).width(Parent).height(Parent)),
-        )
+                .width(1.0)
+                .height(hours_size * 0.60)
+                .fill(theme.divider),
+        ),
+        Box::new(
+            Column::new(vec![
+                Box::new(
+                    Text::new(minutes)
+                        .size(minutes_size)
+                        .weight(Weight::Medium)
+                        .color(theme.text),
+                ),
+                Box::new(
+                    Text::new(&clock.day_month)
+                        .size(type_size::LABEL_LARGE)
+                        .color(theme.text),
+                ),
+            ])
+            .align(Start),
+        ),
+    ])
+    .gap(space::MD)
+    .align(Center)
+}
+
+fn portrait_view(portrait: Option<PathBuf>, size: f32, theme: ThemeColors) -> Rectangle {
+    let tile = Rectangle::new().width(size).height(size);
+    if let Some(path) = portrait {
+        tile.radius(shape::FULL)
+            .fill(image_preview::thumbnail(Image::cover(path), size, size))
+    } else {
+        tile.align_child(Center, Center)
+            .child(crate::material::icon(icon::PERSON, size * 0.45, theme.text))
+    }
 }
 
 fn password_form(
@@ -240,7 +259,7 @@ fn password_form(
         .on_submit(|password| {
             set_has_input(false);
             if !password.is_empty() {
-                Lock::unlock(&password);
+                Lock::unlock_with_transition(&password, EXIT_DURATION);
             }
         });
 
@@ -291,22 +310,26 @@ fn password_form(
         );
 
     let message = if checking {
-        "Verificando senha…"
+        Some("Verificando senha…")
     } else if failed {
-        "Falha na autenticação. Tente novamente."
+        Some("Falha na autenticação. Tente novamente.")
     } else {
-        "Enter para desbloquear"
+        None
     };
     let status = Rectangle::new()
         .width(Parent)
         .height(component::ICON)
-        .align_child(Center, Center)
-        .child(
+        .align_child(Center, Center);
+    let status = if let Some(message) = message {
+        status.child(
             Text::new(message)
                 .size(type_size::BODY_SMALL)
                 .color(theme.text)
                 .elide(),
-        );
+        )
+    } else {
+        status
+    };
     Column::new(vec![Box::new(field), Box::new(status)])
         .width(width)
         .gap(space::SM)

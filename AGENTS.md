@@ -12,7 +12,7 @@ The status and tray pop-outs use the geometry in `src/rail_popout.rs`. Keep its 
 
 `src/notification_popout.rs` displays notifications from Amane's session D-Bus service. Keep the visible height, input region and top-right shape in sync with the shared shader. The notification slides down from the top with easing.
 
-`src/lockscreen.rs` renders per-monitor Wayland session-lock surfaces through Amane's `App::lock`. The fork must create the surfaces as soon as the lock is requested, so Hyprland can present the first frames before sending `locked`. Use the applied wallpaper for the blurred background and delegate unlocking to Amane's PAM service. Keep credentials inside the masked input and PAM submission callback. The `v-shell-lock` IPC action only starts the lock.
+`src/lockscreen.rs` renders per-monitor Wayland session-lock surfaces through Amane's `App::lock`. The fork must create the surfaces as soon as the lock is requested, so Hyprland can present the first frames before sending `locked`. Use the applied wallpaper for the blurred background. `Lock::unlock_with_transition` starts the exit animation after PAM accepts the password and keeps the session locked for its duration. Keep credentials inside the masked input and PAM submission callback. The `v-shell-lock` IPC action only starts the lock.
 
 Add V-Shell shortcuts in the V-Shell section of `hyprland.lua`.
 
