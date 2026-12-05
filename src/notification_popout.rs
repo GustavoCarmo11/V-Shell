@@ -125,21 +125,13 @@ pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
     let notifications = Notifications::read();
     STATE.with_borrow_mut(|state| {
         let pending = notifications.list();
-        if state.reveal.value() == 0.0
-            && state.toast.as_ref().is_some_and(|toast| {
-                !pending
-                    .iter()
-                    .any(|item| item.id() == toast.notification.id())
-            })
-        {
+        if pending.is_empty() && state.reveal.value() == 0.0 {
             state.toast = None;
         }
-        let current = match &state.toast {
-            Some(toast) => pending
-                .iter()
-                .find(|item| item.id() == toast.notification.id()),
-            None => pending.first(),
-        };
+        // New notifications should be visible even when the previous one is persistent.
+        let current = pending
+            .iter()
+            .max_by_key(|item| (item.received(), item.id()));
         if let Some(item) = current
             && state.toast.as_ref().is_none_or(|toast| {
                 item.id() != toast.notification.id()
@@ -197,6 +189,9 @@ fn notification_image(item: &Notification) -> Option<PathBuf> {
                 .filter(|path| usable_image(path))
         })
         .or_else(|| {
+            if item.icon().is_empty() {
+                return None;
+            }
             let apps = Apps::read();
             apps.list()
                 .iter()

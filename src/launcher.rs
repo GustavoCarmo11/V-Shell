@@ -15,7 +15,7 @@ use crate::material::{
     type_size as material_type,
 };
 use crate::motion::{Motion, PanelId, PanelMotionSample, Spring, SpringConfig};
-use crate::theme::ThemeColors;
+use crate::theme::{SurfaceLayer, ThemeColors};
 
 pub const PANEL_WIDTH: f32 = 640.0;
 const PANEL_HEIGHT: f32 = 516.0;
@@ -24,7 +24,6 @@ const PANEL_HEIGHT: f32 = 516.0;
 pub const PANEL_BOTTOM_GAP: f32 = crate::BORDER_SIZE;
 
 const SEARCH_HEIGHT: f32 = 42.0;
-const SEARCH_BACKGROUND_OPACITY: f32 = 0.50;
 const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
@@ -333,15 +332,14 @@ impl LauncherState {
             .width(Parent)
             .height(Parent)
             .radius(material_shape::CONTROL)
-            .fill(theme.button_surface)
-            .opacity(SEARCH_BACKGROUND_OPACITY);
+            .fill(theme.surface(SurfaceLayer::LauncherSearch));
 
         // Focus is requested as soon as the Launcher is shown. The text field
         // also handles the launcher's navigation keys while preserving normal
         // character entry, Left/Right caret movement and Backspace editing.
         let search = TextInput::new(SEARCH_ID)
             .width(Parent)
-            .size(material_type::BODY_LARGE)
+            .size(material_type::BODY_LARGE - 1.0)
             .color(theme.text)
             .animated(theme.accent, material::motion::EFFECTS_SHORT)
             .placeholder("Buscar aplicativos, jogos e programas...")
@@ -590,7 +588,7 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
 
     let mut text_items: Vec<Box<dyn Widget>> = vec![Box::new(
         Text::new(name)
-            .size(material_type::TITLE_LARGE)
+            .size(material_type::TITLE_MEDIUM + 2.0)
             .color(theme.text)
             .elide(),
     )];
@@ -598,7 +596,7 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
     if let Some(description) = description.filter(|value| !value.trim().is_empty()) {
         text_items.push(Box::new(
             Text::new(description)
-                .size(material_type::BODY_MEDIUM)
+                .size(material_type::BODY_SMALL)
                 .color(theme.muted)
                 .elide(),
         ));

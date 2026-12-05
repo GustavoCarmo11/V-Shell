@@ -157,11 +157,12 @@ pub mod component {
 }
 
 pub mod opacity {
-    pub const SHELL: f32 = 0.85;
-    const LAYER: f32 = 0.75;
+    pub const SHELL: f32 = 0.935;
+    const LAYER: f32 = 0.825;
     pub const WORKSPACES: f32 = LAYER;
     pub const STATUS_ICONS: f32 = LAYER;
-    pub const DASHBOARD_CARD: f32 = 0.70;
+    pub const LAUNCHER_SEARCH: f32 = 0.55;
+    pub const DASHBOARD_CARD: f32 = 0.77;
     pub const DASHBOARD_CALENDAR: f32 = DASHBOARD_CARD;
     pub const DASHBOARD_MEDIA_CARD: f32 = LAYER;
 }

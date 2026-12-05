@@ -26,17 +26,17 @@ use super::{
     visualizer,
 };
 
-const COVER_SIZE: f32 = 344.0;
-const COVER_DIAMETER: f32 = 208.0;
+const COVER_SIZE: f32 = 300.0;
+const COVER_DIAMETER: f32 = 192.0;
 const SPECTRUM_INNER_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const SPECTRUM_BAR_WIDTH: f32 = 6.0;
 const SPECTRUM_OUTER_RADIUS: f32 = (COVER_SIZE - SPECTRUM_BAR_WIDTH) * 0.5 - material_space::XS;
 const SPECTRUM_MIN_LENGTH: f32 = 1.0;
-const PLAYER_WIDTH: f32 = 448.0;
-const LYRICS_WIDTH: f32 = 416.0;
+const PLAYER_WIDTH: f32 = 368.0;
+const LYRICS_WIDTH: f32 = 440.0;
 const COLUMN_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = PLAYER_WIDTH + COLUMN_GAP + LYRICS_WIDTH;
-const CONTENT_HEIGHT: f32 = 616.0;
+const CONTENT_HEIGHT: f32 = 560.0;
 const EMPTY_WIDTH: f32 = 752.0;
 const EMPTY_HEIGHT: f32 = 376.0;
 const DETAILS_HEIGHT: f32 =

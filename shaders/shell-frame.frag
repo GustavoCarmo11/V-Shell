@@ -57,7 +57,7 @@ void main() {
     vec4 panel = values[2];
     float panelRadius = values[3].x;
     float progress = clamp(values[3].y, 0.0, 1.0);
-    float mergeRadius = values[3].z * smoothstep(0.0, 0.0, progress);
+    float mergeRadius = values[3].z;
 
     // The frame is the complement of its rounded inner opening. The viewport
     // clips the outside, so all four screen corners remain fully covered.

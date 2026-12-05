@@ -19,6 +19,7 @@ pub enum SurfaceLayer {
     Shell,
     Workspaces,
     StatusIcons,
+    LauncherSearch,
     DashboardCard,
     DashboardCalendar,
     DashboardMediaCard,
@@ -124,6 +125,7 @@ impl ThemeColors {
             SurfaceLayer::Shell => (self.bar_surface, opacity::SHELL),
             SurfaceLayer::Workspaces => (self.button_surface, opacity::WORKSPACES),
             SurfaceLayer::StatusIcons => (self.workspace_group_surface, opacity::STATUS_ICONS),
+            SurfaceLayer::LauncherSearch => (self.button_surface, opacity::LAUNCHER_SEARCH),
             SurfaceLayer::DashboardCard => (self.button_surface, opacity::DASHBOARD_CARD),
             SurfaceLayer::DashboardCalendar => (self.button_surface, opacity::DASHBOARD_CALENDAR),
             SurfaceLayer::DashboardMediaCard => {

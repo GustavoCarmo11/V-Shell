@@ -9,6 +9,8 @@
 // RoundedPolygon/Cubic: Copyright 2022 The Android Open Source Project.
 // Licensed under the Apache License, Version 2.0.
 
+use std::f32::consts::{FRAC_PI_2, TAU};
+
 use amane::{Canvas, Color, Path, Shape};
 
 const COOKIE4_START: [f32; 2] = [0.918609930, 0.621309279];
@@ -430,20 +432,75 @@ mod tests {
     }
 }
 
-/// Material 3 Sunny geometry from AndroidX MaterialShapes.kt, Apache-2.0.
-/// Eight alternating outer/inner vertices with circular corner rounding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpressiveShape {
+    Cookie4Sided,
+    Cookie7Sided,
+    VerySunny,
+    SoftBurst,
+}
+
+/// Rounded contours based on the Material 3 vertex and rounding parameters in MaterialShapes.kt.
+pub fn expressive_canvas(size: f32, shape: ExpressiveShape, fill: Color) -> Canvas {
+    match shape {
+        ExpressiveShape::Cookie4Sided => cookie_canvas(size, 4, fill),
+        ExpressiveShape::Cookie7Sided => {
+            let vertices = star_vertices::<14>(0.75, -FRAC_PI_2);
+            rounded_polygon_canvas(size, &vertices, 0.5, fill)
+        }
+        ExpressiveShape::VerySunny => {
+            repeated_polygon_canvas(size, [(0.0, 0.58), (-0.142, 0.343)], 8, 0.085, fill)
+        }
+        ExpressiveShape::SoftBurst => {
+            repeated_polygon_canvas(size, [(-0.307, -0.223), (-0.324, -0.445)], 10, 0.053, fill)
+        }
+    }
+}
+
 pub fn sunny_canvas(size: f32, fill: Color) -> Canvas {
-    const VERTICES: usize = 16;
-    let vertices: [(f32, f32); VERTICES] = std::array::from_fn(|index| {
-        let angle = index as f32 * std::f32::consts::TAU / VERTICES as f32;
-        let radius = if index % 2 == 0 { 1.0 } else { 0.8 };
-        (angle.cos() * radius, angle.sin() * radius)
-    });
+    rounded_polygon_canvas(size, &star_vertices::<16>(0.8, 0.0), 0.15, fill)
+}
+
+fn star_vertices<const N: usize>(inner: f32, rotation: f32) -> [(f32, f32); N] {
+    std::array::from_fn(|index| {
+        let (sin, cos) = (rotation + index as f32 * TAU / N as f32).sin_cos();
+        let radius = if index % 2 == 0 { 1.0 } else { inner };
+        (cos * radius, sin * radius)
+    })
+}
+
+fn repeated_polygon_canvas(
+    size: f32,
+    sector: [(f32, f32); 2],
+    repeats: usize,
+    rounding: f32,
+    fill: Color,
+) -> Canvas {
+    let radius = sector[0]
+        .0
+        .hypot(sector[0].1)
+        .max(sector[1].0.hypot(sector[1].1));
+    let vertices: Vec<_> = (0..repeats)
+        .flat_map(|index| {
+            let (sin, cos) = (index as f32 * TAU / repeats as f32).sin_cos();
+            sector.map(|(x, y)| ((cos * x - sin * y) / radius, (sin * x + cos * y) / radius))
+        })
+        .collect();
+    rounded_polygon_canvas(size, &vertices, rounding / radius, fill)
+}
+
+fn rounded_polygon_canvas(
+    size: f32,
+    vertices: &[(f32, f32)],
+    rounding: f32,
+    fill: Color,
+) -> Canvas {
     let project = |x: f32| (x + 1.0) * size * 0.5;
     let mut path = Path::new();
     for (i, &(x, y)) in vertices.iter().enumerate() {
-        let (px, py) = vertices[(i + VERTICES - 1) % VERTICES];
-        let (nx, ny) = vertices[(i + 1) % VERTICES];
+        let count = vertices.len();
+        let (px, py) = vertices[(i + count - 1) % count];
+        let (nx, ny) = vertices[(i + 1) % count];
         let tangent = |dx: f32, dy: f32| {
             let length = dx.hypot(dy);
             (dx / length, dy / length, length)
@@ -452,7 +509,7 @@ pub fn sunny_canvas(size: f32, fill: Color) -> Canvas {
         let (vx, vy, next_len) = tangent(nx - x, ny - y);
         let turn = (ux * vx + uy * vy).clamp(-1.0, 1.0).acos();
         let tangent_length = (turn * 0.5).tan();
-        let cut = (0.15 * tangent_length).min(prev_len.min(next_len) * 0.5);
+        let cut = (rounding * tangent_length).min(prev_len.min(next_len) * 0.5);
         let handle = (4.0 / 3.0) * (cut / tangent_length) * (turn * 0.25).tan();
         let (ax, ay) = (x - ux * cut, y - uy * cut);
         let (bx, by) = (x + vx * cut, y + vy * cut);

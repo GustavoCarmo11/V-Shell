@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -6,14 +6,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Battery, Center, Color, Column, Cpu, Memory, Network, Parent, Rectangle, Row, Service, Stack,
-    Start, Text,
+    Battery, Canvas, Center, Color, Column, Cpu, Memory, Network, Parent, Path as ShapePath,
+    Rectangle, Row, Service, Shape, Stack, Start, Text, Widget,
 };
 use serde_json::Value;
 
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
 };
+use crate::material_shapes::{ExpressiveShape, expressive_canvas};
 use crate::theme::ThemeColors;
 
 const MAIN_WIDTH: f32 = 628.0;
@@ -22,6 +23,10 @@ const COLUMN_GAP: f32 = material_space::LG;
 const ROW_GAP: f32 = material_space::MD;
 const HERO_HEIGHT: f32 = 200.0;
 const METRIC_HEIGHT: f32 = 188.0;
+const DISK_WIDTH: f32 = (MAIN_WIDTH - 2.0 * ROW_GAP) / 3.0;
+const NETWORK_WIDTH: f32 = MAIN_WIDTH - DISK_WIDTH - ROW_GAP;
+const TEMPERATURE_BADGE: f32 = 96.0;
+const TRAFFIC_SAMPLES: usize = 45;
 const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
 const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
 
@@ -29,10 +34,8 @@ const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
 struct HardwareStats {
     enabled: bool,
     sampled: bool,
-    download_bps: u64,
-    upload_bps: u64,
+    traffic: VecDeque<[u64; 2]>,
     temperature: Option<i32>,
-    temperature_source: String,
     disk_usage: Option<DiskUsage>,
 }
 
@@ -42,51 +45,48 @@ impl Service for HardwareStats {
     }
 
     fn listen() {
-        let (mut previous_rx, mut previous_tx) = network_counters();
-        let mut previous_at = Instant::now();
-
+        let mut previous = None;
+        let mut next_hardware = Instant::now();
         loop {
             if !Self::read().enabled {
-                // Keep the network baseline fresh while this page is hidden.
-                (previous_rx, previous_tx) = network_counters();
-                previous_at = Instant::now();
-                thread::sleep(Duration::from_millis(800));
+                previous = None;
+                next_hardware = Instant::now();
+                thread::sleep(Duration::from_millis(250));
                 continue;
             }
 
-            let (current_rx, current_tx) = network_counters();
-            let elapsed = previous_at.elapsed().as_secs_f64().max(0.1);
-            let mut fresh = collect_hardware();
-            fresh.download_bps = ((current_rx.saturating_sub(previous_rx)) as f64 / elapsed) as u64;
-            fresh.upload_bps = ((current_tx.saturating_sub(previous_tx)) as f64 / elapsed) as u64;
-            previous_rx = current_rx;
-            previous_tx = current_tx;
-            previous_at = Instant::now();
-
-            // The tab may have been closed while sysfs/df were being read.
-            if !Self::read().enabled {
-                thread::sleep(Duration::from_millis(800));
-                continue;
-            }
-
-            fresh.enabled = true;
-            let changed = {
-                let current = Self::read();
-                !current.sampled
-                    || current.temperature != fresh.temperature
-                    || current.temperature_source != fresh.temperature_source
-                    || current.disk_usage != fresh.disk_usage
-                    || current.download_bps != fresh.download_bps
-                    || current.upload_bps != fresh.upload_bps
+            let now = Instant::now();
+            let counters = network_counters();
+            let rates = previous.as_ref().map(|(before, sampled_at)| {
+                traffic_rates(before, &counters, now.duration_since(*sampled_at))
+            });
+            previous = Some((counters, now));
+            let hardware = if now >= next_hardware {
+                next_hardware = now + Duration::from_secs(3);
+                Some((
+                    read_temperature(),
+                    read_system_disk_usage().or_else(read_root_usage),
+                ))
+            } else {
+                None
             };
-            if changed {
+            if rates.is_some() || hardware.is_some() {
                 let mut current = Self::write();
                 if current.enabled {
-                    *current = fresh;
+                    if let Some((temperature, disk_usage)) = hardware {
+                        current.sampled = true;
+                        current.temperature = temperature;
+                        current.disk_usage = disk_usage;
+                    }
+                    if let Some(rates) = rates {
+                        if current.traffic.len() == TRAFFIC_SAMPLES {
+                            current.traffic.pop_front();
+                        }
+                        current.traffic.push_back(rates);
+                    }
                 }
             }
-
-            thread::sleep(Duration::from_secs(3));
+            thread::sleep(Duration::from_secs(1).saturating_sub(now.elapsed()));
         }
     }
 }
@@ -94,7 +94,11 @@ impl Service for HardwareStats {
 pub(super) fn set_enabled(enabled: bool) {
     let current = HardwareStats::read().enabled;
     if current != enabled {
-        HardwareStats::write().enabled = enabled;
+        let mut state = HardwareStats::write();
+        state.enabled = enabled;
+        if !enabled {
+            state.traffic.clear();
+        }
     }
 }
 
@@ -119,7 +123,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         } else {
             network.ssid().to_owned()
         };
-        (network.connected(), name)
+        name
     };
     let battery = {
         let battery = Battery::read();
@@ -134,31 +138,12 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
 
     let cpu_value = format!("{}%", cpu);
     let cpu_detail = "Utilização total do processador".to_owned();
-    let temp_value = hardware
-        .temperature
-        .map(|temperature| format!("{temperature} °C"))
-        .unwrap_or_else(|| "N/D".to_owned());
-    let temp_detail = if hardware.temperature_source.is_empty() {
-        "Sensor indisponível".to_owned()
-    } else {
-        hardware.temperature_source.clone()
-    };
     let ram_value = format!("{}%", memory.0);
     let ram_detail = format!(
         "{} / {} GiB",
         format_gib(memory.1.saturating_mul(1024)),
         format_gib(memory.2.saturating_mul(1024))
     );
-    let network_value = if network.0 {
-        format!("↓ {}", format_rate(hardware.download_bps))
-    } else {
-        "Offline".to_owned()
-    };
-    let network_detail = if network.0 {
-        format!("↑ {} · {}", format_rate(hardware.upload_bps), network.1)
-    } else {
-        network.1
-    };
     let (disk_label, disk_value, disk_detail) = hardware.disk_usage.map_or_else(
         || {
             (
@@ -190,7 +175,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         &cpu_value,
         &cpu_detail,
         (cpu as f32 / 100.0).clamp(0.0, 1.0),
-        theme.accent,
+        Some(temperature_badge(hardware.temperature, theme)),
         theme,
     );
     let memory_card = hero_card(
@@ -199,7 +184,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
         &ram_value,
         &ram_detail,
         (memory.0 as f32 / 100.0).clamp(0.0, 1.0),
-        theme.accent,
+        None,
         theme,
     );
 
@@ -214,20 +199,7 @@ pub(super) fn view(theme: ThemeColors) -> Rectangle {
     let main_bottom = if hardware.sampled {
         main_bottom.child(
             Row::new(vec![
-                Box::new(small_metric_card(
-                    material::icon::DEVICE_THERMOSTAT,
-                    "Temperatura",
-                    &temp_value,
-                    &temp_detail,
-                    theme,
-                )),
-                Box::new(small_metric_card(
-                    material::icon::NETWORK,
-                    "Rede",
-                    &network_value,
-                    &network_detail,
-                    theme,
-                )),
+                Box::new(network_card(&network, &hardware.traffic, theme)),
                 Box::new(small_metric_card(
                     material::icon::STORAGE,
                     disk_label,
@@ -282,14 +254,64 @@ fn hero_card(
     value: &str,
     detail: &str,
     progress: f32,
-    accent: Color,
+    trailing: Option<Rectangle>,
     theme: ThemeColors,
 ) -> Rectangle {
     const CARD_WIDTH: f32 = (MAIN_WIDTH - material_space::MD) / 2.0;
     const INNER_WIDTH: f32 = CARD_WIDTH - 2.0 * material_space::LG;
 
-    let progress_bar = progress_bar(progress, INNER_WIDTH, accent, theme.divider);
+    let accent = theme.accent;
+    let content_width = if trailing.is_some() {
+        INNER_WIDTH - TEMPERATURE_BADGE - material_space::MD
+    } else {
+        INNER_WIDTH
+    };
+    let progress_bar = progress_bar(progress, content_width, accent, theme.divider);
 
+    let content = Column::new(vec![
+        Box::new(
+            Row::new(vec![
+                Box::new(material_icon(
+                    icon,
+                    material::component::ICON_COMPACT,
+                    accent,
+                )),
+                Box::new(
+                    Text::new(label.to_owned())
+                        .size(material::type_size::TITLE_MEDIUM)
+                        .color(accent),
+                ),
+            ])
+            .width(Parent)
+            .height(material::component::ICON)
+            .gap(material_space::SM)
+            .align(Center)
+            .justify(Start),
+        ),
+        Box::new(
+            Text::new(value.to_owned())
+                .size(material::type_size::DISPLAY_MEDIUM)
+                .color(theme.text)
+                .elide(),
+        ),
+        Box::new(progress_bar),
+        Box::new(
+            Text::new(detail.to_owned())
+                .size(material::type_size::BODY_SMALL)
+                .color(theme.muted)
+                .wrap()
+                .max_lines(2),
+        ),
+    ])
+    .width(Parent)
+    .height(Parent)
+    .gap(material_space::SM)
+    .align(Start)
+    .justify(Center);
+    let mut items: Vec<Box<dyn Widget>> = vec![Box::new(content)];
+    if let Some(trailing) = trailing {
+        items.push(Box::new(trailing));
+    }
     Rectangle::new()
         .width(CARD_WIDTH)
         .height(HERO_HEIGHT)
@@ -297,47 +319,166 @@ fn hero_card(
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
+            Row::new(items)
+                .width(Parent)
+                .height(Parent)
+                .gap(material_space::MD)
+                .align(Center),
+        )
+}
+
+fn temperature_shape(temperature: i32) -> ExpressiveShape {
+    match temperature {
+        ..=54 => ExpressiveShape::Cookie4Sided,
+        55..=69 => ExpressiveShape::Cookie7Sided,
+        70..=84 => ExpressiveShape::VerySunny,
+        _ => ExpressiveShape::SoftBurst,
+    }
+}
+
+fn temperature_badge(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
+    let (shape, label, foreground, background) = match temperature {
+        Some(value) => (
+            temperature_shape(value),
+            format!("{value} °C"),
+            theme.on_accent,
+            theme.accent,
+        ),
+        None => (
+            ExpressiveShape::Cookie4Sided,
+            "N/D".to_owned(),
+            theme.muted,
+            theme.workspace_group_surface,
+        ),
+    };
+    let reading = Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .align_child(Center, Center)
+        .child(
             Column::new(vec![
+                Box::new(material_icon(
+                    material::icon::DEVICE_THERMOSTAT,
+                    material::component::ICON_COMPACT,
+                    foreground,
+                )),
                 Box::new(
-                    Row::new(vec![
-                        Box::new(material_icon(
-                            icon,
-                            material::component::ICON_COMPACT,
-                            accent,
-                        )),
-                        Box::new(
-                            Text::new(label.to_owned())
-                                .size(material::type_size::TITLE_MEDIUM)
-                                .color(accent),
-                        ),
-                    ])
-                    .width(Parent)
-                    .height(material::component::ICON)
-                    .gap(material_space::SM)
-                    .align(Center)
-                    .justify(Start),
-                ),
-                Box::new(
-                    Text::new(value.to_owned())
-                        .size(material::type_size::DISPLAY_MEDIUM)
-                        .color(theme.text)
-                        .elide(),
-                ),
-                Box::new(progress_bar),
-                Box::new(
-                    Text::new(detail.to_owned())
-                        .size(material::type_size::BODY_SMALL)
-                        .color(theme.muted)
-                        .wrap()
-                        .max_lines(2),
+                    Text::new(label)
+                        .size(material::type_size::TITLE_MEDIUM)
+                        .color(foreground),
                 ),
             ])
+            .gap(material_space::XS)
+            .align(Center),
+        );
+    Rectangle::new()
+        .width(TEMPERATURE_BADGE)
+        .height(TEMPERATURE_BADGE)
+        .child(
+            Stack::new(vec![
+                Box::new(expressive_canvas(TEMPERATURE_BADGE, shape, background)),
+                Box::new(reading),
+            ])
             .width(Parent)
-            .height(Parent)
-            .gap(material_space::SM)
-            .align(Start)
-            .justify(Center),
+            .height(Parent),
         )
+}
+
+fn network_card(connection: &str, history: &VecDeque<[u64; 2]>, theme: ThemeColors) -> Rectangle {
+    const INNER_WIDTH: f32 = NETWORK_WIDTH - 2.0 * material_space::LG;
+    const GRAPH_HEIGHT: f32 = 88.0;
+    let [download, upload] = history.back().copied().unwrap_or_default();
+    let rate = |label, value, color| {
+        Text::new(format!("{label} {}", format_rate(value)))
+            .size(material::type_size::BODY_MEDIUM)
+            .color(color)
+    };
+    let header = Row::new(vec![
+        Box::new(material_icon(
+            material::icon::NETWORK,
+            material::component::ICON_COMPACT,
+            theme.accent,
+        )),
+        Box::new(
+            Text::new("Rede")
+                .size(material::type_size::TITLE_MEDIUM)
+                .color(theme.text),
+        ),
+        Box::new(
+            Text::new(connection)
+                .size(material::type_size::BODY_SMALL)
+                .color(theme.muted)
+                .elide(),
+        ),
+    ])
+    .width(Parent)
+    .height(material::component::ICON)
+    .gap(material_space::SM)
+    .align(Center);
+    let rates = Row::new(vec![
+        Box::new(rate("Download", download, theme.accent)),
+        Box::new(rate("Upload", upload, theme.muted)),
+    ])
+    .width(Parent)
+    .height(material::component::ICON)
+    .gap(material_space::SM)
+    .align(Center)
+    .justify(amane::SpaceBetween);
+    let graph = Rectangle::new()
+        .width(INNER_WIDTH)
+        .height(GRAPH_HEIGHT)
+        .radius(material_shape::SMALL)
+        .fill(theme.workspace_group_surface)
+        .clip()
+        .child(traffic_graph(history, INNER_WIDTH, GRAPH_HEIGHT, theme));
+    Rectangle::new()
+        .width(NETWORK_WIDTH)
+        .height(METRIC_HEIGHT)
+        .radius(material_shape::CARD)
+        .fill(super::card_surface(theme))
+        .padding(material_space::LG)
+        .child(
+            Column::new(vec![Box::new(header), Box::new(rates), Box::new(graph)])
+                .width(Parent)
+                .gap(material_space::SM),
+        )
+}
+
+fn traffic_graph(
+    history: &VecDeque<[u64; 2]>,
+    width: f32,
+    height: f32,
+    theme: ThemeColors,
+) -> Canvas {
+    let ceiling = history
+        .iter()
+        .flatten()
+        .copied()
+        .max()
+        .unwrap_or_default()
+        .max(1024) as f32;
+    let baseline = height - material_space::XS;
+    let step = width / (TRAFFIC_SAMPLES - 1) as f32;
+    let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
+    for (channel, color) in [(1, theme.muted), (0, theme.accent)] {
+        let mut points = history.iter().enumerate().map(|(index, rates)| {
+            let x = width - (history.len() - 1 - index) as f32 * step;
+            let y = baseline * (1.0 - 0.9 * rates[channel] as f32 / ceiling);
+            (x, y)
+        });
+        if let Some((x, y)) = points.next() {
+            let mut line = ShapePath::new().move_to(x, y);
+            let mut area = ShapePath::new().move_to(x, baseline).line_to(x, y);
+            for (x, y) in points {
+                line = line.line_to(x, y);
+                area = area.line_to(x, y);
+            }
+            let fill = Color::rgba(color.red(), color.green(), color.blue(), 64);
+            shapes.push(Box::new(area.line_to(width, baseline).close().fill(fill)));
+            shapes.push(Box::new(line.stroke(2.0, color)));
+        }
+    }
+    Canvas::new().width(width).height(height).shapes(shapes)
 }
 
 fn small_metric_card(
@@ -347,10 +488,8 @@ fn small_metric_card(
     detail: &str,
     theme: ThemeColors,
 ) -> Rectangle {
-    const CARD_WIDTH: f32 = (MAIN_WIDTH - 2.0 * material_space::MD) / 3.0;
-
     Rectangle::new()
-        .width(CARD_WIDTH)
+        .width(DISK_WIDTH)
         .height(METRIC_HEIGHT)
         .radius(material_shape::CARD)
         .fill(super::card_surface(theme))
@@ -511,72 +650,52 @@ fn battery_tank_card(
         )
 }
 
-fn collect_hardware() -> HardwareStats {
-    let (temperature, temperature_source) = read_temperature();
-    let disk_usage = read_system_disk_usage().or_else(read_root_usage);
-
-    HardwareStats {
-        sampled: true,
-        temperature,
-        temperature_source,
-        disk_usage,
-        ..HardwareStats::default()
-    }
-}
-
-fn read_temperature() -> (Option<i32>, String) {
-    let mut candidates: Vec<(i32, String, bool)> = Vec::new();
-
-    if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
-        for entry in entries.flatten() {
-            let directory = entry.path();
-            let sensor_name = read_trimmed(directory.join("name"));
-            let normalized = sensor_name.to_ascii_lowercase();
-            let cpu_sensor = ["coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz"]
-                .iter()
-                .any(|name| normalized.contains(name));
-
-            let Ok(files) = fs::read_dir(&directory) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let name = file.file_name().to_string_lossy().into_owned();
-                if !name.starts_with("temp") || !name.ends_with("_input") {
-                    continue;
-                }
-                if let Ok(value) = fs::read_to_string(file.path())
-                    && let Ok(milli_celsius) = value.trim().parse::<i32>()
-                {
-                    candidates.push((milli_celsius / 1000, sensor_name.clone(), cpu_sensor));
-                }
-            }
-        }
+fn read_temperature() -> Option<i32> {
+    fn read_sensor(path: impl AsRef<Path>) -> Option<i32> {
+        let millidegrees: i32 = read_trimmed(path).parse().ok()?;
+        (-40_000..=150_000)
+            .contains(&millidegrees)
+            .then_some(millidegrees / 1000)
     }
 
-    if let Some(candidate) = candidates
-        .iter()
-        .filter(|candidate| candidate.2)
-        .max_by_key(|candidate| candidate.0)
-    {
-        return (Some(candidate.0), candidate.1.clone());
-    }
+    let cpu_temperature = fs::read_dir("/sys/class/hwmon")
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let driver = read_trimmed(entry.path().join("name"));
+            matches!(
+                driver.as_str(),
+                "coretemp" | "k10temp" | "zenpower" | "cpu_thermal"
+            )
+        })
+        .flat_map(|entry| {
+            fs::read_dir(entry.path())
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .filter(|file| {
+            let name = file.file_name();
+            name.to_str()
+                .is_some_and(|name| name.starts_with("temp") && name.ends_with("_input"))
+        })
+        .filter_map(|file| read_sensor(file.path()))
+        .max();
 
-    if let Some(candidate) = candidates.iter().max_by_key(|candidate| candidate.0) {
-        return (Some(candidate.0), candidate.1.clone());
-    }
-
-    if let Ok(entries) = fs::read_dir("/sys/class/thermal") {
-        for entry in entries.flatten() {
-            let path = entry.path().join("temp");
-            if let Ok(value) = fs::read_to_string(path)
-                && let Ok(milli_celsius) = value.trim().parse::<i32>()
-            {
-                return (Some(milli_celsius / 1000), "Thermal zone".to_owned());
-            }
-        }
-    }
-
-    (None, String::new())
+    cpu_temperature.or_else(|| {
+        fs::read_dir("/sys/class/thermal")
+            .ok()?
+            .flatten()
+            .filter(|entry| {
+                let kind = read_trimmed(entry.path().join("type")).to_ascii_lowercase();
+                kind.contains("cpu") || kind == "x86_pkg_temp" || kind == "soc_thermal"
+            })
+            .filter_map(|entry| read_sensor(entry.path().join("temp")))
+            .max()
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -707,29 +826,38 @@ fn read_root_usage() -> Option<DiskUsage> {
     })
 }
 
-fn network_counters() -> (u64, u64) {
-    let text = fs::read_to_string("/proc/net/dev").unwrap_or_default();
-    let mut received = 0_u64;
-    let mut transmitted = 0_u64;
+type NetworkCounters = HashMap<String, [u64; 2]>;
 
-    for line in text.lines().skip(2) {
-        let Some((interface, counters)) = line.split_once(':') else {
-            continue;
-        };
-        if interface.trim() == "lo" {
-            continue;
-        }
-        let fields: Vec<u64> = counters
-            .split_whitespace()
-            .filter_map(|value| value.parse().ok())
-            .collect();
-        if fields.len() >= 9 {
-            received = received.saturating_add(fields[0]);
-            transmitted = transmitted.saturating_add(fields[8]);
+fn network_counters() -> NetworkCounters {
+    let text = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+    text.lines()
+        .skip(2)
+        .filter_map(|line| {
+            let (name, counters) = line.split_once(':')?;
+            let name = name.trim();
+            if name == "lo" {
+                return None;
+            }
+            let mut fields = counters.split_whitespace();
+            let received = fields.next()?.parse().ok()?;
+            let transmitted = fields.nth(7)?.parse().ok()?;
+            Some((name.to_owned(), [received, transmitted]))
+        })
+        .collect()
+}
+
+fn traffic_rates(before: &NetworkCounters, after: &NetworkCounters, elapsed: Duration) -> [u64; 2] {
+    let mut totals = [0_u64; 2];
+    for (name, now) in after {
+        if let Some(previous) = before.get(name) {
+            for channel in 0..totals.len() {
+                totals[channel] =
+                    totals[channel].saturating_add(now[channel].saturating_sub(previous[channel]));
+            }
         }
     }
-
-    (received, transmitted)
+    let seconds = elapsed.as_secs_f64().max(0.1);
+    totals.map(|bytes| (bytes as f64 / seconds) as u64)
 }
 
 fn read_trimmed(path: impl AsRef<Path>) -> String {
@@ -769,6 +897,31 @@ fn format_rate(bytes_per_second: u64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn traffic_uses_elapsed_time_without_counting_new_or_reset_interfaces() {
+        let before = NetworkCounters::from([
+            ("wifi".to_owned(), [4_000, 1_000]),
+            ("vpn".to_owned(), [200, 700]),
+        ]);
+        let after = NetworkCounters::from([
+            ("wifi".to_owned(), [6_000, 1_500]),
+            ("vpn".to_owned(), [10, 10]),
+            ("ethernet".to_owned(), [50_000, 50_000]),
+        ]);
+        assert_eq!(
+            traffic_rates(&before, &after, Duration::from_secs(2)),
+            [1_000, 250]
+        );
+    }
+
+    #[test]
+    fn temperature_shapes_change_at_the_documented_thresholds() {
+        assert_eq!(temperature_shape(54), ExpressiveShape::Cookie4Sided);
+        assert_eq!(temperature_shape(55), ExpressiveShape::Cookie7Sided);
+        assert_eq!(temperature_shape(70), ExpressiveShape::VerySunny);
+        assert_eq!(temperature_shape(85), ExpressiveShape::SoftBurst);
+    }
 
     #[test]
     fn disk_usage_counts_mounted_filesystems_once_on_the_system_drive() {

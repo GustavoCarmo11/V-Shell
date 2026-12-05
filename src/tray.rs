@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use amane::{
     Animation, Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Pointer,
-    Rectangle, Row, ScrollArea, Service, Shape, Start, Text, Widget, request_frame,
+    Rectangle, Row, ScrollArea, Service, Shape, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
@@ -26,6 +26,7 @@ const GLYPH_SIZE: f32 = 20.0;
 const PIXMAP_SIZE: usize = GLYPH_SIZE as usize;
 const TRAY_SCROLL: &str = "v-shell-tray-icons";
 const MENU_SCROLL: &str = "v-shell-tray-menu";
+const VISIBLE_MENU_ACTIONS: usize = 8;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Address {
@@ -43,7 +44,6 @@ impl Address {
 pub struct TrayItem {
     address: Address,
     owner: String,
-    title: String,
     menu: Option<String>,
     menu_only: bool,
     icon_file: Option<PathBuf>,
@@ -424,17 +424,19 @@ fn action_row(
     let height = component::LIST_ITEM_COMPACT;
     let foreground = if enabled { theme.text } else { theme.muted };
     let mut row: Vec<Box<dyn Widget>> = vec![Box::new(
-        Text::new(label)
+        Text::new(label.replace(['\n', '\r'], " "))
             .size(type_size::BODY_MEDIUM)
             .color(foreground)
             .elide(),
     )];
     if let Some(glyph) = glyph {
-        row.push(Box::new(material::icon(
-            glyph,
-            component::ICON_COMPACT,
-            foreground,
-        )));
+        row.push(Box::new(
+            Rectangle::new()
+                .width(component::ICON_COMPACT)
+                .height(Parent)
+                .align_child(Center, Center)
+                .child(material::icon(glyph, component::ICON_COMPACT, foreground)),
+        ));
     }
     let content = Rectangle::new()
         .width(Parent)
@@ -500,20 +502,26 @@ pub fn popout(
     let interactive = motion.is_open && !blocked && item_present;
     let width = 304.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
     let screen_height = monitor.height as f32;
-    let (incoming, preferred_height) = menu_content(
-        &menu,
-        theme,
+    let incoming = menu_content(&menu, theme, interactive);
+    let frame = crate::BORDER_SIZE;
+    let maximum_height = (screen_height - 2.0 * frame).max(1.0);
+    let (height, center_y) = menu_size(incoming.height().min(maximum_height), menu.anchor);
+    let stretch = motion.deformation.sy.abs().max(1.0);
+    let skew = motion.deformation.ky.abs() * width;
+    let panel_height = height.min(((maximum_height - skew) / stretch).max(1.0));
+    let extent = (panel_height * stretch + skew) * 0.5;
+    let min_center = (frame + extent).min(screen_height * 0.5);
+    let top = center_y.clamp(min_center, screen_height - min_center) - panel_height * 0.5;
+    let incoming = incoming.view(
         width,
-        screen_height,
+        panel_height,
         interactive,
         ScrollArea::offset(MENU_SCROLL),
     );
-    let (panel_height, center_y) = menu_size(preferred_height, menu.anchor);
-    let top = (center_y - panel_height * 0.5).clamp(0.0, (screen_height - panel_height).max(0.0));
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
     if let Some((previous, fade)) = previous {
         request_frame();
-        let (outgoing, _) = menu_content(&previous, theme, width, screen_height, false, 0.0);
+        let outgoing = menu_content(&previous, theme, false).view(width, panel_height, false, 0.0);
         layers.push(Box::new(outgoing.opacity(1.0 - fade)));
         layers.push(Box::new(incoming.opacity(fade)));
     } else {
@@ -541,18 +549,9 @@ pub fn popout(
     Some((Geometry::clip_to_rail(widget), geometry))
 }
 
-fn menu_content(
-    menu: &OpenMenu,
-    theme: ThemeColors,
-    width: f32,
-    screen_height: f32,
-    interactive: bool,
-    scroll_offset: f32,
-) -> (Rectangle, f32) {
+fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuContent {
     let key = |id| format!("tray-{}-{}-{id}", menu.item.address.key(), menu.generation);
     let mut rows: Vec<Box<dyn Widget>> = Vec::new();
-    let mut rows_height = 0.0;
-    let height = component::LIST_ITEM_COMPACT;
     let generation = menu.generation;
     if !menu.page.is_empty() {
         rows.push(Box::new(action_row(
@@ -564,7 +563,6 @@ fn menu_content(
             interactive,
             move || page(generation, None),
         )));
-        rows_height += height;
     }
     for entry in menu.entries.iter().flatten() {
         if entry.separator {
@@ -580,7 +578,6 @@ fn menu_content(
                             .fill(theme.divider),
                     ),
             ));
-            rows_height += space::XS;
             continue;
         }
         let id = entry.id;
@@ -616,7 +613,6 @@ fn menu_content(
                 }
             },
         )));
-        rows_height += height;
     }
     if menu.entries.as_ref().is_none_or(Vec::is_empty) {
         let item = menu.item.clone();
@@ -658,57 +654,102 @@ fn menu_content(
                 || {},
             )));
         }
-        rows_height += height;
     }
-    let header = Rectangle::new()
-        .width(Parent)
-        .height(height)
-        .padding(amane::Padding {
-            left: space::MD,
-            right: space::MD,
-            ..Default::default()
-        })
-        .align_child(Start, Center)
-        .child(
-            Text::new(menu.item.title.clone())
-                .size(type_size::TITLE_MEDIUM)
-                .color(theme.text)
-                .elide(),
-        );
-    let viewport = rows_height
-        .min(360.0)
-        .min((screen_height - height - 2.0 * space::SM).max(1.0));
+    MenuContent::new(rows)
+}
 
-    let preferred_height = viewport + height + 2.0 * space::SM;
-    let rows = Column::new(rows).width(Parent).height(rows_height);
-    let rows: Box<dyn Widget> = if interactive {
-        Box::new(
-            ScrollArea::new(MENU_SCROLL, rows)
-                .width(Parent)
-                .height(viewport),
-        )
-    } else {
-        let offset = scroll_offset.clamp(0.0, (rows_height - viewport).max(0.0));
-        Box::new(
-            Rectangle::new()
-                .width(Parent)
-                .height(viewport)
-                .clip()
-                .child(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(rows_height)
-                        .translate(0.0, -offset)
-                        .child(rows),
-                ),
-        )
-    };
-    let panel = Rectangle::new()
-        .width(width)
-        .height(preferred_height)
-        .padding(space::SM)
-        .child(Column::new(vec![Box::new(header), rows]).width(Parent));
-    (panel, preferred_height)
+struct MenuContent {
+    rows: Vec<Box<dyn Widget>>,
+    rows_height: f32,
+    visible_height: f32,
+}
+
+impl MenuContent {
+    const VERTICAL_PADDING: f32 = 2.0 * space::SM;
+
+    fn new(rows: Vec<Box<dyn Widget>>) -> Self {
+        let mut actions = 0;
+        let mut rows_height = 0.0;
+        let mut visible_height = 0.0;
+        for row in &rows {
+            let amane::Size::Fixed(height) = row.height() else {
+                continue;
+            };
+            rows_height += height;
+            if actions < VISIBLE_MENU_ACTIONS {
+                visible_height += height;
+                actions += usize::from(height == component::LIST_ITEM_COMPACT);
+            }
+        }
+        Self {
+            rows,
+            rows_height,
+            visible_height,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.visible_height + Self::VERTICAL_PADDING
+    }
+
+    fn view(self, width: f32, height: f32, interactive: bool, scroll_offset: f32) -> Rectangle {
+        let viewport = self
+            .visible_height
+            .min((height - Self::VERTICAL_PADDING).max(0.0));
+        let rows = Column::new(self.rows)
+            .width(Parent)
+            .height(self.rows_height);
+        let panel = Rectangle::new()
+            .width(width)
+            .height(height)
+            .padding(space::SM);
+        if interactive {
+            panel.child(
+                ScrollArea::new(MENU_SCROLL, rows)
+                    .width(Parent)
+                    .height(viewport),
+            )
+        } else {
+            let offset = scroll_offset.clamp(0.0, self.rows_height - viewport);
+            panel.child(
+                Rectangle::new()
+                    .width(Parent)
+                    .height(viewport)
+                    .clip()
+                    .child(
+                        Rectangle::new()
+                            .width(Parent)
+                            .height(self.rows_height)
+                            .translate(0.0, -offset)
+                            .child(rows),
+                    ),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tray_fits_eight_whole_actions_and_keeps_the_remaining_rows() {
+    let row = |height| Box::new(Rectangle::new().width(Parent).height(height)) as Box<dyn Widget>;
+    let rows = (0..10)
+        .flat_map(|index| {
+            let separator = (index == 3 || index == 8).then(|| row(space::XS));
+            separator
+                .into_iter()
+                .chain([row(component::LIST_ITEM_COMPACT)])
+        })
+        .collect();
+    let menu = MenuContent::new(rows);
+    assert_eq!(
+        menu.visible_height,
+        8.0 * component::LIST_ITEM_COMPACT + space::XS
+    );
+    assert_eq!(
+        menu.rows_height,
+        10.0 * component::LIST_ITEM_COMPACT + 2.0 * space::XS
+    );
+    assert_eq!(menu.rows.len(), 12);
 }
 
 thread_local! {

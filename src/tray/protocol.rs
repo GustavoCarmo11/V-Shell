@@ -220,12 +220,6 @@ fn read_item(bus: Bus, address: Address) -> Option<TrayItem> {
     if matches!(properties, Value::Nothing) || status == "Passive" {
         return None;
     }
-    let title = [properties.get("Title"), properties.get("Id")]
-        .into_iter()
-        .map(Value::text)
-        .find(|text| !text.is_empty())
-        .unwrap_or(&address.bus)
-        .to_owned();
     let menu = properties.get("Menu").text();
     let attention = status == "NeedsAttention";
     let mut icon_name = properties
@@ -246,7 +240,6 @@ fn read_item(bus: Bus, address: Address) -> Option<TrayItem> {
     Some(TrayItem {
         address,
         owner,
-        title,
         menu: (menu.starts_with('/') && !matches!(menu, "/" | "/NO_DBUSMENU"))
             .then(|| menu.to_owned()),
         menu_only: properties.get("ItemIsMenu").bool(),

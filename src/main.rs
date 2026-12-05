@@ -83,6 +83,7 @@ fn main() {
     // Start Amane's desktop-entry scan before the Launcher is first opened.
     // Apps::listen scans XDG application and icon directories asynchronously.
     let _ = Apps::read().list().len();
+    let _ = amane::Notifications::read().running();
 
     App::new()
         .font(UI_FONT)
@@ -221,6 +222,34 @@ fn exclusion_bottom(_monitor: &Monitor) -> LayerWindow {
 // UNIFIED CONTENT WINDOW
 // --------------------------------------------------
 
+fn anchored_dashboard_top(
+    width: f32,
+    height: f32,
+    progress: f32,
+    deformation: amane::Transform,
+) -> f32 {
+    let free_top = -height + (height + DASHBOARD_TOP) * progress;
+    // Keep the entire transformed upper edge inside the frame during the opening spring.
+    let lowest_corner = (1.0 - deformation.sy) * height * 0.5 + deformation.ky.abs() * width * 0.5;
+    free_top.min(DASHBOARD_TOP - lowest_corner)
+}
+
+#[cfg(test)]
+#[test]
+fn the_dashboard_top_stays_joined_during_overshoot() {
+    let (width, height) = (928.0, 592.0);
+    let deformation = amane::Transform::from_row(1.04, 0.02, 0.02, 0.96, 0.0, 0.0);
+    let top = anchored_dashboard_top(width, height, 1.05, deformation);
+    for x in [-width * 0.5, width * 0.5] {
+        let edge = top + height * 0.5 + deformation.map(x, -height * 0.5).1;
+        assert!(edge <= DASHBOARD_TOP + 0.001);
+    }
+    assert_eq!(
+        anchored_dashboard_top(width, height, 0.0, amane::Transform::IDENTITY),
+        -height
+    );
+}
+
 fn content_window(monitor: &Monitor) -> LayerWindow {
     let theme = Theme::snapshot();
 
@@ -237,7 +266,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let deformation = motion.deformation;
 
     let panel_left = ((monitor.width as f32 - panel_width) / 2.0).max(0.0);
-    let panel_top = -panel_height + travel_y * motion_progress;
+    let panel_top = anchored_dashboard_top(panel_width, panel_height, motion_progress, deformation);
 
     // The Launcher uses the shared spring and BlobRect deformation engine,
     // but travels upward from the bottom-center origin.
