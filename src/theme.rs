@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use amane::{Animation, Color, Easing, Service, request_frame};
+use amane::{Animation, Blend, Color, Easing, Service, request_frame};
 
 // --------------------------------------------------
 // THEME MODE
@@ -17,6 +17,8 @@ pub enum ThemeMode {
 #[derive(Clone, Copy)]
 pub enum SurfaceLayer {
     Shell,
+    LockScrim,
+    LockField,
     Workspaces,
     StatusIcons,
     TrayIcons,
@@ -38,6 +40,7 @@ pub struct ThemeColors {
     // Surfaces
     pub bar_surface: Color,
     pub button_surface: Color,
+    layer_surface: Color,
     pub workspace_group_surface: Color,
     pub workspace_occupied_surface: Color,
     pub active_surface: Color,
@@ -73,6 +76,7 @@ pub struct Theme {
     // Surfaces
     bar_surface: Animation<Color>,
     button_surface: Animation<Color>,
+    layer_surface: Animation<Color>,
     workspace_group_surface: Animation<Color>,
     workspace_occupied_surface: Animation<Color>,
     active_surface: Animation<Color>,
@@ -125,16 +129,15 @@ impl ThemeColors {
 
         let (color, alpha) = match layer {
             SurfaceLayer::Shell => (self.bar_surface, opacity::SHELL),
-            SurfaceLayer::Workspaces => (self.button_surface, opacity::RAIL_GROUPS),
-            SurfaceLayer::StatusIcons | SurfaceLayer::TrayIcons => {
-                (self.workspace_group_surface, opacity::RAIL_GROUPS)
+            SurfaceLayer::LockScrim => (self.bar_surface, opacity::LOCK_SCRIM),
+            SurfaceLayer::LockField => (self.layer_surface, opacity::LOCK_FIELD),
+            SurfaceLayer::Workspaces | SurfaceLayer::StatusIcons | SurfaceLayer::TrayIcons => {
+                (self.layer_surface, opacity::RAIL_GROUPS)
             }
             SurfaceLayer::LauncherSearch => (self.button_surface, opacity::LAUNCHER_SEARCH),
-            SurfaceLayer::DashboardCard => (self.button_surface, opacity::DASHBOARD_CARD),
-            SurfaceLayer::DashboardCalendar => (self.button_surface, opacity::DASHBOARD_CALENDAR),
-            SurfaceLayer::DashboardMediaCard => {
-                (self.button_surface, opacity::DASHBOARD_MEDIA_CARD)
-            }
+            SurfaceLayer::DashboardCard => (self.layer_surface, opacity::DASHBOARD_CARD),
+            SurfaceLayer::DashboardCalendar => (self.layer_surface, opacity::DASHBOARD_CALENDAR),
+            SurfaceLayer::DashboardMediaCard => (self.layer_surface, opacity::DASHBOARD_MEDIA_CARD),
             SurfaceLayer::CpuTemperature { available } => (
                 if available {
                     self.secondary_container
@@ -166,18 +169,23 @@ impl ThemeColors {
 
         let key = |role: &str| format!("{prefix}.{role}");
 
+        let bar_surface = palette_color(
+            contents,
+            &key("surface_container_lowest"),
+            fallback.bar_surface,
+            255,
+        );
+        let text = palette_color(contents, &key("on_surface"), fallback.text, 255);
+        let layer = palette_color(
+            contents,
+            &key("surface_container_high"),
+            fallback.layer_surface,
+            255,
+        );
+
         Self {
             mode,
-
-            // Use the lowest neutral container as the rail base. This anchors
-            // the bar to a darker/lighter endpoint and leaves more separation
-            // for the workspace surfaces above it.
-            bar_surface: palette_color(
-                contents,
-                &key("surface_container_lowest"),
-                fallback.bar_surface,
-                255,
-            ),
+            bar_surface,
 
             button_surface: palette_color(
                 contents,
@@ -186,7 +194,9 @@ impl ThemeColors {
                 255,
             ),
 
-            // A dedicated intermediate surface for the workspace capsule.
+            layer_surface: distinguish_layer(layer, bar_surface, text),
+
+            // Intermediate surface for controls within a panel.
             workspace_group_surface: palette_color(
                 contents,
                 &key("surface_container"),
@@ -245,7 +255,7 @@ impl ThemeColors {
             on_accent: palette_color(contents, &key("on_primary"), fallback.on_accent, 255),
             outline: palette_color(contents, &key("outline"), fallback.outline, 255),
 
-            text: palette_color(contents, &key("on_surface"), fallback.text, 255),
+            text,
 
             muted: palette_color(contents, &key("on_surface_variant"), fallback.muted, 255),
 
@@ -264,6 +274,7 @@ impl ThemeColors {
 
                 bar_surface: Color::rgba(13, 14, 23, 255),
                 button_surface: Color::rgb(49, 50, 68),
+                layer_surface: Color::rgb(49, 50, 68),
                 workspace_group_surface: Color::rgb(49, 50, 68),
                 workspace_occupied_surface: Color::rgb(85, 88, 106),
                 active_surface: Color::rgb(69, 71, 90),
@@ -285,6 +296,7 @@ impl ThemeColors {
 
                 bar_surface: Color::rgba(250, 250, 253, 255),
                 button_surface: Color::rgb(220, 224, 232),
+                layer_surface: Color::rgb(220, 224, 232),
                 workspace_group_surface: Color::rgb(220, 224, 232),
                 workspace_occupied_surface: Color::rgb(192, 196, 210),
                 active_surface: Color::rgb(204, 208, 218),
@@ -304,6 +316,34 @@ impl ThemeColors {
     }
 }
 
+fn surface_tone(color: Color) -> f32 {
+    // The shared layer blends these sRGB channel values before compositing.
+    0.2126 * f32::from(color.red())
+        + 0.7152 * f32::from(color.green())
+        + 0.0722 * f32::from(color.blue())
+}
+
+fn distinguish_layer(layer: Color, shell: Color, on_surface: Color) -> Color {
+    use crate::material::opacity;
+
+    // Reserve a visible tonal step even for the most translucent panel card.
+    const MIN_COMPOSITED_TONE_GAP: f32 = 18.0;
+    let opacity = opacity::DASHBOARD_CARD
+        .min(opacity::DASHBOARD_CALENDAR)
+        .min(opacity::DASHBOARD_MEDIA_CARD)
+        .min(opacity::RAIL_GROUPS);
+    let shell_tone = surface_tone(shell);
+    let text_delta = surface_tone(on_surface) - shell_tone;
+    let gap = (surface_tone(layer) - shell_tone) * text_delta.signum();
+    let needed = MIN_COMPOSITED_TONE_GAP / opacity - gap;
+    let available = text_delta.abs() - gap;
+    if needed > 0.0 && available > 0.0 {
+        Color::blend(layer, on_surface, (needed / available).min(1.0))
+    } else {
+        layer
+    }
+}
+
 // --------------------------------------------------
 // THEME SERVICE METHODS
 // --------------------------------------------------
@@ -318,6 +358,7 @@ impl Theme {
 
             bar_surface: theme.bar_surface.value(),
             button_surface: theme.button_surface.value(),
+            layer_surface: theme.layer_surface.value(),
             workspace_group_surface: theme.workspace_group_surface.value(),
             workspace_occupied_surface: theme.workspace_occupied_surface.value(),
             active_surface: theme.active_surface.value(),
@@ -340,6 +381,7 @@ impl Theme {
         retarget_color(&mut self.bar_surface, colors.bar_surface, duration);
 
         retarget_color(&mut self.button_surface, colors.button_surface, duration);
+        retarget_color(&mut self.layer_surface, colors.layer_surface, duration);
 
         retarget_color(
             &mut self.workspace_group_surface,
@@ -460,6 +502,7 @@ impl Service for Theme {
 
             bar_surface: animated_color(colors.bar_surface),
             button_surface: animated_color(colors.button_surface),
+            layer_surface: animated_color(colors.layer_surface),
             workspace_group_surface: animated_color(colors.workspace_group_surface),
             workspace_occupied_surface: animated_color(colors.workspace_occupied_surface),
             active_surface: animated_color(colors.active_surface),
@@ -532,4 +575,45 @@ fn parse_hex(value: &str, alpha: u8) -> Option<Color> {
     let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
 
     Some(Color::rgba(red, green, blue, alpha))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translucent_layers_keep_a_tonal_step_for_low_contrast_palettes() {
+        let palette = "dark.surface_container_lowest=#171519\n\
+            dark.surface_container_high=#19171d\n\
+            dark.on_surface=#e8e0eb\n\
+            light.surface_container_lowest=#faf8fc\n\
+            light.surface_container_high=#f8f6fa\n\
+            light.on_surface=#211d23";
+
+        for (mode, direction) in [(ThemeMode::Dark, 1.0), (ThemeMode::Light, -1.0)] {
+            let theme = ThemeColors::from_palette(mode, palette);
+            for layer in [
+                SurfaceLayer::Workspaces,
+                SurfaceLayer::StatusIcons,
+                SurfaceLayer::TrayIcons,
+                SurfaceLayer::DashboardCard,
+                SurfaceLayer::DashboardCalendar,
+                SurfaceLayer::DashboardMediaCard,
+            ] {
+                let fill = theme.surface(layer);
+                let shell_tone = surface_tone(theme.bar_surface);
+                let gap = (surface_tone(fill) - shell_tone) * f32::from(fill.alpha()) / 255.0;
+                assert!(gap * direction >= 17.5, "{mode:?} layer gap: {gap}");
+            }
+        }
+    }
+
+    #[test]
+    fn layers_with_enough_separation_keep_their_material_tone() {
+        let layer = Color::rgb(68, 59, 52);
+        assert_eq!(
+            distinguish_layer(layer, Color::rgb(15, 15, 15), Color::WHITE),
+            layer
+        );
+    }
 }

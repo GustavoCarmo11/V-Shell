@@ -1,5 +1,4 @@
 use std::env;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -290,23 +289,18 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
 }
 
 fn profile_image() -> Option<Rectangle> {
-    let home = env::var_os("HOME").map(PathBuf::from)?;
-    let candidates = [home.join(".face"), home.join(".face.icon")];
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .map(|path| {
-            Rectangle::new()
-                .width(AVATAR_SIZE)
-                .height(AVATAR_SIZE)
-                .radius(AVATAR_SIZE / 2.0)
-                .clip()
-                .fill(crate::image_preview::thumbnail(
-                    Image::cover(path),
-                    AVATAR_SIZE,
-                    AVATAR_SIZE,
-                ))
-        })
+    crate::image_preview::profile_photo_path().map(|path| {
+        Rectangle::new()
+            .width(AVATAR_SIZE)
+            .height(AVATAR_SIZE)
+            .radius(AVATAR_SIZE / 2.0)
+            .clip()
+            .fill(crate::image_preview::thumbnail(
+                Image::cover(path),
+                AVATAR_SIZE,
+                AVATAR_SIZE,
+            ))
+    })
 }
 
 fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {

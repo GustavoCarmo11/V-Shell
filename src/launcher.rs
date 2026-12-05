@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use amane::{
-    Animation, Center, Column, DesktopApp, Image, Key, Parent, Pointer, Rectangle, Row, ScrollArea,
-    Service, Stack, Start, Text, TextInput, Widget,
+    Animation, Blend, Center, Column, DesktopApp, Easing, Image, Key, Parent, Pointer, Rectangle,
+    Row, ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::material::{
@@ -54,7 +54,7 @@ struct LauncherUiState {
     selection: Mutex<Option<SelectionMotion>>,
     height: Mutex<Option<Spring>>,
     previous_rows: Vec<VisibleResult>,
-    filter_motion: Option<Animation<f32>>,
+    filter_motion: Option<FilterMotion>,
 }
 
 struct SelectionMotion {
@@ -108,29 +108,93 @@ fn the_launcher_indicator_stays_at_the_bottom_while_rows_scroll() {
     assert_eq!(next - selection_offset(next, offset, viewport), bottom);
 }
 
+#[cfg(test)]
+#[test]
+fn filtering_can_finish_the_fade_while_results_are_still_moving() {
+    let progress = FilterProgress {
+        fade: 1.0,
+        reflow: Some(0.75),
+    };
+    assert_eq!(
+        progress.appearance(Some((ROW_PITCH, 0.5)), 0.0),
+        (ROW_PITCH * 0.25, 1.0)
+    );
+    assert_eq!(
+        progress.appearance(None, 0.0),
+        (material_space::MD * 0.25, 1.0)
+    );
+}
+
 struct VisibleResult {
     app: DesktopApp,
     y: f32,
     opacity: f32,
 }
 
-impl LauncherUiState {
-    fn filter_progress(&self) -> f32 {
-        self.filter_motion.as_ref().map_or(1.0, Animation::value)
-    }
+struct FilterMotion {
+    fade: Animation<f32>,
+    reflow: Option<Animation<f32>>,
+}
 
-    fn result_appearance(&self, app: &DesktopApp, y: f32, progress: f32) -> (f32, f32) {
-        let previous = self.previous_rows.iter().find(|row| &row.app == app);
-        if progress >= 1.0 {
-            (y, 1.0)
-        } else if let Some(row) = previous {
+impl FilterMotion {
+    fn new(shrinking: bool) -> Self {
+        let animate = |duration| {
+            let mut animation = Animation::new(0.0).duration(duration).easing(Easing::Out);
+            animation.to(1.0);
+            animation
+        };
+        Self {
+            fade: animate(material::motion::EFFECTS_FAST),
+            reflow: shrinking.then(|| animate(material::motion::SPATIAL_DEFAULT)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FilterProgress {
+    fade: f32,
+    reflow: Option<f32>,
+}
+
+impl FilterProgress {
+    fn appearance(self, previous: Option<(f32, f32)>, y: f32) -> (f32, f32) {
+        if let Some((previous_y, previous_opacity)) = previous {
             (
-                row.y + (y - row.y) * progress,
-                row.opacity + (1.0 - row.opacity) * progress,
+                f32::blend(previous_y, y, self.reflow.unwrap_or(self.fade)),
+                f32::blend(previous_opacity, 1.0, self.fade),
             )
         } else {
-            (y, progress)
+            let entry_offset = material_space::MD * (1.0 - self.reflow.unwrap_or(1.0));
+            (y + entry_offset, self.fade)
         }
+    }
+}
+
+impl LauncherUiState {
+    fn filter_progress(&self) -> FilterProgress {
+        FilterProgress {
+            fade: self
+                .filter_motion
+                .as_ref()
+                .map_or(1.0, |motion| motion.fade.value()),
+            reflow: self
+                .filter_motion
+                .as_ref()
+                .and_then(|motion| motion.reflow.as_ref())
+                .map(Animation::value),
+        }
+    }
+
+    fn result_appearance(&self, app: &DesktopApp, y: f32, progress: FilterProgress) -> (f32, f32) {
+        if progress.fade == 1.0 && progress.reflow.unwrap_or(1.0) == 1.0 {
+            return (y, 1.0);
+        }
+        let previous = self
+            .previous_rows
+            .iter()
+            .find(|row| &row.app == app)
+            .map(|row| (row.y, row.opacity));
+        progress.appearance(previous, y)
     }
 }
 
@@ -208,12 +272,15 @@ impl LauncherState {
 
     fn set_query(query: String) {
         let mut state = LauncherUiState::write();
+        if state.query == query {
+            return;
+        }
         let old_query = std::mem::replace(&mut state.query, query);
         let offset = ScrollArea::offset(SCROLL_ID);
         let first = (offset / ROW_PITCH).floor() as usize;
         let visible = (LIST_HEIGHT / ROW_PITCH).ceil() as usize + 1;
         let progress = state.filter_progress();
-        state.previous_rows = search::with_results(&old_query, |matches| {
+        let (previous_rows, previous_count) = search::with_results(&old_query, |matches| {
             let mut snapshot: Vec<_> = matches
                 .iter()
                 .enumerate()
@@ -229,21 +296,19 @@ impl LauncherState {
                     }
                 })
                 .collect();
-            if progress < 1.0 {
+            if progress.fade < 1.0 {
                 for row in state.previous_rows.drain(..) {
-                    let opacity = row.opacity * (1.0 - progress);
+                    let opacity = row.opacity * (1.0 - progress.fade);
                     if opacity > 0.02 && !matches.contains(&row.app) {
                         snapshot.push(VisibleResult { opacity, ..row });
                     }
                 }
             }
-            snapshot
+            (snapshot, matches.len())
         });
-        let mut motion = Animation::new(0.0)
-            .duration(material::motion::EFFECTS_FAST)
-            .easing(amane::Easing::Out);
-        motion.to(1.0);
-        state.filter_motion = Some(motion);
+        let shrinking = Self::matching_count(&state.query) < previous_count;
+        state.previous_rows = previous_rows;
+        state.filter_motion = Some(FilterMotion::new(shrinking));
         state.selected = 0;
         state.selection = Mutex::default();
         drop(state);
@@ -428,13 +493,7 @@ impl LauncherState {
         let mut rows: Vec<Box<dyn Widget>> = Vec::new();
         if count > 0 {
             let y = selection_y.clamp(0.0, last_row);
-            let (y, opacity) = if progress < 1.0 {
-                let (position, opacity) =
-                    state.result_appearance(&matches[selected], y - offset, progress);
-                (position + offset, opacity)
-            } else {
-                (y, 1.0)
-            };
+            let (y, opacity) = state.result_appearance(&matches[selected], y - offset, progress);
             rows.push(Box::new(
                 Rectangle::new()
                     .width(Parent)
@@ -442,7 +501,7 @@ impl LauncherState {
                     .radius(material_shape::SMALL)
                     .fill(theme.accent)
                     .opacity(0.18 * opacity)
-                    .translate(0.0, y),
+                    .translate(0.0, y + offset),
             ));
         }
         if count == 0 {
@@ -455,7 +514,7 @@ impl LauncherState {
                 Rectangle::new()
                     .width(Parent)
                     .height(ROW_HEIGHT)
-                    .opacity(progress)
+                    .opacity(progress.fade)
                     .align_child(Center, Center)
                     .child(
                         Text::new(message)
@@ -481,13 +540,13 @@ impl LauncherState {
         .width(Parent)
         .height(viewport);
         let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(list)];
-        if progress < 1.0 {
+        if progress.fade < 1.0 {
             for row in &state.previous_rows {
                 if !matches.contains(&row.app) {
                     layers.push(Box::new(
                         app_row(row.app.clone(), theme, false)
                             .translate(0.0, row.y)
-                            .opacity(row.opacity * (1.0 - progress)),
+                            .opacity(row.opacity * (1.0 - progress.fade)),
                     ));
                 }
             }

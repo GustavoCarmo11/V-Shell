@@ -205,6 +205,11 @@ impl WallpaperService {
         Self::read().current.clone()
     }
 
+    /// Returns the applied image for display, independent of dashboard previews.
+    pub fn applied_display_path() -> Option<PathBuf> {
+        Self::current().as_deref().map(display_wallpaper_path)
+    }
+
     /// Returns the configured wallpaper directory.
     pub fn directory() -> PathBuf {
         wallpaper_directory()

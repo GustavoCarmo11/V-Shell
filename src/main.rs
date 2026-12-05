@@ -2,6 +2,7 @@ mod active_window;
 mod drawer;
 mod image_preview;
 mod launcher;
+mod lockscreen;
 mod material;
 mod material_shapes;
 mod modules;
@@ -20,6 +21,9 @@ mod theme;
 mod tray;
 mod wallpaper;
 mod workspace_motion;
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use amane::{
     App, Apps, Audio, Bluetooth, Center, Color, Column, End, Full, Horizontal, Image, InputArea,
@@ -71,6 +75,19 @@ const INNER_RIGHT_RADIUS: f32 = material_shape::PANEL;
 const DASHBOARD_TOP: f32 = BORDER_SIZE;
 const DASHBOARD_MERGE_RADIUS: f32 = material_shape::CARD;
 
+fn shell_frame_shader() -> &'static Path {
+    static SHADER: OnceLock<PathBuf> = OnceLock::new();
+    SHADER.get_or_init(|| {
+        // Amane's generated manifest lives in its cache and points to this
+        // source file. A direct Cargo build can pass a relative source path.
+        let main = Path::new(env!("CARGO_MANIFEST_DIR")).join(file!());
+        main.parent()
+            .and_then(Path::parent)
+            .expect("src/main.rs must be inside the V-Shell project")
+            .join("shaders/shell-frame.frag")
+    })
+}
+
 // Hover targets are placed on the monitor edges where each panel emerges.
 const ORIGIN_HOVER_DEPTH: f32 = BORDER_SIZE + 28.0;
 // --------------------------------------------------
@@ -78,6 +95,15 @@ const ORIGIN_HOVER_DEPTH: f32 = BORDER_SIZE + 28.0;
 // --------------------------------------------------
 
 fn main() {
+    let shader = shell_frame_shader();
+    if !shader.is_file() {
+        eprintln!(
+            "V-Shell: shader da moldura indisponível em {}",
+            shader.display()
+        );
+        std::process::exit(1);
+    }
+
     // Subscribe to Hyprland's active-window events before the first frame.
     let _ = ActiveWindow::current();
 
@@ -109,6 +135,11 @@ fn main() {
             String::new()
         })
         .ipc("v-shell-media-feedback", right_panels::media_feedback)
+        .ipc("v-shell-lock", |_| {
+            lockscreen::start();
+            String::new()
+        })
+        .lock(lockscreen::view)
         .window_per_monitor(background)
         // Quatro exclusões invisíveis: esquerda (rail), topo, direita e base.
         .window_per_monitor(exclusion_left)
@@ -501,7 +532,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .width(Parent)
         .height(Parent)
         .fill(Color::TRANSPARENT)
-        .shader("shaders/shell-frame.frag")
+        .shader(shell_frame_shader())
         .shader_values(shader_values);
 
     // The rail contains controls only. Its background is supplied by the SDF.
@@ -1251,6 +1282,17 @@ fn status_button(
     section: StatusSection,
 ) -> Rectangle {
     status_trigger(section, rail_icons::button(slot, icon, false, theme.accent))
+}
+
+#[cfg(test)]
+#[test]
+fn shell_frame_shader_resolves_to_the_repository_asset() {
+    let path = shell_frame_shader();
+    assert!(path.is_absolute());
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        include_str!("../shaders/shell-frame.frag")
+    );
 }
 
 #[cfg(test)]

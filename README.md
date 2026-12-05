@@ -2,17 +2,19 @@
 
 ## Atalhos no Hyprland
 
-No `hyprland.lua`, associe as teclas às ações IPC do V-Shell. Se essas teclas já estiverem associadas a outro shell, substitua as entradas existentes.
+No `hyprland.lua`, adicione as associações às ações IPC na seção de atalhos do V-Shell.
 
 ```lua
 hl.bind("SUPER + R", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-launcher"))
 hl.bind("SUPER + K", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-dashboard"))
 hl.bind("SUPER + SHIFT + W", hl.dsp.exec_cmd("amane ipc call v-shell-toggle-power-menu"))
+hl.bind("SUPER + L", hl.dsp.exec_cmd("amane ipc call v-shell-lock"))
 ```
 
 - **Launcher** — digite para buscar, use ↑/↓ para selecionar e Enter para abrir. Os ícones são declarados nos atalhos `.desktop` e exibidos em espaços quadrados, incluindo os atalhos criados pelo Steam.
 - **Dashboard** — Tab avança uma seção e Shift+Tab volta. O painel reabre na última seção. Na visão geral, ←/→ mudam o mês do calendário. Home e reabrir o painel voltam ao mês atual. Em Música, ←/→ selecionam os controles de reprodução e ↑/↓ pulam entre versos sincronizados ou rolam letras sem marcação de tempo. Clique em um verso sincronizado ou arraste a barra de progresso para mudar a posição, se o player permitir. Em Wallpapers, clique numa imagem ou use ←/→ para pré-visualizar o papel de parede e suas cores. **Aplicar wallpaper**, Enter ou Espaço confirmam a prévia. Trocar de seção ou fechar o painel descarta a prévia. A seção reabre com o wallpaper aplicado no centro.
 - **Energia** — o atalho ou o último ícone da barra abre o menu de sessão. Use ↑/↓ para escolher e Enter para acionar.
+- **Bloqueio de sessão** — Super+L abre a tela de bloqueio com o papel de parede aplicado em desfoque. Digite a senha da sessão e pressione Enter para desbloquear. Esc limpa o campo de senha. O bloqueio usa `ext-session-lock-v1` e o PAM `login` do sistema.
 - **Esc** fecha o painel aberto e devolve o foco ao compositor.
 
 O painel de volume e brilho abre ao passar o cursor pelo centro da borda direita. As teclas de volume e brilho também podem exibi-lo por um instante com `amane ipc call v-shell-media-feedback volume` ou `amane ipc call v-shell-media-feedback brightness` após o ajuste. O brilho usa o backlight do sistema ou DDC/CI em monitores compatíveis com `ddcutil`.
