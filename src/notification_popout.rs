@@ -32,12 +32,32 @@ struct Toast {
 struct State {
     toast: Option<Toast>,
     reveal: Animation<f32>,
+    open: bool,
+}
+
+impl State {
+    fn set_open(&mut self, open: bool) {
+        if self.open == open {
+            return;
+        }
+        self.open = open;
+        let (duration, easing, target) = if open {
+            (motion::SPATIAL_FAST, Easing::Out, 1.0)
+        } else {
+            (motion::SPATIAL_DEFAULT, Easing::InOut, 0.0)
+        };
+        self.reveal = Animation::new(self.reveal.value())
+            .duration(duration)
+            .easing(easing);
+        self.reveal.to(target);
+    }
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
         toast: None,
-        reveal: Animation::new(0.0).duration(motion::SPATIAL_DEFAULT).easing(Easing::InOut),
+        reveal: Animation::new(0.0),
+        open: false,
     });
 }
 
@@ -133,7 +153,7 @@ pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
             });
         }
         let active = current.is_some();
-        state.reveal.to(if active { 1.0 } else { 0.0 });
+        state.set_open(active);
         let reveal = state.reveal.value();
         let toast = state.toast.as_mut()?;
         if active && reveal == 1.0 && !toast.expiration_scheduled {

@@ -1,11 +1,13 @@
+mod search;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use amane::{
-    Animation, Apps, Center, Column, DesktopApp, Image, Key, Parent, Pointer, Rectangle, Row,
-    ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
+    Animation, Center, Column, DesktopApp, Image, Key, Parent, Pointer, Rectangle, Row, ScrollArea,
+    Service, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::material::{
@@ -27,7 +29,7 @@ const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
 const LIST_HEIGHT: f32 = PANEL_HEIGHT - PANEL_CHROME_HEIGHT;
-const ROW_HEIGHT: f32 = 56.0;
+const ROW_HEIGHT: f32 = 64.0;
 const ICON_SIZE: f32 = material::component::ICON_BUTTON;
 const ROW_GAP: f32 = material_space::XS;
 const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
@@ -35,6 +37,13 @@ const FILTER_SHRINK: SpringConfig = SpringConfig {
     stiffness: 248.0,
     damping: 26.0,
     ..SpringConfig::panel_resize()
+};
+const SELECTION_MOTION: SpringConfig = SpringConfig {
+    damping: 41.0,
+    rest_delta: 0.1,
+    rest_speed: 2.0,
+    max_duration: material::motion::EFFECTS_SLOW,
+    ..SpringConfig::component()
 };
 const SEARCH_ID: &str = "v-shell-launcher-search";
 const SCROLL_ID: &str = "v-shell-launcher-app-list";
@@ -50,7 +59,7 @@ struct LauncherUiState {
 }
 
 struct SelectionMotion {
-    position: Animation<f32>,
+    position: Spring,
     followed_offset: Option<f32>,
 }
 
@@ -59,7 +68,11 @@ impl SelectionMotion {
         let stored_offset = ScrollArea::offset(SCROLL_ID);
         let offset = stored_offset.clamp(0.0, maximum_offset);
         let target = selected as f32 * ROW_PITCH;
-        let y = self.position.value();
+        let sample = self.position.sample();
+        if !sample.settled {
+            amane::request_frame();
+        }
+        let y = sample.position;
 
         // Wheel and touchpad scrolling can take over before the key animation ends.
         if self.followed_offset != Some(stored_offset) {
@@ -196,75 +209,54 @@ impl LauncherState {
 
     fn set_query(query: String) {
         let mut state = LauncherUiState::write();
-        let old_needle = state.query.trim().to_lowercase();
+        let old_query = std::mem::replace(&mut state.query, query);
         let offset = ScrollArea::offset(SCROLL_ID);
-        let apps = Apps::read();
         let first = (offset / ROW_PITCH).floor() as usize;
         let visible = (LIST_HEIGHT / ROW_PITCH).ceil() as usize + 1;
         let progress = state.filter_progress();
-        let mut snapshot: Vec<_> = apps
-            .list()
-            .iter()
-            .filter(|app| Self::matches(app, &old_needle))
-            .enumerate()
-            .skip(first)
-            .take(visible)
-            .map(|(index, app)| {
-                let (y, opacity) =
-                    state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
-                VisibleResult {
-                    app: app.clone(),
-                    y,
-                    opacity,
-                }
-            })
-            .collect();
-        if progress < 1.0 {
-            for row in state.previous_rows.drain(..) {
-                let opacity = row.opacity * (1.0 - progress);
-                if opacity > 0.02 && !Self::matches(&row.app, &old_needle) {
-                    snapshot.push(VisibleResult { opacity, ..row });
+        state.previous_rows = search::with_results(&old_query, |matches| {
+            let mut snapshot: Vec<_> = matches
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(visible)
+                .map(|(index, app)| {
+                    let (y, opacity) =
+                        state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
+                    VisibleResult {
+                        app: app.clone(),
+                        y,
+                        opacity,
+                    }
+                })
+                .collect();
+            if progress < 1.0 {
+                for row in state.previous_rows.drain(..) {
+                    let opacity = row.opacity * (1.0 - progress);
+                    if opacity > 0.02 && !matches.contains(&row.app) {
+                        snapshot.push(VisibleResult { opacity, ..row });
+                    }
                 }
             }
-        }
-        state.previous_rows = snapshot;
+            snapshot
+        });
         let mut motion = Animation::new(0.0)
             .duration(material::motion::EFFECTS_FAST)
             .easing(amane::Easing::Out);
         motion.to(1.0);
         state.filter_motion = Some(motion);
-        state.query = query;
         state.selected = 0;
         state.selection = Mutex::default();
         drop(state);
         ScrollArea::set_offset(SCROLL_ID, 0.0);
     }
 
-    fn matches(app: &DesktopApp, needle: &str) -> bool {
-        needle.is_empty()
-            || app.name().to_lowercase().contains(needle)
-            || app
-                .description()
-                .is_some_and(|description| description.to_lowercase().contains(needle))
-    }
-
     fn matching_count(query: &str) -> usize {
-        let needle = query.trim().to_lowercase();
-        Apps::read()
-            .list()
-            .iter()
-            .filter(|app| Self::matches(app, &needle))
-            .count()
+        search::with_results(query, <[DesktopApp]>::len)
     }
 
     fn matching_app(query: &str, index: usize) -> Option<DesktopApp> {
-        let needle = query.trim().to_lowercase();
-        Apps::read()
-            .list()
-            .iter()
-            .filter(|app| Self::matches(app, &needle))
-            .nth(index)
-            .cloned()
+        search::with_results(query, |matches| matches.get(index).cloned())
     }
 
     fn move_selection(direction: i8) {
@@ -291,13 +283,11 @@ impl LauncherState {
             .get_mut()
             .unwrap_or_else(|error| error.into_inner());
         let motion = selection.get_or_insert_with(|| SelectionMotion {
-            position: Animation::new(current as f32 * ROW_PITCH)
-                .duration(material::motion::EFFECTS_FAST)
-                .easing(amane::Easing::Out),
+            position: Spring::new(current as f32 * ROW_PITCH, SELECTION_MOTION),
             followed_offset: None,
         });
         motion.followed_offset = Some(ScrollArea::offset(SCROLL_ID));
-        motion.position.to(selected as f32 * ROW_PITCH);
+        motion.position.set_target(selected as f32 * ROW_PITCH);
     }
 
     fn launch_selected() {
@@ -351,8 +341,9 @@ impl LauncherState {
         // character entry, Left/Right caret movement and Backspace editing.
         let search = TextInput::new(SEARCH_ID)
             .width(Parent)
-            .size(material_type::BODY_MEDIUM)
+            .size(material_type::BODY_LARGE)
             .color(theme.text)
+            .animated(theme.accent, material::motion::EFFECTS_SHORT)
             .placeholder("Buscar aplicativos, jogos e programas...")
             .on_change(Self::set_query)
             .on_key(Self::handle_search_key);
@@ -404,13 +395,17 @@ impl LauncherState {
     }
     fn results(theme: ThemeColors, viewport: f32) -> Rectangle {
         let state = LauncherUiState::read();
-        let apps = Apps::read();
-        let needle = state.query.trim().to_lowercase();
-        let matches: Vec<_> = apps
-            .list()
-            .iter()
-            .filter(|app| Self::matches(app, &needle))
-            .collect();
+        search::with_results(&state.query, |matches| {
+            Self::render_results(theme, viewport, &state, matches)
+        })
+    }
+
+    fn render_results(
+        theme: ThemeColors,
+        viewport: f32,
+        state: &LauncherUiState,
+        matches: &[DesktopApp],
+    ) -> Rectangle {
         let count = matches.len();
         let content_height = (count as f32 * ROW_PITCH - ROW_GAP).max(viewport);
         let maximum_offset = content_height - viewport;
@@ -437,7 +432,7 @@ impl LauncherState {
             let y = selection_y.clamp(0.0, last_row);
             let (y, opacity) = if progress < 1.0 {
                 let (position, opacity) =
-                    state.result_appearance(matches[selected], y - offset, progress);
+                    state.result_appearance(&matches[selected], y - offset, progress);
                 (position + offset, opacity)
             } else {
                 (y, 1.0)
@@ -453,7 +448,7 @@ impl LauncherState {
             ));
         }
         if count == 0 {
-            let message = if needle.is_empty() {
+            let message = if state.query.trim().is_empty() {
                 "Procurando aplicativos instalados..."
             } else {
                 "Nenhum aplicativo encontrado para essa busca."
@@ -466,7 +461,7 @@ impl LauncherState {
                     .align_child(Center, Center)
                     .child(
                         Text::new(message)
-                            .size(material_type::BODY_MEDIUM)
+                            .size(material_type::BODY_LARGE)
                             .color(theme.muted),
                     ),
             ));
@@ -475,7 +470,7 @@ impl LauncherState {
             let (y, opacity) =
                 state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
             rows.push(Box::new(
-                app_row((*app).clone(), theme, true)
+                app_row(app.clone(), theme, true)
                     .translate(0.0, y + offset)
                     .opacity(opacity),
             ));
@@ -490,7 +485,7 @@ impl LauncherState {
         let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(list)];
         if progress < 1.0 {
             for row in &state.previous_rows {
-                if !Self::matches(&row.app, &needle) {
+                if !matches.contains(&row.app) {
                     layers.push(Box::new(
                         app_row(row.app.clone(), theme, false)
                             .translate(0.0, row.y)
@@ -571,7 +566,7 @@ fn launcher_icon(app: &DesktopApp) -> Option<PathBuf> {
 }
 
 fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle {
-    let name = compact_name(app.name(), 56);
+    let name = app.name().to_owned();
     let description = app.description().map(str::to_owned);
     let launch_app = app.clone();
 
@@ -595,15 +590,17 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
 
     let mut text_items: Vec<Box<dyn Widget>> = vec![Box::new(
         Text::new(name)
-            .size(material_type::BODY_LARGE)
-            .color(theme.text),
+            .size(material_type::TITLE_LARGE)
+            .color(theme.text)
+            .elide(),
     )];
 
     if let Some(description) = description.filter(|value| !value.trim().is_empty()) {
         text_items.push(Box::new(
-            Text::new(compact_name(&description, 84))
-                .size(material::type_size::LABEL_MEDIUM)
-                .color(theme.muted),
+            Text::new(description)
+                .size(material_type::BODY_MEDIUM)
+                .color(theme.muted)
+                .elide(),
         ));
     }
 
@@ -640,15 +637,5 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
         })
     } else {
         row
-    }
-}
-
-fn compact_name(name: &str, max_chars: usize) -> String {
-    let mut characters = name.chars();
-    let visible: String = characters.by_ref().take(max_chars).collect();
-    if characters.next().is_some() {
-        format!("{visible}…")
-    } else {
-        visible
     }
 }
