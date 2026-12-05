@@ -43,7 +43,7 @@ use motion::{Motion, PanelId};
 use rail_battery::RailBattery;
 use rail_clock::RailClock;
 use rail_icons::Slot as RailIconSlot;
-use rail_locks::{KeyLock, RailLocks};
+use rail_locks::{ICON_SIZE as LOCK_ICON_SIZE, KeyLock, LockIndicator, RailLocks};
 use special_workspace::SpecialWorkspace;
 use status_popouts::{StatusSection, active_section, status_popout, status_trigger};
 use theme::{SurfaceLayer, Theme, ThemeColors, ThemeMode};
@@ -62,9 +62,6 @@ const WORKSPACE_GAP: f32 = material_space::SM;
 const WORKSPACE_GROUP_VERTICAL_PADDING: f32 = 16.0;
 const BOTTOM_ACTIONS_HEIGHT: f32 = 240.0;
 const BOTTOM_CLOCK_HEIGHT: f32 = 56.0;
-const LOCK_ICON_SIZE: f32 = 18.0;
-const LOCK_ICON_GAP: f32 = material_space::MD;
-const LOCK_CLOCK_GAP: f32 = material_space::XL;
 const BOTTOM_CLOCK_FONT_INCREMENT: f32 = 1.0;
 const BOTTOM_CLOCK_GAP: f32 = material_space::XL;
 const BOTTOM_SECTION_HEIGHT: f32 = BOTTOM_ACTIONS_HEIGHT + BOTTOM_CLOCK_HEIGHT + BOTTOM_CLOCK_GAP;
@@ -289,9 +286,14 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
 
     // BlobRect follows the Dashboard's actual scene-space velocity.
     // The same affine deformation is applied to its widget and to its SDF.
-    let dashboard_target = dashboard_dimensions();
-    set_dashboard_size_target(dashboard_target.panel_width, dashboard_target.panel_height);
-    let (panel_width, panel_height) = dashboard_size_sample();
+    let dashboard_available_width = monitor.width as f32 - 2.0 * RAIL_WIDTH;
+    let dashboard_target = dashboard_dimensions(dashboard_available_width);
+    set_dashboard_size_target(
+        &monitor.name,
+        dashboard_target.panel_width,
+        dashboard_target.panel_height,
+    );
+    let (panel_width, panel_height) = dashboard_size_sample(&monitor.name);
     let travel_y = panel_height + DASHBOARD_TOP;
     let motion = DrawerState::sample(travel_y);
 
@@ -558,9 +560,15 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             // Keep the selected page alive throughout the closing spring; the
             // open target flips as soon as hover ends, while progress reaches
             // zero only after the panel has finished leaving the screen.
-            dashboard_panel(theme, motion_progress > 0.0, panel_width, panel_height)
-                .transform_matrix(deformation)
-                .translate(0.0, panel_top),
+            dashboard_panel(
+                theme,
+                motion_progress > 0.0,
+                panel_width,
+                panel_height,
+                dashboard_available_width,
+            )
+            .transform_matrix(deformation)
+            .translate(0.0, panel_top),
         );
 
     // The Launcher shares the fullscreen SDF with the rail and bottom frame.
@@ -618,7 +626,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 Keyboard::None
             },
         )
-        .on_key(|key| {
+        .on_key(move |key| {
             if right_panels::power_is_open() {
                 right_panels::power_key(key);
             } else if LauncherState::is_open() {
@@ -629,7 +637,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 if key == Key::Escape {
                     DrawerState::close();
                 } else {
-                    dashboard_key(key);
+                    dashboard_key(key, dashboard_available_width);
                 }
             }
         })
@@ -828,28 +836,15 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
 
     let rail_content_height = (height - 2.0 * material_space::SM).max(0.0);
     let workspace_bottom = 10.0 + material_space::SM + workspace_group_height;
-    let locks = RailLocks::read().indicators();
-    let visible_locks = locks.iter().filter(|(_, opacity)| *opacity > 0.0).count();
-    let locks_height = LOCK_ICON_SIZE * visible_locks as f32
-        + LOCK_ICON_GAP * visible_locks.saturating_sub(1) as f32;
-    let locks_base = rail_content_height
-        - BOTTOM_SECTION_HEIGHT
-        - if visible_locks > 0 {
-            LOCK_CLOCK_GAP
-        } else {
-            0.0
-        };
-    let lower_group_top = locks_base - locks_height;
+    let (locks, locks_height) = RailLocks::read().layout();
+    let clock_top = rail_content_height - BOTTOM_SECTION_HEIGHT;
+    let lower_group_top = clock_top - locks_height;
     let tray_height = tray::height(
         tray_items,
         lower_group_top - workspace_bottom - 2.0 * material_space::LG - 48.0,
     );
-    let tray_top = lower_group_top
-        - if tray_height > 0.0 {
-            tray_height + material_space::LG * tray::visibility(tray_items)
-        } else {
-            0.0
-        };
+    let tray_gap = (tray_height * 0.5).min(material_space::LG * tray::visibility(tray_items));
+    let tray_top = lower_group_top - tray_height - tray_gap;
     let free_top = workspace_bottom + material_space::MD;
     let title_span = (tray_top - material_space::MD - free_top).max(0.0);
     let window_section = active_window_area(theme, free_top, title_span, rail_content_height * 0.5);
@@ -971,7 +966,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
                             .justify(SpaceBetween),
                         ),
                         Box::new(window_section),
-                        Box::new(rail_lock_indicators(locks, locks_height, locks_base, theme)),
+                        Box::new(rail_lock_indicators(locks, clock_top, theme)),
                         Box::new(
                             Rectangle::new()
                                 .width(Parent)
@@ -1183,46 +1178,30 @@ fn battery_indicator(
     rail_icons::button(RailIconSlot::Battery, icon, charging, theme.accent)
 }
 
-fn rail_lock_indicators(
-    locks: [(KeyLock, f32); 2],
-    height: f32,
-    bottom: f32,
-    theme: ThemeColors,
-) -> Rectangle {
+fn rail_lock_indicators(locks: [LockIndicator; 2], clock_top: f32, theme: ThemeColors) -> Stack {
     let icons = locks
         .into_iter()
-        .filter(|(_, opacity)| *opacity > 0.0)
-        .map(|(key, opacity)| {
-            let glyph = match key {
+        .filter(|lock| lock.opacity > 0.0)
+        .map(|lock| {
+            let glyph = match lock.key {
                 KeyLock::Caps => material::icon::CAPS_LOCK,
                 KeyLock::Num => material::icon::NUM_LOCK,
             };
             Box::new(
                 Rectangle::new()
-                    .width(LOCK_ICON_SIZE)
+                    .width(Parent)
                     .height(LOCK_ICON_SIZE)
-                    .opacity(opacity)
+                    .opacity(lock.opacity)
+                    .translate(
+                        0.0,
+                        clock_top - lock.center_above_clock - LOCK_ICON_SIZE * 0.5,
+                    )
                     .align_child(Center, Center)
                     .child(material::icon(glyph, LOCK_ICON_SIZE, theme.accent)),
             ) as Box<dyn Widget>
         })
         .collect();
-    Rectangle::new()
-        .width(Parent)
-        .height(height)
-        .translate(0.0, bottom - height)
-        .align_child(Center, Start)
-        .child(
-            Rectangle::new()
-                .width(material::component::ICON_BUTTON)
-                .height(height)
-                .child(
-                    Column::new(icons)
-                        .width(Parent)
-                        .gap(LOCK_ICON_GAP)
-                        .align(Center),
-                ),
-        )
+    Stack::new(icons).width(Parent).height(Parent)
 }
 
 fn rail_clock(theme: ThemeColors) -> Rectangle {

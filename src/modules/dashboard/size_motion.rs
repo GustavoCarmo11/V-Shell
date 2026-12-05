@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -91,20 +92,20 @@ struct DashboardDimensionsMotion {
 struct DashboardSizeService {
     // Initialized on the first layout pass, so startup does not animate from
     // an arbitrary placeholder size. Later tab changes are spring-animated.
-    inner: Mutex<Option<DashboardDimensionsMotion>>,
+    inner: Mutex<HashMap<String, DashboardDimensionsMotion>>,
 }
 
 impl Service for DashboardSizeService {
     fn new() -> Self {
         Self {
-            inner: Mutex::new(None),
+            inner: Mutex::new(HashMap::new()),
         }
     }
 
     fn listen() {}
 }
 
-pub fn set_target(width: f32, height: f32) {
+pub fn set_target(output: &str, width: f32, height: f32) {
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return;
     }
@@ -115,7 +116,7 @@ pub fn set_target(width: f32, height: f32) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    let changed = if let Some(dimensions) = inner.as_mut() {
+    let changed = if let Some(dimensions) = inner.get_mut(output) {
         let width_changed = (dimensions.width.target() - width).abs() > 0.5;
         let height_changed = (dimensions.height.target() - height).abs() > 0.5;
 
@@ -123,10 +124,13 @@ pub fn set_target(width: f32, height: f32) {
         let height_retargeted = height_changed && dimensions.height.set_target(height);
         width_retargeted || height_retargeted
     } else {
-        *inner = Some(DashboardDimensionsMotion {
-            width: DimensionSpring::new(width),
-            height: DimensionSpring::new(height),
-        });
+        inner.insert(
+            output.to_owned(),
+            DashboardDimensionsMotion {
+                width: DimensionSpring::new(width),
+                height: DimensionSpring::new(height),
+            },
+        );
         false
     };
 
@@ -138,14 +142,14 @@ pub fn set_target(width: f32, height: f32) {
     }
 }
 
-pub fn sample() -> (f32, f32) {
+pub fn sample(output: &str) -> (f32, f32) {
     let state = DashboardSizeService::read();
     let inner = state
         .inner
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    let Some(dimensions) = inner.as_ref() else {
+    let Some(dimensions) = inner.get(output) else {
         return (0.0, 0.0);
     };
 

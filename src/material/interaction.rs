@@ -7,6 +7,7 @@ use amane::{
 };
 
 use super::{component, icon, motion, shape, space, type_size};
+use crate::motion::{Spring, SpringConfig};
 use crate::theme::ThemeColors;
 
 #[derive(Clone, Copy)]
@@ -18,9 +19,19 @@ pub struct StateLayer {
 struct Interaction {
     hover: Animation<f32>,
     pressed: Option<Animation<f32>>,
+    press_springs: Option<PressSprings>,
     selected: Option<Animation<f32>>,
     last_used: Instant,
 }
+
+struct PressSprings {
+    scale: Spring,
+    opacity: Spring,
+}
+
+const PRESS_OPACITY: f32 = 0.12;
+const PRESS_SCALE_IMPULSE: f32 = 2.6;
+const PRESS_OPACITY_IMPULSE: f32 = 20.0;
 
 fn interactions() -> &'static Mutex<HashMap<String, Interaction>> {
     static INTERACTIONS: OnceLock<Mutex<HashMap<String, Interaction>>> = OnceLock::new();
@@ -43,6 +54,7 @@ fn update<T>(key: &str, f: impl FnOnce(&mut Interaction) -> T) -> T {
     let state = states.entry(key.to_owned()).or_insert_with(|| Interaction {
         hover: Animation::new(0.0).duration(motion::EFFECTS_SHORT),
         pressed: None,
+        press_springs: None,
         selected: None,
         last_used: Instant::now(),
     });
@@ -66,10 +78,11 @@ pub fn opacity(key: &str) -> f32 {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     states.get(key).map_or(0.0, |state| {
-        state
-            .hover
-            .value()
-            .max(state.pressed.as_ref().map_or(0.0, Animation::value))
+        let press = match &state.press_springs {
+            Some(springs) => spring_value(&springs.opacity).clamp(0.0, PRESS_OPACITY),
+            None => state.pressed.as_ref().map_or(0.0, Animation::value),
+        };
+        state.hover.value().max(press)
     })
 }
 
@@ -87,14 +100,46 @@ pub fn clear_hover() {
     }
 }
 
-pub fn press(key: &str) {
+pub fn expressive_press(key: &str) {
+    press(key, true);
+}
+
+fn press(key: &str, expressive: bool) {
     update(key, |state| {
-        let mut pulse = Animation::new(0.12)
-            .duration(motion::EFFECTS_FAST)
-            .easing(Easing::Out);
-        pulse.to(0.0);
-        state.pressed = Some(pulse);
+        if expressive {
+            let springs = state.press_springs.get_or_insert_with(|| PressSprings {
+                scale: Spring::new(1.0, SpringConfig::expressive_fast_spatial()),
+                opacity: Spring::new(0.0, SpringConfig::expressive_fast_effects()),
+            });
+            springs.scale.kick(PRESS_SCALE_IMPULSE);
+            springs.opacity.kick(PRESS_OPACITY_IMPULSE);
+        } else {
+            state.press_springs = None;
+            let mut pulse = Animation::new(PRESS_OPACITY)
+                .duration(motion::EFFECTS_FAST)
+                .easing(Easing::Out);
+            pulse.to(0.0);
+            state.pressed = Some(pulse);
+        }
     });
+}
+
+fn press_scale(key: &str) -> f32 {
+    let states = interactions()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    states
+        .get(key)
+        .and_then(|state| state.press_springs.as_ref())
+        .map_or(1.0, |springs| spring_value(&springs.scale))
+}
+
+fn spring_value(spring: &Spring) -> f32 {
+    let sample = spring.sample();
+    if !sample.settled {
+        amane::request_frame();
+    }
+    sample.position
 }
 
 pub fn action(
@@ -115,35 +160,68 @@ pub fn action_with_layer_height(
     layer: StateLayer,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
+    action_view(content, height, layer_height, key, layer, false, on_click)
+}
+
+pub fn expressive_action(
+    content: Rectangle,
+    height: f32,
+    key: String,
+    layer: StateLayer,
+    on_click: impl Fn() + 'static,
+) -> Rectangle {
+    action_view(content, height, height, key, layer, true, on_click)
+}
+
+fn action_view(
+    content: Rectangle,
+    height: f32,
+    layer_height: f32,
+    key: String,
+    layer: StateLayer,
+    expressive: bool,
+    on_click: impl Fn() + 'static,
+) -> Rectangle {
     let opacity = opacity(&key);
+    let scale = if expressive { press_scale(&key) } else { 1.0 };
     let hover_key = key.clone();
-    Rectangle::new()
+    let paint = Stack::new(vec![
+        Box::new(content),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(layer_height)
+                .translate(0.0, (height - layer_height) * 0.5)
+                .radius(layer.radius)
+                .fill(layer.color)
+                .opacity(opacity),
+        ),
+    ])
+    .width(Parent)
+    .height(Parent);
+    let action = Rectangle::new()
         .width(Parent)
         .height(height)
         .cursor(Pointer)
         .on_hover(move |inside| hover(&hover_key, inside))
         .on_click(move |button| {
             if button == Button::Left {
-                press(&key);
+                press(&key, expressive);
                 on_click();
             }
-        })
-        .child(
-            Stack::new(vec![
-                Box::new(content),
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(layer_height)
-                        .translate(0.0, (height - layer_height) * 0.5)
-                        .radius(layer.radius)
-                        .fill(layer.color)
-                        .opacity(opacity),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent),
+        });
+    if expressive {
+        action.child(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .scale(scale)
+                .translate(0.0, (1.0 - scale) * height)
+                .child(paint),
         )
+    } else {
+        action.child(paint)
+    }
 }
 
 pub fn filled_button(

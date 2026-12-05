@@ -1,17 +1,35 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use amane::{Center, Parent, Rectangle, ScrollArea, Stack, Start, Text, Widget};
+use amane::{
+    Align, Animation, Blend, Center, Color, Easing, Parent, Rectangle, ScrollArea, Size, Stack,
+    Text, Widget,
+};
 
 use super::{
-    LYRICS_SCROLL_ID, LYRICS_TEXT_WIDTH, LYRICS_VIEWPORT_HEIGHT, LyricLine, Playback, Track,
+    LYRICS_HEADER_HEIGHT, LYRICS_SCROLL_ID, LYRICS_VIEWPORT_HEIGHT, LyricLine, Playback, Track,
 };
-use crate::material::{interaction, shape, space, type_size};
+use crate::material::{interaction, motion, shape, space, type_size};
 use crate::theme::ThemeColors;
+
+// Center the active verse in the full card, including the title above the viewport.
+const VERSE_CENTER: f32 = (LYRICS_VIEWPORT_HEIGHT - LYRICS_HEADER_HEIGHT - space::MD) / 2.0;
+const VERSE_GAP: f32 = space::SM;
 
 #[derive(Default)]
 struct Browser {
     session: Option<u64>,
-    layout: Option<Layout>,
+    browsing: bool,
+    readers: HashMap<u32, Reader>,
+}
+
+struct Reader {
+    layout: Layout,
+    active: usize,
+    previous: usize,
+    emphasis: Animation<f32>,
+    offset: Animation<f32>,
+    target: f32,
 }
 
 struct Layout {
@@ -32,8 +50,10 @@ thread_local! {
 pub(super) fn set_session(session: u64) {
     BROWSER.with_borrow_mut(|browser| {
         if browser.session != Some(session) {
-            browser.session = Some(session);
-            browser.layout = None;
+            *browser = Browser {
+                session: Some(session),
+                ..Browser::default()
+            };
             ScrollArea::set_offset(LYRICS_SCROLL_ID, 0.0);
         }
     });
@@ -43,58 +63,108 @@ pub(super) fn reset() {
     BROWSER.with_borrow_mut(|browser| *browser = Browser::default());
 }
 
-pub(super) fn begin(session: u64, lines: &[LyricLine], active: usize, wheel: f32) {
-    if wheel.abs() <= f32::EPSILON {
+pub(super) fn scroll(amount: f32) -> bool {
+    BROWSER.with_borrow_mut(|browser| {
+        if !browser.browsing {
+            return false;
+        }
+        for reader in browser.readers.values_mut() {
+            reader.move_to(reader.target + amount);
+        }
+        true
+    })
+}
+
+fn scroll_from(session: u64, amount: f32) {
+    if amount.abs() <= f32::EPSILON {
         return;
     }
     BROWSER.with_borrow_mut(|browser| {
         if browser.session != Some(session) {
             return;
         }
-        let already_browsing = browser.layout.is_some();
-        let layout = browser.layout.get_or_insert_with(|| Layout::new(lines));
-        let offset = if already_browsing {
-            ScrollArea::offset(LYRICS_SCROLL_ID)
-        } else {
-            layout.centered_offset(active)
-        };
-        ScrollArea::set_offset(
-            LYRICS_SCROLL_ID,
-            (offset + wheel * space::LG).clamp(0.0, layout.max_offset()),
-        );
+        for reader in browser.readers.values_mut() {
+            let offset = if browser.browsing {
+                reader.target
+            } else {
+                reader.offset.value()
+            };
+            reader.move_to(offset + amount);
+        }
+        browser.browsing = true;
     });
 }
 
-pub(super) fn scroll(amount: f32) -> bool {
-    BROWSER.with_borrow(|browser| {
-        let Some(layout) = browser.layout.as_ref() else {
-            return false;
-        };
-        let offset = ScrollArea::offset(LYRICS_SCROLL_ID) + amount;
-        ScrollArea::set_offset(LYRICS_SCROLL_ID, offset.clamp(0.0, layout.max_offset()));
-        true
-    })
-}
+impl Reader {
+    fn new(lines: &[LyricLine], active: usize, width: f32) -> Self {
+        let layout = Layout::new(lines, width);
+        let target = layout.centered_offset(active);
+        Self {
+            layout,
+            active,
+            previous: active,
+            emphasis: Animation::new(1.0)
+                .duration(motion::EFFECTS_FAST)
+                .easing(Easing::InOut),
+            offset: Animation::new(target)
+                .duration(motion::SPATIAL_FAST)
+                .easing(Easing::Out),
+            target,
+        }
+    }
 
-fn line_text(line: &LyricLine) -> Text {
-    Text::new(line.text.clone())
-        .size(type_size::BODY_LARGE)
-        .wrap()
+    fn move_to(&mut self, offset: f32) {
+        self.target = offset.clamp(0.0, self.layout.max_offset());
+        self.offset.to(self.target);
+    }
+
+    fn update_active(&mut self, active: usize, browsing: bool) {
+        if active != self.active {
+            self.previous = self.active;
+            self.active = active;
+            self.emphasis = Animation::new(0.0)
+                .duration(motion::EFFECTS_FAST)
+                .easing(Easing::InOut);
+            self.emphasis.to(1.0);
+        }
+        if !browsing {
+            self.move_to(self.layout.centered_offset(active));
+        }
+    }
 }
 
 impl Layout {
-    fn new(lines: &[LyricLine]) -> Self {
-        let mut height = 0.0;
-        let rows = lines
+    fn new(lines: &[LyricLine], width: f32) -> Self {
+        let mut top = 0.0;
+        let rows: Vec<_> = lines
             .iter()
             .map(|line| {
-                let row = RowBounds {
-                    top: height,
-                    height: line_text(line).height_in(LYRICS_TEXT_WIDTH - 2.0 * space::MD)
-                        + 2.0 * space::SM,
-                };
-                height += row.height;
+                // Reserve room for the highlighted type size so scrolling and
+                // changing the active verse never resize surrounding rows.
+                let height = Text::new(&line.text)
+                    .size(type_size::HEADLINE_MEDIUM)
+                    .wrap()
+                    .height_in(width)
+                    + 2.0 * space::SM;
+                let row = RowBounds { top, height };
+                top += height + VERSE_GAP;
                 row
+            })
+            .collect();
+        let first = rows
+            .first()
+            .expect("timed lyrics contain at least one verse");
+        let last = rows
+            .last()
+            .expect("timed lyrics contain at least one verse");
+        let padding = (VERSE_CENTER - first.height / 2.0).max(0.0);
+        let end_padding = (LYRICS_VIEWPORT_HEIGHT - VERSE_CENTER - last.height / 2.0).max(0.0);
+        let height = last.top + last.height + padding + end_padding;
+        let rows = rows
+            .into_iter()
+            .map(|row| RowBounds {
+                top: row.top + padding,
+                ..row
             })
             .collect();
         Self { rows, height }
@@ -106,7 +176,7 @@ impl Layout {
 
     fn centered_offset(&self, index: usize) -> f32 {
         let row = self.rows[index];
-        (row.top + row.height * 0.5 - LYRICS_VIEWPORT_HEIGHT * 0.5).clamp(0.0, self.max_offset())
+        (row.top + row.height / 2.0 - VERSE_CENTER).clamp(0.0, self.max_offset())
     }
 }
 
@@ -114,16 +184,26 @@ pub(super) fn view(
     session: u64,
     lines: &[LyricLine],
     active: usize,
+    width: f32,
     seek: Option<&Track>,
     theme: ThemeColors,
-) -> Option<ScrollArea> {
-    BROWSER.with_borrow(|browser| {
-        let layout = browser.layout.as_ref()?;
-        let offset = ScrollArea::offset(LYRICS_SCROLL_ID).clamp(0.0, layout.max_offset());
-        let first = layout
+) -> (Rectangle, bool) {
+    let text_width = width - 2.0 * space::MD;
+    let (rows, browsing) = BROWSER.with_borrow_mut(|browser| {
+        let browsing = browser.browsing;
+        let reader = browser
+            .readers
+            .entry(text_width.to_bits())
+            .or_insert_with(|| Reader::new(lines, active, text_width));
+        reader.update_active(active, browsing);
+        let offset = reader.offset.value();
+        let emphasis = reader.emphasis.value();
+        let first = reader
+            .layout
             .rows
             .partition_point(|row| row.top + row.height <= offset);
-        let rows = layout
+        let rows = reader
+            .layout
             .rows
             .iter()
             .zip(lines)
@@ -131,27 +211,43 @@ pub(super) fn view(
             .skip(first)
             .take_while(|(_, (row, _))| row.top < offset + LYRICS_VIEWPORT_HEIGHT)
             .map(|(index, (row, line))| {
-                let text = line_text(line).color(if index == active {
-                    theme.accent
+                let weight = if index == reader.active {
+                    emphasis
+                } else if index == reader.previous {
+                    1.0 - emphasis
                 } else {
-                    theme.text
-                });
+                    0.0
+                };
+                let size = f32::blend(type_size::BODY_LARGE, type_size::HEADLINE_MEDIUM, weight);
+                let color = Color::blend(theme.muted, theme.accent, weight);
+                let text = Text::new(&line.text).size(size).color(color);
+                let (text, align) = match text.width() {
+                    Size::Fixed(natural) if natural <= text_width => (text, Align::Center),
+                    _ => (text.wrap(), Align::Start),
+                };
+                let text_height = text.height_in(text_width);
                 let content = Rectangle::new()
                     .width(Parent)
                     .height(row.height)
                     .padding(amane::Padding {
-                        top: space::SM,
-                        bottom: space::SM,
                         left: space::MD,
                         right: space::MD,
+                        top: space::SM,
+                        bottom: space::SM,
                     })
-                    .align_child(Start, Start)
-                    .child(text);
+                    .align_child(Center, Center)
+                    .child(
+                        Rectangle::new()
+                            .width(Parent)
+                            .height(text_height)
+                            .align_child(align, Center)
+                            .child(text),
+                    );
                 let item = if let (Some(track), Some(time)) = (seek.cloned(), line.at) {
-                    interaction::action(
+                    interaction::expressive_action(
                         content,
                         row.height,
-                        format!("lyric-browser-{session}-{index}"),
+                        format!("lyric-{session}-{index}"),
                         interaction::StateLayer {
                             color: theme.accent,
                             radius: shape::SMALL.into(),
@@ -161,22 +257,24 @@ pub(super) fn view(
                 } else {
                     content
                 };
-                Box::new(item.translate(0.0, row.top)) as Box<dyn Widget>
+                Box::new(item.translate(0.0, row.top - offset)) as Box<dyn Widget>
             })
             .collect();
-        Some(
-            ScrollArea::new(
-                LYRICS_SCROLL_ID,
-                Stack::new(rows).width(Parent).height(layout.height),
-            )
+        (rows, browsing)
+    });
+    (
+        Rectangle::new()
             .width(Parent)
-            .height(LYRICS_VIEWPORT_HEIGHT),
-        )
-    })
+            .height(LYRICS_VIEWPORT_HEIGHT)
+            .clip()
+            .child(Stack::new(rows).width(Parent).height(Parent))
+            .on_scroll(move |wheel| scroll_from(session, wheel.y * space::LG)),
+        browsing,
+    )
 }
 
 pub(super) fn follow_button(theme: ThemeColors) -> Rectangle {
-    let height = super::LYRICS_HEADER_HEIGHT;
+    let height = LYRICS_HEADER_HEIGHT;
     let label = Text::new("Acompanhar")
         .size(type_size::LABEL_MEDIUM)
         .color(theme.on_secondary_container);
@@ -190,7 +288,7 @@ pub(super) fn follow_button(theme: ThemeColors) -> Rectangle {
     Rectangle::new()
         .width(104.0)
         .height(height)
-        .child(interaction::action(
+        .child(interaction::expressive_action(
             button,
             height,
             "lyrics-follow".to_owned(),
@@ -199,37 +297,46 @@ pub(super) fn follow_button(theme: ThemeColors) -> Rectangle {
                 radius: shape::FULL.into(),
             },
             || {
-                BROWSER.with_borrow_mut(|browser| browser.layout = None);
+                BROWSER.with_borrow_mut(|browser| browser.browsing = false);
                 amane::request_frame();
             },
         ))
 }
 
 #[cfg(test)]
-#[test]
-fn browsing_spans_the_whole_lyric_and_centers_a_line_when_possible() {
-    let lines = super::parse_lyrics(&"Uma frase da letra\n".repeat(70));
-    let layout = Layout::new(&lines);
-    assert_eq!(layout.rows.len(), 70);
-    assert_eq!(layout.centered_offset(0), 0.0);
-    let middle = layout.rows[35];
-    assert!(
-        (middle.top + middle.height * 0.5
-            - layout.centered_offset(35)
-            - LYRICS_VIEWPORT_HEIGHT * 0.5)
-            .abs()
-            < 0.01
-    );
-    assert_eq!(layout.centered_offset(69), layout.max_offset());
-    assert!(layout.max_offset() > 0.0);
+mod tests {
+    use super::*;
 
-    set_session(1);
-    begin(1, &lines, 35, 1.0);
-    let first_offset = ScrollArea::offset(LYRICS_SCROLL_ID);
-    assert!((first_offset - layout.centered_offset(35) - space::LG).abs() < 0.01);
-    begin(1, &lines, 35, 1.0);
-    assert!((ScrollArea::offset(LYRICS_SCROLL_ID) - first_offset - space::LG).abs() < 0.01);
-    set_session(2);
-    assert_eq!(ScrollArea::offset(LYRICS_SCROLL_ID), 0.0);
-    assert!(!scroll(space::LG));
+    #[test]
+    fn both_ends_of_the_lyric_can_pass_through_the_same_center() {
+        let lyrics = "Primeira frase. ".repeat(30) + "\n" + &"Outra frase.\n".repeat(70);
+        let lines = super::super::parse_lyrics(&lyrics);
+        let layout = Layout::new(&lines, 656.0);
+        assert_eq!(layout.rows.len(), 71);
+        assert!(layout.rows[0].height > layout.rows[1].height);
+        assert!(layout.max_offset() > 0.0);
+        for index in [0, 35, 70] {
+            let row = layout.rows[index];
+            assert!(
+                (row.top + row.height / 2.0 - layout.centered_offset(index) - VERSE_CENTER).abs()
+                    < 0.01
+            );
+        }
+    }
+
+    #[test]
+    fn manual_scroll_keeps_the_row_geometry_and_holds_position_when_the_verse_changes() {
+        let lines = super::super::parse_lyrics(&"Uma frase da letra\n".repeat(70));
+        let mut reader = Reader::new(&lines, 35, 656.0);
+        let first_offset = reader.target;
+        let first_row = reader.layout.rows[35];
+        reader.move_to(first_offset + space::LG);
+        reader.update_active(38, true);
+        assert_eq!(reader.target, first_offset + space::LG);
+        assert_eq!(reader.previous, 35);
+        assert_eq!(reader.layout.rows[35].top, first_row.top);
+        assert_eq!(reader.layout.rows[35].height, first_row.height);
+        reader.update_active(38, false);
+        assert_eq!(reader.target, reader.layout.centered_offset(38));
+    }
 }

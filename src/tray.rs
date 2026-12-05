@@ -109,20 +109,9 @@ pub fn visibility(icons: &[Icon]) -> f32 {
 }
 
 pub fn height(icons: &[Icon], space_available: f32) -> f32 {
-    let slots = ((space_available - 2.0 * PLATE_PAD) / ROW_HEIGHT)
-        .floor()
-        .max(0.0);
-    let height = icons
-        .iter()
-        .map(Icon::height)
-        .sum::<f32>()
-        .min(slots * ROW_HEIGHT);
-    let edge = visibility(icons);
-    if height > 0.0 {
-        height + 2.0 * PLATE_PAD * edge
-    } else {
-        0.0
-    }
+    let content_height = icons.iter().map(Icon::height).sum::<f32>();
+    let padding = 2.0 * PLATE_PAD * visibility(icons);
+    (content_height + padding).min(space_available.max(0.0))
 }
 
 fn tray_icon(item: &TrayItem, theme: ThemeColors) -> Box<dyn Widget> {
@@ -168,7 +157,7 @@ fn tray_icon(item: &TrayItem, theme: ThemeColors) -> Box<dyn Widget> {
 
 pub fn rail(icons: &[Icon], output: &str, top: f32, height: f32, theme: ThemeColors) -> Rectangle {
     let edge = visibility(icons);
-    let pad = PLATE_PAD * edge;
+    let pad = (PLATE_PAD * edge).min(height * 0.5);
     let viewport = height - 2.0 * pad;
     let content_height = icons.iter().map(Icon::height).sum::<f32>();
     let offset = ScrollArea::offset(TRAY_SCROLL).clamp(0.0, (content_height - viewport).max(0.0));
@@ -727,6 +716,30 @@ impl MenuContent {
             )
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn tray_height_tracks_available_space_between_row_boundaries() {
+    let icon = Icon {
+        item: TrayItem {
+            address: Address {
+                bus: String::new(),
+                path: String::new(),
+            },
+            owner: String::new(),
+            menu: None,
+            menu_only: false,
+            icon_file: None,
+            icon_pixels: Arc::default(),
+        },
+        opacity: 1.0,
+        present: true,
+    };
+    let icons = [icon.clone(), icon];
+    let boundary = ROW_HEIGHT + 2.0 * PLATE_PAD;
+    assert_eq!(height(&icons, boundary - 0.5), boundary - 0.5);
+    assert_eq!(height(&icons, boundary + 0.5), boundary + 0.5);
 }
 
 #[cfg(test)]

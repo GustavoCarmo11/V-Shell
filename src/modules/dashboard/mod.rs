@@ -107,7 +107,7 @@ impl DashboardTab {
         }
     }
 
-    fn view(self, theme: ThemeColors, focused: bool) -> Rectangle {
+    fn view(self, theme: ThemeColors, focused: bool, available_width: f32) -> Rectangle {
         match self {
             Self::Dash => dash::view(theme),
             Self::Media => {
@@ -116,7 +116,7 @@ impl DashboardTab {
                 } else {
                     None
                 };
-                media::view(theme, focus, NAVIGATION_SLOT)
+                media::view(theme, focus, NAVIGATION_SLOT, available_width)
             }
             Self::Performance => performance::view(theme),
             Self::Wallpapers => wallpapers::view(theme, focused),
@@ -149,10 +149,14 @@ fn wallpaper_picker_active() -> bool {
     selected_tab() == DashboardTab::Wallpapers && crate::drawer::DrawerState::is_open()
 }
 
-pub fn dashboard_dimensions() -> DashboardDimensions {
+fn available_content_width(panel_width: f32) -> f32 {
+    panel_width - NAVIGATION_SLOT - PANEL_PADDING * 2.0
+}
+
+pub fn dashboard_dimensions(available_panel_width: f32) -> DashboardDimensions {
     let (content_width, content_height) = match selected_tab() {
         DashboardTab::Dash => dash::content_size(),
-        DashboardTab::Media => media::content_size(),
+        DashboardTab::Media => media::content_size(available_content_width(available_panel_width)),
         DashboardTab::Performance => performance::content_size(),
         DashboardTab::Wallpapers => wallpapers::content_size(),
     };
@@ -204,7 +208,7 @@ fn move_tab(step: i32) {
     }
 }
 
-pub fn dashboard_key(key: Key) {
+pub fn dashboard_key(key: Key, available_panel_width: f32) {
     match key {
         Key::Tab => return move_tab(1),
         Key::BackTab => return move_tab(-1),
@@ -214,7 +218,8 @@ pub fn dashboard_key(key: Key) {
     match selected_tab() {
         DashboardTab::Media => {
             let focus = DashboardTabState::read().media_focus;
-            let next = media::handle_key(key, focus);
+            let next =
+                media::handle_key(key, focus, available_content_width(available_panel_width));
             if next != focus {
                 DashboardTabState::write().media_focus = next;
             }
@@ -249,9 +254,11 @@ pub fn dashboard_panel(
     visible: bool,
     animated_panel_width: f32,
     animated_panel_height: f32,
+    available_panel_width: f32,
 ) -> Rectangle {
     let selected = selected_tab();
-    let content_width = animated_panel_width - NAVIGATION_SLOT - PANEL_PADDING * 2.0;
+    let content_width = available_content_width(animated_panel_width);
+    let available_width = available_content_width(available_panel_width);
     let content_height = animated_panel_height - PANEL_PADDING * 2.0;
     let pages = if visible {
         visible_pages(selected)
@@ -287,7 +294,8 @@ pub fn dashboard_panel(
             } else {
                 page
             };
-            Box::new(page.child(tab.view(theme, tab == selected))) as Box<dyn Widget>
+            Box::new(page.child(tab.view(theme, tab == selected, available_width)))
+                as Box<dyn Widget>
         })
         .collect();
     let content = Rectangle::new()

@@ -2,11 +2,13 @@ pub(crate) mod desktop;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use amane::{
-    Animation, Blend, Center, Color, Column, Easing, Full, Image, Key, Layer, LayerWindow, Lock,
-    Monitor, Parent, Rectangle, Row, Service, Stack, Start, Text, TextInput, Weight, Widget, Zone,
+    Animation, Blend, Center, Color, Column, Easing, End, Full, Gradient, Image, Key, Layer,
+    LayerWindow, Lock, Monitor, Parent, Rectangle, Row, Service, Stack, Text, TextInput, Weight,
+    Widget, Zone,
 };
 
 use crate::image_preview;
@@ -22,8 +24,11 @@ const FIELD_IDLE_WIDTH: f32 = 368.0;
 const FIELD_HEIGHT: f32 = 64.0;
 const PORTRAIT_SIZE: f32 = 216.0;
 const ENTRANCE_LIFT: f32 = space::XL + space::LG;
-const EXIT_DURATION: Duration = motion::SPATIAL_DEFAULT;
-const EXIT_DIM_END: f32 = 0.85;
+const EXIT_DURATION: Duration = Duration::from_millis(520);
+const DESKTOP_REVEAL_DURATION: Duration = Duration::from_millis(400);
+const EXIT_CONTENT_END: f32 = 0.65;
+const EXIT_DIM_END: f32 = 0.94;
+const EXIT_DIM_FEATHER: f32 = 0.24;
 const WALLPAPER_BLUR: u32 = 12;
 
 thread_local! {
@@ -42,18 +47,22 @@ struct Presentation {
     verification: Animation<f32>,
 }
 
+struct LockFrame {
+    visibility: f32,
+    entry_dim: f32,
+    closing: f32,
+}
+
 impl Presentation {
     fn new() -> Self {
-        let mut entrance = Animation::new(0.0)
-            .duration(motion::SPATIAL_DEFAULT + motion::EFFECTS_SHORT)
-            .easing(Easing::InOut);
-        entrance.to(1.0);
         Self {
             wallpaper: WallpaperService::applied_display_path(),
             portrait: image_preview::profile_photo_path(),
-            entrance,
+            entrance: Animation::new(0.0)
+                .duration(motion::SPATIAL_DEFAULT + motion::EFFECTS_SHORT)
+                .easing(Easing::InOut),
             scrim: Animation::new(1.0)
-                .duration(motion::EFFECTS_DEFAULT)
+                .duration(motion::EFFECTS_FAST)
                 .easing(Easing::InOut),
             exit_origin: None,
             has_input: false,
@@ -64,13 +73,18 @@ impl Presentation {
         }
     }
 
-    fn transition(&mut self, capture_pending: bool, exit_progress: Option<f32>) -> (f32, f32) {
+    fn transition(&mut self, capture_pending: bool, exit_progress: Option<f32>) -> LockFrame {
         let Some(progress) = exit_progress else {
             self.exit_origin = None;
             if !capture_pending {
                 self.scrim.to(0.0);
+                self.entrance.to(1.0);
             }
-            return (self.entrance.value(), self.scrim.value());
+            return LockFrame {
+                visibility: self.entrance.value(),
+                entry_dim: self.scrim.value(),
+                closing: 0.0,
+            };
         };
 
         let (content, scrim) = *self
@@ -83,24 +97,29 @@ impl Presentation {
     }
 }
 
-fn exit_transition(content: f32, scrim: f32, progress: f32) -> (f32, f32) {
-    let ease = |time: f32| time * time * (3.0 - 2.0 * time);
-    let dim = ease((progress / EXIT_DIM_END).min(1.0));
-    (
-        content * (1.0 - ease(progress)),
-        f32::blend(scrim, 1.0, dim),
-    )
+fn exit_transition(content: f32, dim: f32, progress: f32) -> LockFrame {
+    let ease =
+        |time: f32| (time * time * time * (time * (6.0 * time - 15.0) + 10.0)).clamp(0.0, 1.0);
+    LockFrame {
+        visibility: content * (1.0 - ease((progress / EXIT_CONTENT_END).min(1.0))),
+        entry_dim: dim,
+        closing: ease((progress / EXIT_DIM_END).min(1.0)),
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn exit_darkens_from_the_current_frame_before_releasing_the_lock() {
-    assert_eq!(exit_transition(0.6, 0.2, 0.0), (0.6, 0.2));
-    let (content, scrim) = exit_transition(1.0, 0.0, EXIT_DIM_END / 2.0);
-    assert!(content > 0.0 && content < 1.0);
-    assert_eq!(scrim, 0.5);
-    assert_eq!(exit_transition(1.0, 0.0, EXIT_DIM_END).1, 1.0);
-    assert_eq!(exit_transition(1.0, 0.0, 1.0), (0.0, 1.0));
+    let start = exit_transition(0.6, 0.2, 0.0);
+    assert_eq!(start.visibility, 0.6);
+    assert_eq!(start.entry_dim, 0.2);
+    assert_eq!(start.closing, 0.0);
+
+    let middle = exit_transition(1.0, 0.0, EXIT_DIM_END / 2.0);
+    assert!(middle.visibility > 0.0 && middle.visibility < 1.0);
+    assert_eq!(middle.closing, 0.5);
+    assert_eq!(exit_transition(1.0, 0.0, EXIT_CONTENT_END).visibility, 0.0);
+    assert_eq!(exit_transition(1.0, 0.0, EXIT_DIM_END).closing, 1.0);
 }
 
 enum DesktopScrim {
@@ -121,7 +140,7 @@ impl DesktopScrim {
         }
         if matches!(self, Self::Covered) {
             let mut reveal = Animation::new(1.0)
-                .duration(motion::EFFECTS_MEDIUM)
+                .duration(DESKTOP_REVEAL_DURATION)
                 .easing(Easing::InOut);
             reveal.to(0.0);
             *self = Self::Revealing(reveal);
@@ -174,6 +193,37 @@ fn dimming_layer(opacity: f32) -> Rectangle {
         .fill(Color::blend(Color::TRANSPARENT, Color::BLACK, opacity))
 }
 
+fn closing_stops(progress: f32) -> [(f32, Color); 4] {
+    let opaque = (1.0 - progress) * (1.0 + EXIT_DIM_FEATHER);
+    let clear = opaque - EXIT_DIM_FEATHER;
+    [0.0, clear.clamp(0.0, 1.0), opaque.clamp(0.0, 1.0), 1.0].map(|radius| {
+        let amount = ((radius - clear) / EXIT_DIM_FEATHER).clamp(0.0, 1.0);
+        (
+            radius,
+            Color::blend(Color::TRANSPARENT, Color::BLACK, amount),
+        )
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn closing_gradient_reaches_the_edges_before_the_center() {
+    assert!(
+        closing_stops(0.0)
+            .iter()
+            .all(|(_, color)| *color == Color::TRANSPARENT)
+    );
+    let middle = closing_stops(0.5);
+    assert_eq!(middle[0].1, Color::TRANSPARENT);
+    assert_eq!(middle[3].1, Color::BLACK);
+    assert!(middle.windows(2).all(|stops| stops[0].0 <= stops[1].0));
+    assert!(
+        closing_stops(1.0)
+            .iter()
+            .all(|(_, color)| *color == Color::BLACK)
+    );
+}
+
 fn set_has_input(has_input: bool) {
     PRESENTATION.with_borrow_mut(|presentation| {
         if let Some(presentation) = presentation.as_mut() {
@@ -210,8 +260,8 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         )
     };
     let (desktop_image, capture_pending) = desktop::snapshot(&monitor.name);
-    let (wallpaper, portrait, (visibility, dim), field_emphasis, verification) = PRESENTATION
-        .with_borrow_mut(|presentation| {
+    let (wallpaper, portrait, frame, field_emphasis, verification) =
+        PRESENTATION.with_borrow_mut(|presentation| {
             let presentation = presentation.get_or_insert_with(Presentation::new);
             presentation
                 .field_emphasis
@@ -248,12 +298,30 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         ));
     }
 
+    let (red, green, blue) = (
+        theme.accent.red(),
+        theme.accent.green(),
+        theme.accent.blue(),
+    );
+    let glow = Color::rgba(red, green, blue, 41);
+    let glow_edge = Color::rgba(red, green, blue, 0);
+    layers.push(Box::new(
+        Rectangle::new()
+            .width(Parent)
+            .height(Parent)
+            .fill(Gradient::radial([
+                (0.0, glow),
+                (0.65, glow_edge),
+                (1.0, glow_edge),
+            ])),
+    ));
+
     let width = (monitor.width as f32 - 2.0 * space::LG).clamp(0.0, FIELD_WIDTH);
     let scale = (monitor.height as f32 / 900.0).clamp(0.45, 1.0);
     let portrait_size = (PORTRAIT_SIZE * scale).min(width);
     let content = Column::new(vec![
         Box::new(clock_display(&clock, width, scale, theme)),
-        Box::new(portrait_view(portrait, portrait_size, theme)),
+        Box::new(profile_view(portrait, portrait_size, verification, theme)),
         Box::new(password_form(
             width,
             theme,
@@ -267,6 +335,9 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     .gap(space::XL)
     .align(Center);
 
+    if frame.entry_dim > 0.0 {
+        layers.push(Box::new(dimming_layer(frame.entry_dim)));
+    }
     layers.push(Box::new(
         Rectangle::new()
             .width(Parent)
@@ -276,15 +347,21 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                 Rectangle::new()
                     .width(width)
                     .height(Widget::height(&content))
-                    .opacity(visibility)
-                    .translate(0.0, ENTRANCE_LIFT * (1.0 - visibility))
+                    .opacity(frame.visibility)
+                    .translate(0.0, ENTRANCE_LIFT * (1.0 - frame.visibility))
                     .child(content),
             ),
     ));
-    if dim > 0.0 {
-        layers.push(Box::new(dimming_layer(dim)));
+    if frame.closing >= 1.0 {
+        layers.push(Box::new(dimming_layer(1.0)));
+    } else if frame.closing > 0.0 {
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .fill(Gradient::radial(closing_stops(frame.closing))),
+        ));
     }
-
     LayerWindow::new().width(Full).height(Full).child(
         Rectangle::new()
             .width(Parent)
@@ -294,42 +371,128 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     )
 }
 
-fn clock_display(clock: &RailClock, width: f32, scale: f32, theme: ThemeColors) -> Row {
+fn clock_display(clock: &RailClock, width: f32, scale: f32, theme: ThemeColors) -> Column {
     let (hours, minutes) = clock.time.split_once(':').unwrap_or(("--", "--"));
-    let hours_size = (type_size::DISPLAY_LARGE * 1.75 * scale).min(width / 3.5);
-    let minutes_size = hours_size * 0.58;
+    let digits = (type_size::DISPLAY_LARGE * 1.5 * scale).min(width / 4.0);
+    let tile_width = (digits * 1.5 + space::LG).min((width - space::XS).max(0.0) / 2.0);
+    let tile = |value: &str, fill: Color, color: Color| {
+        Rectangle::new()
+            .width(tile_width)
+            .height(digits + space::XL)
+            .fill(fill)
+            .align_child(Center, Center)
+            .child(
+                Text::new(value)
+                    .size(digits)
+                    .weight(Weight::SemiBold)
+                    .color(color),
+            )
+    };
+    let hours = tile(hours, theme.active_surface, theme.active_text)
+        .radius_top_left(shape::EXTRA_LARGE)
+        .radius_bottom_left(shape::EXTRA_LARGE)
+        .radius_top_right(shape::MEDIUM)
+        .radius_bottom_right(shape::MEDIUM);
+    let minutes = tile(
+        minutes,
+        theme.secondary_container,
+        theme.on_secondary_container,
+    )
+    .radius_top_left(shape::MEDIUM)
+    .radius_bottom_left(shape::MEDIUM)
+    .radius_top_right(shape::EXTRA_LARGE)
+    .radius_bottom_right(shape::EXTRA_LARGE);
 
-    Row::new(vec![
-        Box::new(
-            Text::new(hours)
-                .size(hours_size)
-                .weight(Weight::SemiBold)
-                .color(theme.accent),
-        ),
-        Box::new(
-            Rectangle::new()
-                .width(1.0)
-                .height(hours_size * 0.60)
-                .fill(theme.divider),
-        ),
-        Box::new(
-            Column::new(vec![
-                Box::new(
-                    Text::new(minutes)
-                        .size(minutes_size)
-                        .weight(Weight::Medium)
-                        .color(theme.text),
-                ),
+    let date = Rectangle::new()
+        .width(width.min(128.0))
+        .height(component::ICON + space::SM)
+        .radius(shape::FULL)
+        .fill(theme.secondary_container)
+        .align_child(Center, Center)
+        .child(
+            Row::new(vec![
+                Box::new(crate::material::icon(
+                    icon::TODAY,
+                    type_size::BODY_LARGE,
+                    theme.on_secondary_container,
+                )),
                 Box::new(
                     Text::new(&clock.day_month)
                         .size(type_size::LABEL_LARGE)
-                        .color(theme.text),
+                        .color(theme.on_secondary_container),
                 ),
             ])
-            .align(Start),
+            .gap(space::SM)
+            .align(Center),
+        );
+
+    Column::new(vec![
+        Box::new(
+            Row::new(vec![Box::new(hours), Box::new(minutes)])
+                .gap(space::XS)
+                .align(Center),
+        ),
+        Box::new(date),
+    ])
+    .gap(space::SM)
+    .align(Center)
+}
+
+fn profile_view(
+    portrait: Option<PathBuf>,
+    size: f32,
+    verification: f32,
+    theme: ThemeColors,
+) -> Column {
+    static ACCOUNT_NAME: LazyLock<String> = LazyLock::new(|| {
+        std::env::var("USER")
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Usuário".to_owned())
+    });
+    let badge_size = (component::ICON_LARGE + space::SM).min(size * 0.34);
+    let badge_fill = Color::blend(theme.accent, theme.secondary_container, verification);
+    let badge_color = Color::blend(theme.on_accent, theme.on_secondary_container, verification);
+    let badge = Stack::new(vec![
+        Box::new(crate::material_shapes::cookie_canvas(
+            badge_size, 4, badge_fill,
+        )),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .align_child(Center, Center)
+                .child(crate::material::icon(
+                    icon::LOCK,
+                    badge_size * 0.42,
+                    badge_color,
+                )),
         ),
     ])
-    .gap(space::MD)
+    .width(badge_size)
+    .height(badge_size);
+    let portrait = Stack::new(vec![
+        Box::new(portrait_view(portrait, size, theme)),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .align_child(End, End)
+                .child(badge),
+        ),
+    ])
+    .width(size)
+    .height(size);
+    Column::new(vec![
+        Box::new(portrait),
+        Box::new(
+            Text::new(ACCOUNT_NAME.as_str())
+                .size(type_size::TITLE_LARGE)
+                .weight(Weight::Medium)
+                .color(theme.text),
+        ),
+    ])
+    .gap(space::SM)
     .align(Center)
 }
 
@@ -337,6 +500,7 @@ fn portrait_view(portrait: Option<PathBuf>, size: f32, theme: ThemeColors) -> Re
     let tile = Rectangle::new().width(size).height(size);
     if let Some(path) = portrait {
         tile.radius(shape::FULL)
+            .border(2.0, theme.outline)
             .fill(image_preview::thumbnail(Image::cover(path), size, size))
     } else {
         tile.align_child(Center, Center)

@@ -5,16 +5,29 @@ use amane::{Animation, Easing, Service};
 
 use crate::material;
 
+pub const ICON_SIZE: f32 = 18.0;
+const ICON_GAP: f32 = material::space::MD;
+const CLOCK_GAP: f32 = material::space::XL;
+const BOTTOM_CENTER: f32 = CLOCK_GAP + ICON_SIZE * 0.5;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyLock {
     Caps,
     Num,
 }
 
+pub struct LockIndicator {
+    pub key: KeyLock,
+    pub center_above_clock: f32,
+    pub opacity: f32,
+}
+
 pub struct RailLocks {
     enabled: [bool; 2],
     order: [KeyLock; 2],
     opacity: [Animation<f32>; 2],
+    centers: [Animation<f32>; 2],
+    occupied_height: Animation<f32>,
 }
 
 impl Default for RailLocks {
@@ -27,14 +40,26 @@ impl Default for RailLocks {
                     .duration(material::motion::EFFECTS_FAST)
                     .easing(Easing::InOut)
             }),
+            centers: std::array::from_fn(|_| slide(BOTTOM_CENTER)),
+            occupied_height: slide(0.0),
         }
     }
 }
 
+fn slide(value: f32) -> Animation<f32> {
+    Animation::new(value)
+        .duration(material::motion::SPATIAL_FAST)
+        .easing(Easing::InOut)
+}
+
 impl RailLocks {
-    pub fn indicators(&self) -> [(KeyLock, f32); 2] {
-        self.order
-            .map(|key| (key, self.opacity[key as usize].value()))
+    pub fn layout(&self) -> ([LockIndicator; 2], f32) {
+        let indicators = self.order.map(|key| LockIndicator {
+            key,
+            center_above_clock: self.centers[key as usize].value(),
+            opacity: self.opacity[key as usize].value(),
+        });
+        (indicators, self.occupied_height.value())
     }
 
     fn reconcile(&mut self, enabled: [bool; 2]) -> bool {
@@ -48,6 +73,21 @@ impl RailLocks {
             }
             self.opacity[i].to(if enabled[i] { 1.0 } else { 0.0 });
         }
+        let mut count = 0;
+        for key in self
+            .order
+            .into_iter()
+            .rev()
+            .filter(|key| enabled[*key as usize])
+        {
+            self.centers[key as usize].to(BOTTOM_CENTER + count as f32 * (ICON_SIZE + ICON_GAP));
+            count += 1;
+        }
+        self.occupied_height.to(match count {
+            0 => 0.0,
+            1 => CLOCK_GAP + ICON_SIZE,
+            _ => CLOCK_GAP + 2.0 * ICON_SIZE + ICON_GAP,
+        });
         self.enabled = enabled;
         true
     }
@@ -101,5 +141,24 @@ mod tests {
         locks.reconcile([true, false]);
         locks.reconcile([true, true]);
         assert_eq!(locks.order, [KeyLock::Caps, KeyLock::Num]);
+    }
+
+    #[test]
+    fn removing_the_lower_lock_keeps_the_surviving_icon_and_tray_at_their_initial_positions() {
+        let mut locks = RailLocks::default();
+        locks.reconcile([true, false]);
+        locks.reconcile([true, true]);
+        let upper_center = BOTTOM_CENTER + ICON_SIZE + ICON_GAP;
+        let occupied_height = CLOCK_GAP + 2.0 * ICON_SIZE + ICON_GAP;
+        let duration = Duration::from_secs(60);
+        locks.centers[KeyLock::Caps as usize] = slide(upper_center).duration(duration);
+        locks.occupied_height = slide(occupied_height).duration(duration);
+        locks.opacity = std::array::from_fn(|_| Animation::new(1.0));
+
+        locks.reconcile([true, false]);
+        let ([caps, _], height) = locks.layout();
+        assert_eq!(caps.key, KeyLock::Caps);
+        assert!((caps.center_above_clock - upper_center).abs() < 1.0);
+        assert!((height - occupied_height).abs() < 1.0);
     }
 }

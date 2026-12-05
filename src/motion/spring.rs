@@ -24,6 +24,35 @@ impl SpringConfig {
         }
     }
 
+    pub fn expressive_fast_spatial() -> Self {
+        use crate::material::motion;
+        Self::expressive(
+            motion::EXPRESSIVE_FAST_SPATIAL_STIFFNESS,
+            motion::EXPRESSIVE_FAST_SPATIAL_DAMPING_RATIO,
+            motion::SPATIAL_DEFAULT,
+        )
+    }
+
+    pub fn expressive_fast_effects() -> Self {
+        use crate::material::motion;
+        Self::expressive(
+            motion::EXPRESSIVE_FAST_EFFECTS_STIFFNESS,
+            motion::EXPRESSIVE_FAST_EFFECTS_DAMPING_RATIO,
+            motion::EFFECTS_FAST,
+        )
+    }
+
+    fn expressive(stiffness: f32, damping_ratio: f32, max_duration: Duration) -> Self {
+        Self {
+            stiffness,
+            damping: 2.0 * damping_ratio * stiffness.sqrt(),
+            mass: 1.0,
+            rest_delta: 0.0015,
+            rest_speed: 0.05,
+            max_duration,
+        }
+    }
+
     /// Responsive opening motion with a restrained overshoot.
     pub const fn panel_open() -> Self {
         Self {
@@ -129,6 +158,13 @@ impl Spring {
 
     pub fn set_target(&mut self, target: f32) {
         self.set_target_with_config(target, self.config);
+    }
+
+    /// Starts a new impulse from the current position, toward the same resting target.
+    pub fn kick(&mut self, velocity: f32) {
+        self.start = self.sample().position;
+        self.initial_velocity = velocity;
+        self.started = Instant::now();
     }
 
     /// Retargets the spring and optionally changes its profile for the new
@@ -249,6 +285,25 @@ fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expressive_button_impulse_rises_and_rebounds_around_its_resting_scale() {
+        let config = SpringConfig::expressive_fast_spatial();
+        assert_eq!(evaluate(1.0, 1.0, 1.0, config, 0.0).position, 1.0);
+        assert!(evaluate(1.0, 1.0, 1.0, config, 0.04).position > 1.0);
+        assert!(evaluate(1.0, 1.0, 1.0, config, 0.18).position < 1.0);
+    }
+
+    #[test]
+    fn expressive_effect_impulse_returns_to_zero_without_oscillating() {
+        let config = SpringConfig::expressive_fast_effects();
+        let peak = evaluate(0.0, 0.0, 20.0, config, 0.016).position;
+        let fading = evaluate(0.0, 0.0, 20.0, config, 0.080).position;
+        let settled = evaluate(0.0, 0.0, 20.0, config, 0.180).position;
+        assert!(peak > 0.1 && peak <= 0.12);
+        assert!(fading > 0.0 && fading < peak);
+        assert!(settled >= 0.0 && settled < 0.001);
+    }
 
     #[test]
     fn panel_preset_reaches_its_target() {
