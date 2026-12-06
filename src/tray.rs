@@ -26,7 +26,7 @@ const GLYPH_SIZE: f32 = 20.0;
 const PIXMAP_SIZE: usize = GLYPH_SIZE as usize;
 const TRAY_SCROLL: &str = "v-shell-tray-icons";
 const MENU_SCROLL: &str = "v-shell-tray-menu";
-const VISIBLE_MENU_ACTIONS: usize = 8;
+const MENU_ACTION_HEIGHT: f32 = component::ICON_COMPACT + 2.0 * space::XS;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Address {
@@ -410,7 +410,7 @@ fn action_row(
     interactive: bool,
     activate: impl Fn() + 'static,
 ) -> Rectangle {
-    let height = component::LIST_ITEM_COMPACT;
+    let height = MENU_ACTION_HEIGHT;
     let foreground = if enabled { theme.text } else { theme.muted };
     let mut row: Vec<Box<dyn Widget>> = vec![Box::new(
         Text::new(label.replace(['\n', '\r'], " "))
@@ -651,41 +651,33 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
 struct MenuContent {
     rows: Vec<Box<dyn Widget>>,
     rows_height: f32,
-    visible_height: f32,
 }
 
 impl MenuContent {
     const VERTICAL_PADDING: f32 = 2.0 * space::SM;
 
     fn new(rows: Vec<Box<dyn Widget>>) -> Self {
-        let mut actions = 0;
-        let mut rows_height = 0.0;
-        let mut visible_height = 0.0;
-        for row in &rows {
-            let amane::Size::Fixed(height) = row.height() else {
-                continue;
-            };
-            rows_height += height;
-            if actions < VISIBLE_MENU_ACTIONS {
-                visible_height += height;
-                actions += usize::from(height == component::LIST_ITEM_COMPACT);
-            }
-        }
-        Self {
-            rows,
-            rows_height,
-            visible_height,
-        }
+        let rows_height = rows
+            .iter()
+            .filter_map(|row| match row.height() {
+                amane::Size::Fixed(height) => Some(height),
+                amane::Size::Parent => None,
+            })
+            .sum();
+        Self { rows, rows_height }
     }
 
     fn height(&self) -> f32 {
-        self.visible_height + Self::VERTICAL_PADDING
+        self.rows_height + Self::VERTICAL_PADDING
+    }
+
+    fn viewport_height(&self, height: f32) -> f32 {
+        self.rows_height
+            .min((height - Self::VERTICAL_PADDING).max(0.0))
     }
 
     fn view(self, width: f32, height: f32, interactive: bool, scroll_offset: f32) -> Rectangle {
-        let viewport = self
-            .visible_height
-            .min((height - Self::VERTICAL_PADDING).max(0.0));
+        let viewport = self.viewport_height(height);
         let rows = Column::new(self.rows)
             .width(Parent)
             .height(self.rows_height);
@@ -744,24 +736,22 @@ fn tray_height_tracks_available_space_between_row_boundaries() {
 
 #[cfg(test)]
 #[test]
-fn tray_fits_eight_whole_actions_and_keeps_the_remaining_rows() {
+fn tray_includes_the_last_action_when_the_full_menu_fits() {
     let row = |height| Box::new(Rectangle::new().width(Parent).height(height)) as Box<dyn Widget>;
     let rows = (0..10)
         .flat_map(|index| {
             let separator = (index == 3 || index == 8).then(|| row(space::XS));
-            separator
-                .into_iter()
-                .chain([row(component::LIST_ITEM_COMPACT)])
+            separator.into_iter().chain([row(MENU_ACTION_HEIGHT)])
         })
         .collect();
     let menu = MenuContent::new(rows);
+    let rows_height = 10.0 * MENU_ACTION_HEIGHT + 2.0 * space::XS;
+    assert_eq!(menu.height(), rows_height + MenuContent::VERTICAL_PADDING);
+    assert_eq!(menu.viewport_height(menu.height()), rows_height);
+    let short_height = menu.height() - MENU_ACTION_HEIGHT;
     assert_eq!(
-        menu.visible_height,
-        8.0 * component::LIST_ITEM_COMPACT + space::XS
-    );
-    assert_eq!(
-        menu.rows_height,
-        10.0 * component::LIST_ITEM_COMPACT + 2.0 * space::XS
+        menu.viewport_height(short_height),
+        rows_height - MENU_ACTION_HEIGHT
     );
     assert_eq!(menu.rows.len(), 12);
 }

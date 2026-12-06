@@ -14,7 +14,7 @@ use crate::material::{self, component, icon, interaction, shape, space, type_siz
 use crate::motion::{Motion, PanelId, icon_gap_elapsed};
 use crate::theme::ThemeColors;
 
-const POWER_BUTTON_SIZE: f32 = 64.0;
+const POWER_BUTTON_SIZE: f32 = 60.0;
 const POWER_WIDTH: f32 = 128.0;
 const POWER_HEIGHT: f32 = 380.0;
 const POWER_SCALE: f32 = 1.375;
