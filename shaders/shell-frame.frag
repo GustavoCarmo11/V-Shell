@@ -219,11 +219,13 @@ void main() {
     float halfPixel = max(0.5 * length(gradient), 0.0001);
     float coverage = 1.0 - smoothstep(0.0, halfPixel, shapeDistance);
     const float shadowSpread = 8.0;
-    const float shadowOpacity = 0.26;
+    const float shadowOpacity = 0.32;
+    const vec3 shadowColor = vec3(0.0);
     float shadow = 1.0 - smoothstep(0.0, shadowSpread, shapeDistance);
     float fillAlpha = surface.a * coverage;
-    float shadowAlpha = surface.a * shadowOpacity * shadow * (1.0 - coverage);
+    float shadowAlpha = shadowOpacity * shadow * (1.0 - coverage);
     float alpha = fillAlpha + shadowAlpha;
-    // The black shadow contributes alpha only. Amane expects straight alpha.
-    color = vec4(surface.rgb * (fillAlpha / max(alpha, 0.0001)), alpha);
+    // Amane expects straight alpha after the independently colored layers are combined.
+    vec3 rgb = (surface.rgb * fillAlpha + shadowColor * shadowAlpha) / max(alpha, 0.0001);
+    color = vec4(rgb, alpha);
 }

@@ -88,7 +88,7 @@ impl Service for HardwareStats {
             if now >= next_hardware {
                 next_hardware = now + Duration::from_secs(3);
                 let temperature = read_temperature();
-                let disk_usage = read_system_disk_usage().or_else(read_root_usage);
+                let disk_usage = read_disk_usage();
                 let mut current = Self::write();
                 if current.enabled {
                     current.sampled = true;
@@ -159,31 +159,6 @@ pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
         format_gib(memory.1.saturating_mul(1024)),
         format_gib(memory.2.saturating_mul(1024))
     );
-    let (disk_label, disk_value, disk_detail) = hardware.disk_usage.map_or_else(
-        || {
-            (
-                "Disco do sistema",
-                "Indisponível".to_owned(),
-                "Sem dados de armazenamento".to_owned(),
-            )
-        },
-        |usage| {
-            (
-                if usage.whole_disk {
-                    "Disco do sistema"
-                } else {
-                    "Partição do sistema"
-                },
-                format!("Total {}", format_storage(usage.capacity)),
-                format!(
-                    "{} ocupados · {}%",
-                    format_storage(usage.used),
-                    usage.percent
-                ),
-            )
-        },
-    );
-
     let cpu_card = hero_card(
         material::icon::CPU,
         "CPU",
@@ -215,13 +190,7 @@ pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
         main_bottom.child(
             Row::new(vec![
                 Box::new(network_card(&network, &hardware, theme)),
-                Box::new(small_metric_card(
-                    material::icon::STORAGE,
-                    disk_label,
-                    &disk_value,
-                    &disk_detail,
-                    theme,
-                )),
+                Box::new(disk_card(hardware.disk_usage.as_ref(), theme)),
             ])
             .width(MAIN_WIDTH)
             .height(METRIC_HEIGHT)
@@ -528,13 +497,70 @@ fn traffic_ceiling(points: impl Iterator<Item = (f32, [u64; 2])>, width: f32, st
         .fold(MINIMUM, f32::max)
 }
 
-fn small_metric_card(
-    icon: &'static str,
-    label: &str,
-    value: &str,
-    detail: &str,
-    theme: ThemeColors,
-) -> Rectangle {
+fn disk_card(usage: Option<&DiskUsage>, theme: ThemeColors) -> Rectangle {
+    let label = if usage.is_some_and(|usage| !usage.whole_disk) {
+        "Partição do sistema"
+    } else {
+        "Disco do sistema"
+    };
+    let mut elements: Vec<Box<dyn Widget>> = vec![Box::new(
+        Row::new(vec![
+            Box::new(material_icon(
+                material::icon::STORAGE,
+                material::component::ICON_COMPACT,
+                theme.accent,
+            )),
+            Box::new(
+                Text::new(label)
+                    .size(material::type_size::TITLE_SMALL)
+                    .color(theme.muted),
+            ),
+        ])
+        .width(Parent)
+        .height(material::component::ICON)
+        .gap(material_space::SM)
+        .align(Center)
+        .justify(Start),
+    )];
+    if let Some(kind) = usage.and_then(|usage| usage.kind.as_deref()) {
+        elements.push(Box::new(
+            Text::new(kind)
+                .size(material::type_size::LABEL_LARGE)
+                .color(theme.accent)
+                .elide(),
+        ));
+    }
+    let (total, detail) = usage.map_or_else(
+        || {
+            (
+                "Indisponível".to_owned(),
+                "Sem dados de armazenamento".to_owned(),
+            )
+        },
+        |usage| {
+            (
+                format!("Total {}", format_storage(usage.capacity)),
+                format!(
+                    "{} ocupados · {}%",
+                    format_storage(usage.used),
+                    usage.percent
+                ),
+            )
+        },
+    );
+    elements.push(Box::new(
+        Text::new(total)
+            .size(material::type_size::HEADLINE_SMALL)
+            .color(theme.text)
+            .elide(),
+    ));
+    elements.push(Box::new(
+        Text::new(detail)
+            .size(material::type_size::BODY_SMALL)
+            .color(theme.muted)
+            .wrap()
+            .max_lines(2),
+    ));
     Rectangle::new()
         .width(DISK_WIDTH)
         .height(METRIC_HEIGHT)
@@ -542,45 +568,12 @@ fn small_metric_card(
         .fill(super::card_surface(theme))
         .padding(material_space::LG)
         .child(
-            Column::new(vec![
-                Box::new(
-                    Row::new(vec![
-                        Box::new(material_icon(
-                            icon,
-                            material::component::ICON_COMPACT,
-                            theme.accent,
-                        )),
-                        Box::new(
-                            Text::new(label.to_owned())
-                                .size(material::type_size::TITLE_SMALL)
-                                .color(theme.muted),
-                        ),
-                    ])
-                    .width(Parent)
-                    .height(material::component::ICON)
-                    .gap(material_space::SM)
-                    .align(Center)
-                    .justify(Start),
-                ),
-                Box::new(
-                    Text::new(value.to_owned())
-                        .size(material::type_size::HEADLINE_SMALL)
-                        .color(theme.text)
-                        .elide(),
-                ),
-                Box::new(
-                    Text::new(detail.to_owned())
-                        .size(material::type_size::BODY_SMALL)
-                        .color(theme.muted)
-                        .wrap()
-                        .max_lines(2),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent)
-            .gap(material_space::SM)
-            .align(Start)
-            .justify(Center),
+            Column::new(elements)
+                .width(Parent)
+                .height(Parent)
+                .gap(material_space::SM)
+                .align(Start)
+                .justify(Center),
         )
 }
 
@@ -745,15 +738,25 @@ fn read_temperature() -> Option<i32> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct DiskUsage {
     used: u64,
     capacity: u64,
     percent: u16,
     whole_disk: bool,
+    kind: Option<String>,
 }
 
-fn read_system_disk_usage() -> Option<DiskUsage> {
+fn read_disk_usage() -> Option<DiskUsage> {
+    let layout = read_disk_layout();
+    if let Some(usage) = layout.as_ref().and_then(system_disk_usage) {
+        return Some(usage);
+    }
+    let kind = layout.as_ref().and_then(system_disk).and_then(disk_kind);
+    read_root_usage(kind)
+}
+
+fn read_disk_layout() -> Option<Value> {
     let output = Command::new("timeout")
         .args([
             "2s",
@@ -761,7 +764,7 @@ fn read_system_disk_usage() -> Option<DiskUsage> {
             "--json",
             "--bytes",
             "--output",
-            "NAME,TYPE,SIZE,FSUSED,UUID,MAJ:MIN,MOUNTPOINTS",
+            "NAME,TYPE,SIZE,FSUSED,UUID,MAJ:MIN,MOUNTPOINTS,ROTA,TRAN",
         ])
         .env("LC_ALL", "C")
         .output()
@@ -769,26 +772,30 @@ fn read_system_disk_usage() -> Option<DiskUsage> {
     if !output.status.success() {
         return None;
     }
-    system_disk_usage(&serde_json::from_slice(&output.stdout).ok()?)
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+fn disks(layout: &Value) -> impl Iterator<Item = &Value> {
+    layout["blockdevices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|device| device["type"] == "disk")
+}
+
+fn system_disk(layout: &Value) -> Option<&Value> {
+    let mut system_disks = disks(layout).filter(|disk| disk_devices(disk).any(is_root_mount));
+    let disk = system_disks.next()?;
+    system_disks.next().is_none().then_some(disk)
 }
 
 fn system_disk_usage(layout: &Value) -> Option<DiskUsage> {
-    let disks = layout["blockdevices"]
-        .as_array()?
-        .iter()
-        .filter(|device| device["type"] == "disk");
-    let mut system_disks = disks
-        .clone()
-        .filter(|disk| disk_devices(disk).any(is_root_mount));
-    let disk = system_disks.next()?;
-    if system_disks.next().is_some() {
-        return None;
-    }
+    let disk = system_disk(layout)?;
     let capacity = device_bytes(&disk["size"])?;
     let root = disk_devices(disk).find(|device| is_root_mount(device))?;
     device_bytes(&root["fsused"])?;
 
-    let shared_filesystems: HashSet<_> = disks
+    let shared_filesystems: HashSet<_> = disks(layout)
         .filter(|device| device["name"] != disk["name"])
         .flat_map(disk_devices)
         .filter_map(filesystem_id)
@@ -816,7 +823,39 @@ fn system_disk_usage(layout: &Value) -> Option<DiskUsage> {
         capacity,
         percent: (100.0 * used as f64 / capacity as f64).round() as u16,
         whole_disk: true,
+        kind: disk_kind(disk),
     })
+}
+
+fn disk_kind(disk: &Value) -> Option<String> {
+    let name = disk["name"].as_str().unwrap_or_default();
+    let transport = match disk["tran"].as_str().unwrap_or_default() {
+        "nvme" => Some("NVMe"),
+        "sata" => Some("SATA"),
+        "ata" => Some("ATA"),
+        "sas" => Some("SAS"),
+        "usb" => Some("USB"),
+        "scsi" => Some("SCSI"),
+        "iscsi" => Some("iSCSI"),
+        "fc" => Some("FC"),
+        "mmc" => Some("MMC/SD"),
+        "ufs" => Some("UFS"),
+        "virtio" => Some("VirtIO"),
+        _ if name.starts_with("nvme") => Some("NVMe"),
+        _ if name.starts_with("mmcblk") => Some("MMC/SD"),
+        _ => None,
+    };
+    let medium = match transport {
+        Some("NVMe") => Some("SSD"),
+        Some("MMC/SD" | "UFS" | "VirtIO") => None,
+        _ => disk["rota"]
+            .as_bool()
+            .map(|rotational| if rotational { "HDD" } else { "SSD" }),
+    };
+    match (medium, transport) {
+        (Some(medium), Some(transport)) => Some(format!("{medium} {transport}")),
+        (medium, transport) => medium.or(transport).map(str::to_owned),
+    }
 }
 
 fn disk_devices(disk: &Value) -> impl Iterator<Item = &Value> {
@@ -847,7 +886,7 @@ fn device_bytes(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn read_root_usage() -> Option<DiskUsage> {
+fn read_root_usage(kind: Option<String>) -> Option<DiskUsage> {
     let output = Command::new("timeout")
         .args(["2s", "df", "-P", "-B1", "/"])
         .env("LC_ALL", "C")
@@ -870,6 +909,7 @@ fn read_root_usage() -> Option<DiskUsage> {
         capacity,
         percent,
         whole_disk: false,
+        kind,
     })
 }
 
@@ -1004,7 +1044,7 @@ mod tests {
     fn disk_usage_counts_mounted_filesystems_once_on_the_system_drive() {
         let devices = json!({
             "blockdevices": [
-                { "name": "nvme0n1", "type": "disk", "size": 512_000_000_000_u64, "children": [
+                { "name": "nvme0n1", "type": "disk", "size": 512_000_000_000_u64, "tran": "nvme", "rota": false, "children": [
                     { "name": "root", "uuid": "system", "fsused": 30_000_000_000_u64, "mountpoints": ["/"] },
                     { "name": "home", "uuid": "home", "fsused": 170_000_000_000_u64, "mountpoints": ["/home"] },
                     { "name": "home-alias", "uuid": "home", "fsused": 170_000_000_000_u64, "mountpoints": ["/another-home"] },
@@ -1020,6 +1060,23 @@ mod tests {
         assert_eq!(format_storage(usage.capacity), "512.0 GB");
         assert_eq!(format_storage(usage.used), "200.0 GB");
         assert_eq!(usage.percent, 39);
+        assert_eq!(usage.kind.as_deref(), Some("SSD NVMe"));
+    }
+
+    #[test]
+    fn disk_type_uses_transport_and_rotation_when_available() {
+        for (disk, expected) in [
+            (json!({"tran": "sata", "rota": false}), Some("SSD SATA")),
+            (json!({"tran": "sata", "rota": true}), Some("HDD SATA")),
+            (json!({"tran": "sas", "rota": true}), Some("HDD SAS")),
+            (json!({"name": "nvme0n1"}), Some("SSD NVMe")),
+            (json!({"name": "mmcblk0", "rota": false}), Some("MMC/SD")),
+            (json!({"tran": "usb"}), Some("USB")),
+            (json!({"rota": true}), Some("HDD")),
+            (json!({"name": "sda"}), None),
+        ] {
+            assert_eq!(disk_kind(&disk).as_deref(), expected);
+        }
     }
 
     #[test]
@@ -1031,6 +1088,7 @@ mod tests {
                 { "name": "sdb", "type": "disk", "size": 512, "children": [root] }
             ]
         });
+        assert!(system_disk(&devices).is_none());
         assert!(system_disk_usage(&devices).is_none());
     }
 }
