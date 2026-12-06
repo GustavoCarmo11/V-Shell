@@ -20,7 +20,7 @@ use crate::theme::Theme;
 
 const MAX_CACHE_ENTRIES: usize = 3;
 const CROSSFADE_DURATION: Duration = crate::material::motion::EFFECTS_SLOW;
-const PALETTE_VERSION: &str = "version=3";
+const PALETTE_VERSION: &str = "version=4";
 static PALETTE_PREPARATION: Mutex<()> = Mutex::new(());
 
 // --------------------------------------------------

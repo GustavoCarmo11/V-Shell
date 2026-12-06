@@ -186,8 +186,8 @@ pub mod motion {
     /// Spring parameters for compact spatial controls such as switch thumbs.
     pub const CONTROL_STIFFNESS: f32 = 420.0;
     pub const CONTROL_DAMPING: f32 = 32.0;
-    pub const EXPRESSIVE_FAST_SPATIAL_STIFFNESS: f32 = 800.0;
-    pub const EXPRESSIVE_FAST_SPATIAL_DAMPING_RATIO: f32 = 0.6;
+    pub const EXPRESSIVE_DEFAULT_SPATIAL_STIFFNESS: f32 = 380.0;
+    pub const EXPRESSIVE_DEFAULT_SPATIAL_DAMPING_RATIO: f32 = 0.8;
     pub const EXPRESSIVE_FAST_EFFECTS_STIFFNESS: f32 = 3800.0;
     pub const EXPRESSIVE_FAST_EFFECTS_DAMPING_RATIO: f32 = 1.0;
     /// Shared spatial spring for the independently animated workspace pills.

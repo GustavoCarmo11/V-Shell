@@ -24,11 +24,11 @@ impl SpringConfig {
         }
     }
 
-    pub fn expressive_fast_spatial() -> Self {
+    pub fn expressive_default_spatial() -> Self {
         use crate::material::motion;
         Self::expressive(
-            motion::EXPRESSIVE_FAST_SPATIAL_STIFFNESS,
-            motion::EXPRESSIVE_FAST_SPATIAL_DAMPING_RATIO,
+            motion::EXPRESSIVE_DEFAULT_SPATIAL_STIFFNESS,
+            motion::EXPRESSIVE_DEFAULT_SPATIAL_DAMPING_RATIO,
             motion::SPATIAL_DEFAULT,
         )
     }
@@ -287,11 +287,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expressive_button_impulse_rises_and_rebounds_around_its_resting_scale() {
-        let config = SpringConfig::expressive_fast_spatial();
-        assert_eq!(evaluate(1.0, 1.0, 1.0, config, 0.0).position, 1.0);
-        assert!(evaluate(1.0, 1.0, 1.0, config, 0.04).position > 1.0);
-        assert!(evaluate(1.0, 1.0, 1.0, config, 0.18).position < 1.0);
+    fn expressive_button_impulse_grows_gently_and_returns_near_rest() {
+        let config = SpringConfig::expressive_default_spatial();
+        let impulse = 2.6;
+        assert_eq!(evaluate(1.0, 1.0, impulse, config, 0.0).position, 1.0);
+        let peak = evaluate(1.0, 1.0, impulse, config, 0.05).position;
+        assert!((1.04..1.07).contains(&peak));
+        let returning = evaluate(1.0, 1.0, impulse, config, 0.15).position;
+        assert!((1.0..peak).contains(&returning));
+        let settled = evaluate(1.0, 1.0, impulse, config, 0.32).position;
+        assert!((settled - 1.0).abs() < 0.002);
     }
 
     #[test]

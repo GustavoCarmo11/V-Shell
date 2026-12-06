@@ -108,7 +108,7 @@ fn press(key: &str, expressive: bool) {
     update(key, |state| {
         if expressive {
             let springs = state.press_springs.get_or_insert_with(|| PressSprings {
-                scale: Spring::new(1.0, SpringConfig::expressive_fast_spatial()),
+                scale: Spring::new(1.0, SpringConfig::expressive_default_spatial()),
                 opacity: Spring::new(0.0, SpringConfig::expressive_fast_effects()),
             });
             springs.scale.kick(PRESS_SCALE_IMPULSE);
@@ -216,7 +216,6 @@ fn action_view(
                 .width(Parent)
                 .height(Parent)
                 .scale(scale)
-                .translate(0.0, (1.0 - scale) * height)
                 .child(paint),
         )
     } else {

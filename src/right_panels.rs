@@ -6,17 +6,27 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Audio, Blend, Center, Color, Column, InputArea, Key, Monitor, Padding, Parent,
-    Pointer, Rectangle, Service, Stack, Text, Widget, request_frame,
+    Animation, Audio, Blend, Center, Color, Column, Easing, InputArea, Key, Monitor, Padding,
+    Parent, Pointer, Rectangle, Service, Stack, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
 use crate::motion::{Motion, PanelId, icon_gap_elapsed};
 use crate::theme::ThemeColors;
 
-const POWER_BUTTON_SIZE: f32 = 60.0;
-const POWER_WIDTH: f32 = 128.0;
-const POWER_HEIGHT: f32 = 380.0;
+const POWER_BUTTON_SIZE: f32 = 62.0;
+const POWER_GAP: f32 = space::LG;
+const POWER_PADDING: Padding = Padding {
+    top: space::LG,
+    right: space::LG,
+    bottom: space::LG,
+    left: space::XL,
+};
+const POWER_WIDTH: f32 = POWER_BUTTON_SIZE + POWER_PADDING.left + POWER_PADDING.right;
+const POWER_HEIGHT: f32 = POWER_ACTIONS.len() as f32 * POWER_BUTTON_SIZE
+    + POWER_ACTIONS.len().saturating_sub(1) as f32 * POWER_GAP
+    + POWER_PADDING.top
+    + POWER_PADDING.bottom;
 const POWER_SCALE: f32 = 1.375;
 const POWER_ICON_SIZE: f32 = component::ICON + space::XS;
 const POWER_SELECTED_RADIUS: f32 = shape::LARGE + space::XS;
@@ -102,7 +112,7 @@ const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
 const CONTROL_VALUE_HOLD: Duration = Duration::from_secs(1);
 const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(2800);
 const CONTROL_ICON_GAP: Duration = Duration::from_millis(80);
-const CONTROL_ICON_FADE: Duration = material::motion::EFFECTS_MEDIUM;
+const CONTROL_INDICATOR_FADE: Duration = material::motion::EFFECTS_DEFAULT;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Levels {
@@ -133,22 +143,26 @@ impl SliderState {
             position: crate::motion::Spring::new(
                 value.into(),
                 crate::motion::SpringConfig {
-                    stiffness: 300.0,
-                    damping: 35.0,
+                    stiffness: 220.0,
+                    damping: 30.0,
                     mass: 1.0,
                     rest_delta: 0.2,
                     rest_speed: 2.0,
                     max_duration: material::motion::EFFECTS_SLOW,
                 },
             ),
-            percentage: Animation::new(0.0).duration(material::motion::EFFECTS_FAST),
+            percentage: Animation::new(0.0)
+                .duration(CONTROL_INDICATOR_FADE)
+                .easing(Easing::InOut),
             value_hold_until: None,
-            icon_visibility: Animation::new(1.0).duration(CONTROL_ICON_FADE),
+            icon_visibility: Animation::new(1.0)
+                .duration(CONTROL_INDICATOR_FADE)
+                .easing(Easing::InOut),
             icon_return_pending: false,
             icon_gap_until: None,
             glyph,
             previous_glyph: glyph,
-            glyph_fade: Animation::new(1.0).duration(CONTROL_ICON_FADE),
+            glyph_fade: Animation::new(1.0).duration(CONTROL_INDICATOR_FADE),
         }
     }
 
@@ -180,7 +194,9 @@ impl SliderState {
         if self.glyph != glyph {
             self.previous_glyph = self.glyph;
             self.glyph = glyph;
-            self.glyph_fade = Animation::new(0.0).duration(CONTROL_ICON_FADE);
+            self.glyph_fade = Animation::new(0.0)
+                .duration(CONTROL_INDICATOR_FADE)
+                .easing(Easing::InOut);
             self.glyph_fade.to(1.0);
         }
     }
@@ -523,17 +539,12 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
         .height(POWER_HEIGHT)
         .scale(scale)
         .align_child(Center, Center)
-        .padding(Padding {
-            top: space::LG,
-            right: space::XS,
-            bottom: space::LG,
-            left: space::LG,
-        })
+        .padding(POWER_PADDING)
         .child(
             Column::new(buttons)
                 .width(POWER_BUTTON_SIZE)
                 .height(Parent)
-                .gap(space::LG)
+                .gap(POWER_GAP)
                 .align(Center)
                 .justify(Center),
         );
