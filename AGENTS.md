@@ -12,7 +12,9 @@ The status and tray pop-outs use the geometry in `src/rail_popout.rs`. Keep its 
 
 `src/notification_popout.rs` displays notifications from Amane's session D-Bus service. Keep the visible height, input region and top-right shape in sync with the shared shader. The notification slides down from the top with easing.
 
-`src/lockscreen.rs` renders per-monitor Wayland session-lock surfaces through Amane's `App::lock`. `src/lockscreen/desktop.rs` captures each output with `grim` just before locking, blurs the captures in memory, and falls back to the applied wallpaper. Keep capture time bounded and release each image after the desktop reveal. The fork must create the surfaces as soon as the lock is requested. After PAM accepts the password, `Lock::unlock_with_transition` keeps the session locked while the blurred background dims. Match that final blurred frame in the click-through desktop overlay, which fades away after Wayland releases the lock. Keep credentials inside the masked input and PAM submission callback. The `v-shell-lock` IPC action only starts the lock.
+`src/lockscreen.rs` renders per-monitor Wayland session-lock surfaces through Amane's `App::lock`. `src/lockscreen/desktop.rs` captures and blurs each output in memory and falls back to the applied wallpaper. Keep capture time bounded and release images after unlocking. The fork must create the surfaces as soon as the lock is requested. `src/lockscreen/transition.rs` defines the emblem, form and background phases. After PAM succeeds, `Lock::unlock_with_transition` holds the lock until the closing phases end. Keep credentials inside the masked input and PAM submission callback. The `v-shell-lock` IPC action only starts the lock.
+
+`src/wallpaper/video.rs` uses FFmpeg to decode the selected local video and make still thumbnails. Keep the resolution, frame queue and subprocess lifetime bounded. Use a still frame for palette extraction and lock fallback. The picker shows paths relative to the wallpaper directory and preserves source paths for selection and persistence.
 
 Add V-Shell shortcuts in the V-Shell section of `hyprland.lua`.
 

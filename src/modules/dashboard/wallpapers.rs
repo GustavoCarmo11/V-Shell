@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use amane::{
-    Animation, Button, Center, Color, Column, Easing, End, Image, Key, Padding, Parent, Pointer,
+    Animation, Button, Center, Color, Column, Easing, End, Key, Padding, Parent, Pointer,
     Rectangle, Row, Service, Stack, Start, Text, Widget,
 };
 
@@ -217,9 +217,7 @@ fn preview_actions(theme: ThemeColors, active: bool) -> Rectangle {
 fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> Rectangle {
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
     let pitch = (SIDE_CARD_WIDTH + SELECTED_CARD_WIDTH) / 2.0 + CARD_GAP;
-    let home = std::env::var_os("HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let directory = WallpaperService::directory();
     let caption_color = match mode {
         ThemeMode::Light => Color::BLACK,
         ThemeMode::Dark => Color::WHITE,
@@ -238,7 +236,7 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         let path = files[index].clone();
         let width = SIDE_CARD_WIDTH + prominence * (SELECTED_CARD_WIDTH - SIDE_CARD_WIDTH);
         let height = SIDE_CARD_HEIGHT + prominence * (SELECTED_CARD_HEIGHT - SIDE_CARD_HEIGHT);
-        let caption = Text::new(wallpaper_path_label(&path, home.as_deref()))
+        let caption = Text::new(wallpaper_path_label(&path, &directory))
             .size(material_type::BODY_MEDIUM)
             .color(caption_color);
         let caption = match caption.width() {
@@ -247,16 +245,27 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         };
         let tile_height = height + material_space::XS + CAPTION_HEIGHT;
         // Hold the decode size fixed while only the displayed bounds change.
-        let preview = crate::image_preview::thumbnail(
-            Image::cover(&path),
-            SELECTED_CARD_WIDTH,
-            SELECTED_CARD_HEIGHT,
-        );
+        let preview = WallpaperService::thumbnail(&path, SELECTED_CARD_WIDTH, SELECTED_CARD_HEIGHT);
         let card = Rectangle::new()
             .width(width)
             .height(height)
-            .radius(material_shape::CARD)
-            .fill(preview);
+            .radius(material_shape::CARD);
+        let card = if let Some(preview) = preview {
+            card.fill(preview)
+        } else {
+            card.fill(Color::rgba(
+                caption_color.red(),
+                caption_color.green(),
+                caption_color.blue(),
+                22,
+            ))
+            .align_child(Center, Center)
+            .child(material_icon(
+                material::icon::WALLPAPER,
+                material::component::ICON_LARGE,
+                caption_color,
+            ))
+        };
         let card = if active {
             card.cursor(Pointer).on_click(move |button| {
                 if button != Button::Left || !super::wallpaper_picker_active() {
@@ -302,12 +311,11 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         .child(Stack::new(cards).width(Parent).height(Parent))
 }
 
-fn wallpaper_path_label(path: &Path, home: Option<&Path>) -> String {
-    if let Some(relative) = home.and_then(|home| path.strip_prefix(home).ok()) {
-        Path::new("~").join(relative).to_string_lossy().into_owned()
-    } else {
-        path.to_string_lossy().into_owned()
-    }
+fn wallpaper_path_label(path: &Path, directory: &Path) -> String {
+    path.strip_prefix(directory)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn empty_view(theme: ThemeColors) -> Rectangle {
@@ -344,14 +352,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wallpaper_labels_abbreviate_only_paths_inside_home() {
-        let home = Some(Path::new("/home/user"));
+    fn wallpaper_labels_keep_subfolders_relative_to_the_library_root() {
+        let root = Path::new("/home/user/Pictures/Wallpapers");
         assert_eq!(
-            wallpaper_path_label(Path::new("/home/user/Pictures/Wallpapers/forest.jpg"), home),
-            "~/Pictures/Wallpapers/forest.jpg",
+            wallpaper_path_label(&root.join("forest.jpg"), root),
+            "forest.jpg",
         );
         assert_eq!(
-            wallpaper_path_label(Path::new("/home/user-library/forest.jpg"), home),
+            wallpaper_path_label(&root.join("Anim/wallpaper.mp4"), root),
+            "Anim/wallpaper.mp4",
+        );
+        assert_eq!(
+            wallpaper_path_label(Path::new("/home/user-library/forest.jpg"), root),
             "/home/user-library/forest.jpg",
         );
     }

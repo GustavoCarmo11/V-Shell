@@ -8,7 +8,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use amane::{Animation, Easing, Image, Service};
+use amane::{Animation, Easing, Image, Lock, Service};
+
+mod video;
 
 use crate::theme::Theme;
 
@@ -63,7 +65,7 @@ impl Service for WallpaperService {
         let mut files = collect_wallpapers(&directory);
         files.sort();
 
-        println!("Wallpaper: {} imagens encontradas", files.len());
+        println!("Wallpaper: {} arquivos encontrados", files.len());
 
         // Recupera a última imagem selecionada.
         let current = stored_wallpaper(&state_file).filter(|path| files.contains(path));
@@ -127,7 +129,7 @@ impl WallpaperService {
     // CROSSFADE
     // --------------------------------------------------
 
-    pub fn transition_snapshot() -> (Option<PathBuf>, Option<PathBuf>, f32) {
+    pub fn transition_snapshot() -> (Option<Image>, Option<Image>, f32) {
         let (previous, displayed, progress, pending) = {
             let service = Self::read();
             (
@@ -137,29 +139,36 @@ impl WallpaperService {
                 service.transition_pending,
             )
         };
-        let display_path = displayed.as_deref().map(display_wallpaper_path);
-        if pending
-            && display_path
-                .as_ref()
-                .is_some_and(|path| Image::loaded(path.to_string_lossy().as_ref()))
-        {
+        if !Lock::read().active() {
+            video::select(displayed.as_deref());
+        }
+        let frame = displayed.as_deref().and_then(video::frame);
+        let display_path = if frame.is_some() {
+            None
+        } else {
+            displayed.as_deref().and_then(display_wallpaper_path)
+        };
+        if pending && (frame.is_some() || display_path.as_ref().is_some_and(Image::loaded)) {
             let mut service = Self::write();
             if service.displayed == displayed && service.transition_pending {
                 service.transition_pending = false;
                 service.fade.to(1.0);
             }
         }
+        let display = frame.or_else(|| display_path.map(Image::cover));
         if progress >= 1.0 && previous.is_some() {
             let mut service = Self::write();
             if service.displayed == displayed && service.previous == previous {
                 service.previous = None;
             }
-            return (None, display_path, 1.0);
+            return (None, display, 1.0);
         }
 
         (
-            previous.as_deref().map(display_wallpaper_path),
-            display_path,
+            previous.as_deref().and_then(|path| {
+                video::frame(path).or_else(|| display_wallpaper_path(path).map(Image::cover))
+            }),
+            display,
             progress,
         )
     }
@@ -207,7 +216,19 @@ impl WallpaperService {
 
     /// Returns the applied image for display, independent of dashboard previews.
     pub fn applied_display_path() -> Option<PathBuf> {
-        Self::current().as_deref().map(display_wallpaper_path)
+        Self::current().as_deref().and_then(display_wallpaper_path)
+    }
+
+    pub fn pause_video() {
+        video::select(None);
+    }
+
+    pub fn thumbnail(path: &Path, width: f32, height: f32) -> Option<Image> {
+        if video::supported(path) && !cache_is_valid(path) {
+            return video::thumbnail(path);
+        }
+        display_wallpaper_path(path)
+            .map(|path| crate::image_preview::thumbnail(Image::cover(path), width, height))
     }
 
     /// Returns the configured wallpaper directory.
@@ -440,7 +461,7 @@ fn collect_wallpapers(directory: &Path) -> Vec<PathBuf> {
             if file_type.is_dir() {
                 visit(&path, files);
             } else if (file_type.is_file() || (file_type.is_symlink() && path.is_file()))
-                && supported_image(&path)
+                && (supported_image(&path) || video::supported(&path))
             {
                 // File symlinks are common in wallpaper libraries; follow those,
                 // but never recurse into symlinked directories.
@@ -515,11 +536,13 @@ fn cached_palette_path(original: &Path) -> PathBuf {
 }
 
 // Só utiliza a imagem otimizada quando o cache está válido.
-fn display_wallpaper_path(original: &Path) -> PathBuf {
+fn display_wallpaper_path(original: &Path) -> Option<PathBuf> {
     if cache_is_valid(original) {
-        optimized_wallpaper_path(original)
+        Some(optimized_wallpaper_path(original))
+    } else if video::supported(original) {
+        None
     } else {
-        original.to_path_buf()
+        Some(original.to_path_buf())
     }
 }
 
@@ -685,15 +708,28 @@ fn prepare_palette(original: &Path) -> Result<String, String> {
     }
 
     let signature = source_signature(original)?;
+    let is_video = video::supported(original);
+    if is_video && !cached_display {
+        let staged_frame = entry.join("pending-frame.png");
+        if let Err(error) = video::prepare_poster(original, &staged_frame) {
+            let _ = fs::remove_file(&staged_frame);
+            return Err(format!(
+                "Falha preparando o vídeo {}: {error}",
+                original.display()
+            ));
+        }
+        fs::rename(staged_frame, &display_file).map_err(|error| error.to_string())?;
+    }
+    let worker_input = if is_video { &display_file } else { original };
     let staged_palette = entry.join("pending-palette.txt");
     let mut command = Command::new("timeout");
     command
         .args(["--kill-after=2s", "30s"])
         .arg(worker)
-        .arg(original)
+        .arg(worker_input)
         .arg(&staged_palette);
     // Reuse the existing display image during a palette-only upgrade.
-    if !cached_display {
+    if !cached_display && !is_video {
         command.arg(&display_file);
     }
     let output = command

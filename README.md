@@ -17,6 +17,8 @@ hl.bind("SUPER + L", hl.dsp.exec_cmd("amane ipc call v-shell-lock"))
 - **Bloqueio de sessão** — Super+L abre a tela de bloqueio. O `grim` captura o desktop de cada monitor em memória para aplicar o desfoque. Se a captura falhar, a tela usa o papel de parede desfocado. Digite a senha da sessão e pressione Enter para desbloquear. Esc limpa o campo de senha. O bloqueio usa `ext-session-lock-v1` e o PAM `login` do sistema.
 - **Esc** fecha o painel aberto e devolve o foco ao compositor.
 
+O seletor percorre `~/Pictures/Wallpapers` e suas subpastas. Um arquivo em `~/Pictures/Wallpapers/Anim/wallpaper.mp4` aparece como `Anim/wallpaper.mp4`. Instale o FFmpeg para reproduzir MP4, M4V, MOV, WebM, MKV e GIF no desktop. Os vídeos rodam em loop, sem áudio, a até 24 quadros por segundo e 1280×720. O seletor usa um quadro como miniatura, e o extrator usa esse quadro para gerar a paleta.
+
 O painel de volume e brilho abre ao passar o cursor pelo centro da borda direita. As teclas de volume e brilho também podem exibi-lo por um instante com `amane ipc call v-shell-media-feedback volume` ou `amane ipc call v-shell-media-feedback brightness` após o ajuste. O brilho usa o backlight do sistema ou DDC/CI em monitores compatíveis com `ddcutil`.
 
 Para aplicar o desfoque por trás do fundo translúcido do shell, habilite o blur da camada no Hyprland.

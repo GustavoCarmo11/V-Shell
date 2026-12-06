@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use amane::{
-    App, Apps, Audio, Bluetooth, Center, Color, Column, End, Full, Horizontal, Image, InputArea,
-    Key, Keyboard, Layer, LayerWindow, Monitor, Network, Parent, Pointer, Rectangle, Service,
+    App, Apps, Audio, Bluetooth, Center, Color, Column, End, Full, Horizontal, InputArea, Key,
+    Keyboard, Layer, LayerWindow, Monitor, Network, Parent, Pointer, Rectangle, Service,
     SpaceBetween, Stack, Start, Text, Vertical, Widget, Workspace, Workspaces, Zone,
 };
 
@@ -145,7 +145,6 @@ fn main() {
         .window_per_monitor(exclusion_bottom)
         // Uma única janela reúne moldura, rail, Dashboard e Launcher.
         .window_per_monitor(content_window)
-        .window_per_monitor(lockscreen::desktop_reveal)
         .run();
 }
 
@@ -159,26 +158,22 @@ fn background(_monitor: &Monitor) -> LayerWindow {
 
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
-    if let Some(path) = previous {
-        let path = path.to_string_lossy().into_owned();
-
+    if let Some(image) = previous {
         layers.push(Box::new(
             Rectangle::new()
                 .width(Parent)
                 .height(Parent)
-                .fill(Image::cover(path.as_str()))
+                .fill(image)
                 .opacity(1.0 - progress),
         ));
     }
 
-    if let Some(path) = current {
-        let path = path.to_string_lossy().into_owned();
-
+    if let Some(image) = current {
         layers.push(Box::new(
             Rectangle::new()
                 .width(Parent)
                 .height(Parent)
-                .fill(Image::cover(path.as_str()))
+                .fill(image)
                 .opacity(progress),
         ));
     }
