@@ -1,9 +1,9 @@
 pub(crate) mod desktop;
+mod layout;
 mod transition;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use std::time::Instant;
 
 use amane::{
@@ -17,6 +17,8 @@ use crate::motion::{Motion, PanelId};
 use crate::rail_clock::RailClock;
 use crate::theme::{SurfaceLayer, Theme, ThemeColors};
 use crate::wallpaper::WallpaperService;
+
+use self::layout::{LockLayout, fixed_height};
 
 const PASSWORD_FIELD: &str = "v-shell-lock-password";
 const FIELD_HEIGHT: f32 = 56.0;
@@ -193,7 +195,6 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         .height(emblem_size)
         .align_child(Center, Center)
         .rotate(frame.icon_rotation.rem_euclid(360.0))
-        .opacity(frame.icon_opacity)
         .child(crate::material::icon(icon::LOCK, glyph_size, theme.accent));
     let form = Rectangle::new()
         .width(width)
@@ -204,17 +205,6 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     let panel = Rectangle::new()
         .width(panel_width)
         .height(panel_height)
-        .radius(f32::blend(
-            emblem_size * 0.25,
-            shape::EXTRA_LARGE * 1.5,
-            frame.expansion,
-        ))
-        .fill(Color::blend(
-            theme.surface(SurfaceLayer::LockField),
-            theme.surface(SurfaceLayer::LockPanel),
-            frame.expansion.clamp(0.0, 1.0),
-        ))
-        .border(frame.form_opacity, theme.divider)
         .scale(frame.scale)
         .rotate(frame.rotation.rem_euclid(360.0))
         .opacity(frame.opacity)
@@ -224,6 +214,13 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
                     Rectangle::new()
                         .width(Parent)
                         .height(Parent)
+                        .radius(f32::blend(
+                            emblem_size * 0.25,
+                            shape::EXTRA_LARGE * 1.5,
+                            frame.expansion,
+                        ))
+                        .fill(theme.surface(SurfaceLayer::LockField))
+                        .opacity(frame.icon_opacity)
                         .align_child(Center, Center)
                         .child(emblem),
                 ),
@@ -250,194 +247,11 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     )
 }
 
-struct LockLayout {
-    width: f32,
-    clock_width: f32,
-    account_width: f32,
-    portrait_size: f32,
-    scale: f32,
-    horizontal: bool,
-}
-
-impl LockLayout {
-    fn new(monitor_width: f32, monitor_height: f32) -> Self {
-        // Leave room for the panel padding and a margin outside it.
-        let available = (monitor_width - 2.0 * (space::XL + space::LG)).max(0.0);
-        let horizontal = available >= 624.0;
-        let reference_height = if horizontal { 640.0 } else { 720.0 };
-        let scale = (monitor_height / reference_height).clamp(0.3, 1.0);
-        let (width, clock_width, account_width) = if horizontal {
-            let width = available.min(720.0);
-            let account_width = (width * 0.43).round();
-            (width, width - account_width - space::XL, account_width)
-        } else {
-            let width = available.min(392.0);
-            (width, width, width.min(320.0))
-        };
-
-        Self {
-            width,
-            clock_width,
-            account_width,
-            portrait_size: (144.0 * scale).min(account_width),
-            scale,
-            horizontal,
-        }
-    }
-
-    fn content(
-        &self,
-        clock: &RailClock,
-        portrait: Option<PathBuf>,
-        field: FieldState,
-        theme: ThemeColors,
-    ) -> Rectangle {
-        let gap = if self.horizontal {
-            space::LG
-        } else {
-            (space::LG * self.scale).max(space::SM)
-        };
-        let account = Column::new(vec![
-            Box::new(profile_view(
-                portrait,
-                self.portrait_size,
-                self.account_width,
-                theme,
-            )),
-            Box::new(password_form(self.account_width, theme, field)),
-        ])
-        .width(self.account_width)
-        .gap(gap)
-        .align(Center);
-        let account_height = fixed_height(&account);
-        let clock = clock_display(clock, self, account_height, theme);
-        let clock_height = fixed_height(&clock);
-        if self.horizontal {
-            Rectangle::new()
-                .width(self.width)
-                .height(clock_height.max(account_height))
-                .child(
-                    Row::new(vec![Box::new(clock), Box::new(account)])
-                        .gap(space::XL)
-                        .align(Center),
-                )
-        } else {
-            Rectangle::new()
-                .width(self.width)
-                .height(clock_height + gap + account_height)
-                .child(
-                    Column::new(vec![Box::new(clock), Box::new(account)])
-                        .width(self.width)
-                        .gap(gap)
-                        .align(Center),
-                )
-        }
-    }
-}
-
-fn fixed_height(widget: &impl Widget) -> f32 {
-    match widget.height() {
-        Size::Fixed(height) => height,
-        Size::Parent => 0.0,
-    }
-}
-
-fn clock_display(
-    clock: &RailClock,
-    layout: &LockLayout,
-    account_height: f32,
-    theme: ThemeColors,
-) -> Rectangle {
-    let inset = if layout.horizontal {
-        space::XL
-    } else {
-        (space::MD * layout.scale).max(space::SM)
-    };
-    let max_digits = if layout.horizontal { 96.0 } else { 64.0 };
-    let digits = (max_digits * layout.scale).min((layout.clock_width - 2.0 * inset).max(0.0) / 3.0);
-    let content = Column::new(vec![
-        Box::new(
-            Text::new(&clock.time)
-                .font(crate::material::FONT_BODY)
-                .size(digits)
-                .weight(Weight::SemiBold)
-                .color(theme.active_text),
-        ),
-        Box::new(
-            Text::new(clock.day_month.to_lowercase())
-                .font(crate::material::FONT_BODY)
-                .size(type_size::TITLE_MEDIUM)
-                .color(theme.active_text),
-        ),
-    ])
-    .align(Start);
-    let min_height = fixed_height(&content) + 2.0 * inset;
-    let (height, inner_radius) = if layout.horizontal {
-        (account_height.max(min_height), shape::LARGE)
-    } else {
-        (min_height, shape::EXTRA_LARGE)
-    };
-
-    Rectangle::new()
-        .width(layout.clock_width)
-        .height(height)
-        .radius_top_left(shape::EXTRA_LARGE)
-        .radius_bottom_left(shape::EXTRA_LARGE)
-        .radius_top_right(inner_radius)
-        .radius_bottom_right(inner_radius)
-        .fill(theme.active_surface)
-        .padding(inset)
-        .align_child(Center, Center)
-        .child(content)
-}
-
 fn fit_line(text: Text, width: f32) -> Text {
     if matches!(text.width(), Size::Fixed(measured) if measured > width) {
         text.elide()
     } else {
         text
-    }
-}
-
-fn profile_view(portrait: Option<PathBuf>, size: f32, width: f32, theme: ThemeColors) -> Column {
-    static ACCOUNT_NAME: LazyLock<String> = LazyLock::new(|| {
-        std::env::var("USER")
-            .ok()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "Usuário".to_owned())
-    });
-    let name = Text::new(ACCOUNT_NAME.as_str())
-        .font(crate::material::FONT_BODY)
-        .size(type_size::TITLE_LARGE)
-        .weight(Weight::Medium)
-        .color(theme.text);
-    Column::new(vec![
-        Box::new(portrait_view(portrait, size, theme)),
-        Box::new(fit_line(name, width)),
-    ])
-    .width(width)
-    .gap(space::SM)
-    .align(Center)
-}
-
-fn portrait_view(portrait: Option<PathBuf>, size: f32, theme: ThemeColors) -> Rectangle {
-    let tile = Rectangle::new()
-        .width(size)
-        .height(size)
-        .radius_top_left(shape::EXTRA_LARGE)
-        .radius_top_right(shape::LARGE)
-        .radius_bottom_left(shape::LARGE)
-        .radius_bottom_right(shape::EXTRA_LARGE);
-    if let Some(path) = portrait {
-        tile.fill(image_preview::thumbnail(Image::cover(path), size, size))
-    } else {
-        tile.fill(theme.secondary_container)
-            .align_child(Center, Center)
-            .child(crate::material::icon(
-                icon::PERSON,
-                size * 0.36,
-                theme.on_secondary_container,
-            ))
     }
 }
 
@@ -453,7 +267,7 @@ struct FieldState {
 fn password_form(width: f32, theme: ThemeColors, state: FieldState) -> Column {
     let input = TextInput::new(PASSWORD_FIELD)
         .width(Parent)
-        .size(type_size::BODY_LARGE)
+        .size(type_size::TITLE_LARGE)
         .color(theme.text)
         .password()
         .animated(theme.accent, motion::EFFECTS_SHORT)
@@ -565,36 +379,6 @@ mod tests {
         error: 0.0,
         verification: 0.0,
     };
-
-    #[test]
-    fn lock_layout_fits_desktop_and_compact_displays() {
-        let clock = RailClock {
-            day_month: "05 DEZ".to_owned(),
-            time: "23:59".to_owned(),
-        };
-        let theme = Theme::snapshot();
-        for (width, height, horizontal) in [
-            (1920.0, 1080.0, true),
-            (480.0, 360.0, false),
-            (360.0, 320.0, false),
-        ] {
-            let layout = LockLayout::new(width, height);
-            assert_eq!(layout.horizontal, horizontal);
-            let content = layout.content(&clock, None, IDLE_FIELD, theme);
-            assert!(layout.width + 2.0 * (space::XL + space::LG) <= width);
-            let panel_height = fixed_height(&content) + 2.0 * space::LG;
-            assert!(
-                panel_height <= height,
-                "the panel is {panel_height}px tall on a {width}x{height} display"
-            );
-            if horizontal {
-                assert_eq!(
-                    layout.clock_width + space::XL + layout.account_width,
-                    layout.width
-                );
-            }
-        }
-    }
 
     #[test]
     fn verification_and_error_keep_the_password_form_in_place() {
