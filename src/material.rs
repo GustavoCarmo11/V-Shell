@@ -158,6 +158,7 @@ pub mod component {
 
 pub mod opacity {
     pub const SHELL: f32 = 0.85;
+    pub const LOCK_PANEL: f32 = 0.88;
     pub const LOCK_FIELD: f32 = 0.92;
     pub const RAIL_GROUPS: f32 = 0.78375;
     pub const LAUNCHER_SEARCH: f32 = 0.82;

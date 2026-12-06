@@ -17,6 +17,7 @@ pub enum ThemeMode {
 #[derive(Clone, Copy)]
 pub enum SurfaceLayer {
     Shell,
+    LockPanel,
     LockField,
     Workspaces,
     StatusIcons,
@@ -53,6 +54,7 @@ pub struct ThemeColors {
     pub accent: Color,
     pub on_accent: Color,
     pub outline: Color,
+    pub error: Color,
     pub text: Color,
     pub muted: Color,
     pub divider: Color,
@@ -89,6 +91,7 @@ pub struct Theme {
     accent: Animation<Color>,
     on_accent: Animation<Color>,
     outline: Animation<Color>,
+    error: Animation<Color>,
     text: Animation<Color>,
     muted: Animation<Color>,
     divider: Animation<Color>,
@@ -128,6 +131,7 @@ impl ThemeColors {
 
         let (color, alpha) = match layer {
             SurfaceLayer::Shell => (self.bar_surface, opacity::SHELL),
+            SurfaceLayer::LockPanel => (self.bar_surface, opacity::LOCK_PANEL),
             SurfaceLayer::LockField => (self.layer_surface, opacity::LOCK_FIELD),
             SurfaceLayer::Workspaces | SurfaceLayer::StatusIcons | SurfaceLayer::TrayIcons => {
                 (self.layer_surface, opacity::RAIL_GROUPS)
@@ -252,6 +256,7 @@ impl ThemeColors {
             accent: palette_color(contents, &key("primary"), fallback.accent, 255),
             on_accent: palette_color(contents, &key("on_primary"), fallback.on_accent, 255),
             outline: palette_color(contents, &key("outline"), fallback.outline, 255),
+            error: palette_color(contents, &key("error"), fallback.error, 255),
 
             text,
 
@@ -284,6 +289,7 @@ impl ThemeColors {
                 accent: Color::rgb(137, 180, 250),
                 on_accent: Color::rgb(12, 48, 91),
                 outline: Color::rgb(145, 152, 175),
+                error: Color::rgb(242, 184, 181),
                 text: Color::rgb(205, 214, 244),
                 muted: Color::rgb(166, 173, 200),
                 divider: Color::rgb(88, 91, 112),
@@ -306,6 +312,7 @@ impl ThemeColors {
                 accent: Color::rgb(30, 102, 245),
                 on_accent: Color::WHITE,
                 outline: Color::rgb(114, 117, 138),
+                error: Color::rgb(179, 38, 30),
                 text: Color::rgb(76, 79, 105),
                 muted: Color::rgb(108, 111, 133),
                 divider: Color::rgb(172, 176, 190),
@@ -368,6 +375,7 @@ impl Theme {
             accent: theme.accent.value(),
             on_accent: theme.on_accent.value(),
             outline: theme.outline.value(),
+            error: theme.error.value(),
             text: theme.text.value(),
             muted: theme.muted.value(),
             divider: theme.divider.value(),
@@ -410,6 +418,7 @@ impl Theme {
         retarget_color(&mut self.accent, colors.accent, duration);
         retarget_color(&mut self.on_accent, colors.on_accent, duration);
         retarget_color(&mut self.outline, colors.outline, duration);
+        retarget_color(&mut self.error, colors.error, duration);
 
         retarget_color(&mut self.text, colors.text, duration);
 
@@ -512,6 +521,7 @@ impl Service for Theme {
             accent: animated_color(colors.accent),
             on_accent: animated_color(colors.on_accent),
             outline: animated_color(colors.outline),
+            error: animated_color(colors.error),
             text: animated_color(colors.text),
             muted: animated_color(colors.muted),
             divider: animated_color(colors.divider),
