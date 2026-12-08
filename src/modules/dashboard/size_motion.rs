@@ -4,8 +4,6 @@ use std::time::{Duration, Instant};
 
 use amane::{Service, request_frame};
 
-use crate::motion::MotionEpoch;
-
 // Critically damped response: the panel eases into its new bounds without
 // overshooting or changing the Dashboard's open/close spring in motion/presets.rs.
 const OMEGA: f32 = 20.0;
@@ -25,7 +23,6 @@ struct DimensionSpring {
     target: f32,
     initial_velocity: f32,
     started: Instant,
-    epoch: MotionEpoch,
 }
 
 impl DimensionSpring {
@@ -35,7 +32,6 @@ impl DimensionSpring {
             target: value,
             initial_velocity: 0.0,
             started: Instant::now(),
-            epoch: MotionEpoch::current(),
         }
     }
 
@@ -55,18 +51,10 @@ impl DimensionSpring {
         self.initial_velocity = current.velocity;
         self.target = target;
         self.started = Instant::now();
-        self.epoch = MotionEpoch::current();
         true
     }
 
     fn sample(&self) -> SpringSample {
-        if !self.epoch.is_current_and_enabled() {
-            return SpringSample {
-                position: self.target,
-                velocity: 0.0,
-                settled: true,
-            };
-        }
         let elapsed = self.started.elapsed();
         let t = elapsed.as_secs_f32();
         let displacement = self.start - self.target;

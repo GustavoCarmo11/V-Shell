@@ -3,11 +3,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use amane::{
-    Blend, Button, Center, Color, Easing, Parent, Pointer, Radius, Rectangle, Row, Stack, Text,
+    Animation, Blend, Button, Center, Color, Easing, Parent, Pointer, Radius, Rectangle, Row,
+    Stack, Text,
 };
 
 use super::{component, icon, motion, shape, space, type_size};
-use crate::motion::Animation;
 use crate::motion::{Spring, SpringConfig};
 use crate::theme::ThemeColors;
 

@@ -109,6 +109,8 @@ fn main() {
     // Apps::listen scans XDG application and icon directories asynchronously.
     let _ = Apps::read().list().len();
     let _ = amane::Notifications::read().running();
+    Theme::read().export_scheme();
+    let _scheme_watch = theme::scheme::watch();
 
     App::new()
         .font(UI_FONT)

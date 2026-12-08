@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use amane::{Blend, Color, Easing, Service, request_frame};
+use amane::{Animation, Blend, Color, Easing, Service, request_frame};
 
-use crate::motion::Animation;
+pub(crate) mod scheme;
 
 // --------------------------------------------------
 // THEME MODE
@@ -509,6 +509,9 @@ impl Theme {
 
         theme.mode = next_mode;
         theme.animate_to(colors, MODE_TRANSITION_DURATION);
+        if theme.preview.is_none() {
+            theme.export_scheme();
+        }
         request_frame();
     }
 
@@ -539,6 +542,7 @@ impl Theme {
         };
         if confirmed {
             theme.applied_palette = preview.contents;
+            theme.export_scheme();
         } else {
             let colors = ThemeColors::from_palette(preview.previous_mode, &theme.applied_palette);
             theme.mode = preview.previous_mode;
@@ -553,6 +557,17 @@ impl Theme {
             theme.animate_to(colors, WALLPAPER_TRANSITION_DURATION);
         }
         theme.applied_palette = contents;
+        theme.export_scheme();
+    }
+
+    pub fn export_scheme(&self) {
+        let mode = self
+            .preview
+            .as_ref()
+            .map_or(self.mode, |preview| preview.previous_mode);
+        if let Err(error) = scheme::publish(mode, &self.applied_palette) {
+            eprintln!("V-Shell: erro ao exportar o esquema de cores: {error}");
+        }
     }
 }
 
@@ -622,25 +637,25 @@ fn detected_wallpaper_mode(contents: &str) -> Option<ThemeMode> {
 // --------------------------------------------------
 
 fn palette_color(contents: &str, key: &str, fallback: Color, alpha: u8) -> Color {
-    let value = contents.lines().find_map(|line| {
+    palette_entry(contents, key, alpha).unwrap_or(fallback)
+}
+
+fn palette_entry(contents: &str, key: &str, alpha: u8) -> Option<Color> {
+    contents.lines().find_map(|line| {
         let (name, value) = line.split_once('=')?;
 
         if name.trim() == key {
-            Some(value.trim())
+            parse_hex(value.trim(), alpha)
         } else {
             None
         }
-    });
-
-    value
-        .and_then(|value| parse_hex(value, alpha))
-        .unwrap_or(fallback)
+    })
 }
 
 fn parse_hex(value: &str, alpha: u8) -> Option<Color> {
     let hex = value.strip_prefix('#').unwrap_or(value);
 
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
 

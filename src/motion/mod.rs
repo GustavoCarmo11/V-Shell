@@ -1,14 +1,11 @@
-mod animation;
 mod deformation;
 mod presets;
 mod spring;
 
-pub use animation::Animation;
 pub use spring::{Spring, SpringConfig};
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use amane::{Rectangle, Service, Transform, request_frame};
@@ -25,42 +22,8 @@ use self::presets::{
 pub const PANEL_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(180);
 pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(600);
 
-// Transitions created before entering or leaving reduced motion stay settled.
-// Even epochs allow animation. Odd epochs jump to the destination.
-static MOTION_EPOCH: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) struct MotionEpoch(u64);
-
-impl MotionEpoch {
-    pub(crate) fn current() -> Self {
-        Self(MOTION_EPOCH.load(Ordering::Relaxed))
-    }
-
-    fn enabled(self) -> bool {
-        self.0 & 1 == 0
-    }
-
-    pub(crate) fn is_current_and_enabled(self) -> bool {
-        self.enabled() && self == Self::current()
-    }
-}
-
-pub fn animations_enabled() -> bool {
-    MotionEpoch::current().enabled()
-}
-
-pub(crate) fn set_reduced(reduced: bool) {
-    let _ = MOTION_EPOCH.try_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
-        (MotionEpoch(epoch).enabled() == reduced).then_some(epoch.wrapping_add(1))
-    });
-}
-
 /// Start the gap after the outgoing content has cleared and keep drawing until it expires.
 pub fn icon_gap_elapsed(deadline: &mut Option<Instant>, now: Instant, duration: Duration) -> bool {
-    if !animations_enabled() {
-        return true;
-    }
     let until = *deadline.get_or_insert(now + duration);
     if now < until {
         request_frame();
@@ -328,20 +291,18 @@ impl Motion {
         }
 
         let movement = panel_state.motion.sample();
-        let (deformation, deformation_active) = if animations_enabled() {
-            let velocity_x = movement.velocity * finite_or_zero(travel_per_progress.0);
-            let velocity_y = movement.velocity * finite_or_zero(travel_per_progress.1);
-            let active = panel_state.deformer.update(velocity_x, velocity_y);
-            let strength = match panel {
-                PanelId::Launcher => 0.55,
-                PanelId::Dashboard => 0.84,
-                _ => 1.0,
-            };
-            (panel_state.deformer.matrix().as_transform(strength), active)
-        } else {
-            panel_state.deformer = BlobDeformer::new();
-            (Transform::IDENTITY, false)
+        let velocity_x = movement.velocity * finite_or_zero(travel_per_progress.0);
+        let velocity_y = movement.velocity * finite_or_zero(travel_per_progress.1);
+        let deformation_active = panel_state.deformer.update(velocity_x, velocity_y);
+        let deformation_strength = match panel {
+            PanelId::Launcher => 0.55,
+            PanelId::Dashboard => 0.84,
+            _ => 1.0,
         };
+        let deformation = panel_state
+            .deformer
+            .matrix()
+            .as_transform(deformation_strength);
         let target_is_open = panel_state.motion.target() >= 0.5;
         let settled = movement.settled && !deformation_active;
         drop(inner);

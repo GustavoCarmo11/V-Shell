@@ -36,7 +36,6 @@ impl Service for GameMode {
             .as_deref()
             .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        crate::motion::set_reduced(previous.is_some());
         Self {
             path,
             previous,
@@ -81,7 +80,6 @@ impl GameMode {
             state.previous = previous;
             state.busy = false;
             state.failed = result.is_err();
-            crate::motion::set_reduced(previous.is_some());
         });
     }
 }

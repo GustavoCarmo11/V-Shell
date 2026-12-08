@@ -42,7 +42,7 @@ pub(super) fn reserve() -> bool {
 }
 
 pub(super) fn start() {
-    if !crate::motion::animations_enabled() {
+    if crate::game_mode::GameMode::status().enabled {
         Lock::start();
         DesktopCapture::write().pending = false;
         return;

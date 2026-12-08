@@ -5,12 +5,11 @@ use std::thread;
 use std::time::{Instant, SystemTime};
 
 use amane::{
-    Apps, Button, Center, Column, Easing, Image, InputArea, Monitor, Notification, Notifications,
-    Parent, Rectangle, Row, Service, Start, Text, Weight, Widget, Workspaces,
+    Animation, Apps, Button, Center, Column, Easing, Image, InputArea, Monitor, Notification,
+    Notifications, Parent, Rectangle, Row, Service, Start, Text, Weight, Widget, Workspaces,
 };
 
 use crate::material::{self, component, icon, interaction, motion, shape, space, type_size};
-use crate::motion::Animation;
 use crate::theme::ThemeColors;
 
 const WIDTH: f32 = 384.0;

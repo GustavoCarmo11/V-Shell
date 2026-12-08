@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use amane::{End, InputArea, Parent, Rectangle, Start, Transform};
+use amane::{Animation, End, InputArea, Parent, Rectangle, Start, Transform};
 
 use crate::material::{motion, shape};
-use crate::motion::{Animation, PanelMotionSample, SpringConfig};
+use crate::motion::{PanelMotionSample, SpringConfig};
 
 pub const RADIUS: f32 = shape::PANEL;
 pub const MERGE_RADIUS: f32 = 24.0;

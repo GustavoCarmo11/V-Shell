@@ -8,11 +8,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use amane::{Easing, Image, Lock, Service};
+use amane::{Animation, Easing, Image, Lock, Service};
 
 mod video;
 
-use crate::motion::Animation;
 use crate::theme::Theme;
 
 // --------------------------------------------------
@@ -21,7 +20,7 @@ use crate::theme::Theme;
 
 const MAX_CACHE_ENTRIES: usize = 3;
 const CROSSFADE_DURATION: Duration = crate::material::motion::EFFECTS_SLOW;
-const PALETTE_VERSION: &str = "version=4";
+const PALETTE_VERSION: &str = "version=6";
 static PALETTE_PREPARATION: Mutex<()> = Mutex::new(());
 
 // --------------------------------------------------
@@ -41,6 +40,7 @@ struct Preview {
     id: u64,
     path: PathBuf,
     status: PreviewStatus,
+    apply_when_ready: bool,
 }
 
 pub struct WallpaperService {
@@ -131,7 +131,6 @@ impl WallpaperService {
     // --------------------------------------------------
 
     pub fn transition_snapshot() -> (Option<Image>, Option<Image>, f32) {
-        let game_mode = crate::game_mode::GameMode::status().enabled;
         let (previous, displayed, progress, pending) = {
             let service = Self::read();
             (
@@ -141,16 +140,10 @@ impl WallpaperService {
                 service.transition_pending,
             )
         };
-        if game_mode {
-            Self::pause_video();
-        } else if !Lock::read().active() {
+        if !Lock::read().active() {
             video::select(displayed.as_deref());
         }
-        let frame = if game_mode {
-            None
-        } else {
-            displayed.as_deref().and_then(video::frame)
-        };
+        let frame = displayed.as_deref().and_then(video::frame);
         let display_path = if frame.is_some() {
             None
         } else {
@@ -260,30 +253,45 @@ impl WallpaperService {
     }
 
     pub fn request_preview(path: &Path) {
-        let mut service = Self::write();
-        if !service.files.iter().any(|file| file == path) {
+        Self::write().prepare_preview(path, false);
+    }
+
+    pub fn confirm(path: &Path) {
+        Self::write().prepare_preview(path, true);
+    }
+
+    fn prepare_preview(&mut self, path: &Path, apply_when_ready: bool) {
+        if !self.files.iter().any(|file| file == path) {
             return;
         }
-        if service.current.as_deref() == Some(path) {
-            service.clear_preview();
+        if self.current.as_deref() == Some(path) {
+            self.clear_preview();
             return;
         }
-        if service
+        if let Some(preview) = self
             .preview
-            .as_ref()
-            .is_some_and(|preview| preview.path == path && preview.status != PreviewStatus::Failed)
+            .as_mut()
+            .filter(|preview| preview.path == path && preview.status != PreviewStatus::Failed)
         {
+            if apply_when_ready {
+                if preview.status == PreviewStatus::Loading {
+                    preview.apply_when_ready = true;
+                } else {
+                    self.apply_preview();
+                }
+            }
             return;
         }
-        service.next_preview = service.next_preview.wrapping_add(1);
-        let id = service.next_preview;
-        service.preview = Some(Preview {
+        self.next_preview = self.next_preview.wrapping_add(1);
+        let id = self.next_preview;
+        self.preview = Some(Preview {
             id,
             path: path.to_owned(),
             status: PreviewStatus::Loading,
+            apply_when_ready,
         });
         if preview_worker().send((id, path.to_owned())).is_err() {
-            service.finish_preview(id, Err("Worker de prévia indisponível".into()));
+            self.finish_preview(id, Err("Worker de prévia indisponível".into()));
         }
     }
 
@@ -300,9 +308,8 @@ impl WallpaperService {
         }
     }
 
-    pub fn confirm_preview() {
-        let mut service = Self::write();
-        let Some(preview) = service.preview.as_ref().filter(|preview| {
+    fn apply_preview(&mut self) {
+        let Some(preview) = self.preview.as_ref().filter(|preview| {
             matches!(
                 preview.status,
                 PreviewStatus::Ready | PreviewStatus::SaveFailed
@@ -313,19 +320,19 @@ impl WallpaperService {
         let id = preview.id;
         let path = preview.path.clone();
         if !cache_is_valid(&path) {
-            service.finish_preview(id, Err("A imagem mudou após preparar a prévia".into()));
+            self.finish_preview(id, Err("A imagem mudou após preparar a prévia".into()));
             return;
         }
-        if let Err(error) = save_wallpaper(&service.state_file, &path) {
-            if let Some(preview) = service.preview.as_mut() {
+        if let Err(error) = save_wallpaper(&self.state_file, &path) {
+            if let Some(preview) = self.preview.as_mut() {
                 preview.status = PreviewStatus::SaveFailed;
             }
             eprintln!("Wallpaper: erro salvando seleção: {error}");
             return;
         }
 
-        service.current = Some(path.clone());
-        service.preview = None;
+        self.current = Some(path.clone());
+        self.preview = None;
         Theme::finish_wallpaper_preview(true);
         // Keep the existing active palette file for consumers of the cache.
         if let Err(error) = persist_palette(&path) {
@@ -341,8 +348,12 @@ impl WallpaperService {
             Ok(contents) => {
                 preview.status = PreviewStatus::Ready;
                 let path = preview.path.clone();
+                let apply_when_ready = preview.apply_when_ready;
                 Theme::show_wallpaper_preview(contents);
                 self.show(Some(path));
+                if apply_when_ready {
+                    self.apply_preview();
+                }
             }
             Err(error) => {
                 preview.status = PreviewStatus::Failed;
@@ -593,8 +604,7 @@ fn cache_is_valid(original: &Path) -> bool {
 }
 
 fn current_palette(contents: &str) -> bool {
-    // Version 5 added edge metadata while keeping the same color extraction.
-    matches!(contents.lines().next(), Some(PALETTE_VERSION | "version=5"))
+    contents.lines().next() == Some(PALETTE_VERSION)
 }
 
 // --------------------------------------------------
@@ -788,12 +798,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cached_palettes_with_or_without_edge_metadata_are_current() {
-        assert!(current_palette("version=4\nsource=#000000\n"));
-        assert!(current_palette(
+    fn older_palettes_are_regenerated_to_add_terminal_colours() {
+        assert!(!current_palette("version=4\nsource=#000000\n"));
+        assert!(!current_palette(
             "version=5\nwhite_edges=true\nsource=#000000\n"
         ));
-        assert!(!current_palette("version=3\n"));
+        assert!(current_palette("version=6\ndark.term1=#123456\n"));
     }
 
     fn with_wallpaper(path: &Path) -> WallpaperService {
@@ -811,6 +821,28 @@ mod tests {
     }
 
     #[test]
+    fn confirmation_during_loading_is_bound_to_the_current_request() {
+        let applied = Path::new("applied.png");
+        let candidate = Path::new("candidate.png");
+        let mut service = with_wallpaper(applied);
+        service.files.push(candidate.to_owned());
+        service.preview = Some(Preview {
+            id: 2,
+            path: candidate.to_owned(),
+            status: PreviewStatus::Loading,
+            apply_when_ready: false,
+        });
+
+        service.prepare_preview(candidate, false);
+        assert!(!service.preview.as_ref().unwrap().apply_when_ready);
+        service.prepare_preview(candidate, true);
+        let preview = service.preview.as_ref().unwrap();
+        assert!(preview.apply_when_ready);
+        assert_eq!(preview.id, 2);
+        assert_eq!(service.current.as_deref(), Some(applied));
+    }
+
+    #[test]
     fn stale_worker_results_leave_the_current_wallpaper_and_request_intact() {
         let applied = Path::new("applied.png");
         let mut service = with_wallpaper(applied);
@@ -818,6 +850,7 @@ mod tests {
             id: 2,
             path: PathBuf::from("latest.png"),
             status: PreviewStatus::Loading,
+            apply_when_ready: true,
         });
 
         service.finish_preview(1, Ok(String::new()));

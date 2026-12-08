@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+STARSHIP_ROLES = {
+    "primary": "primary",
+    "tertiary": "tertiary",
+    "surface": "surface",
+    "surface_high": "surface_container_high",
+    "surface_low": "surface_container_low",
+    "on_surface": "on_surface",
+    "on_primary": "on_primary",
+    "outline": "outline",
+    "outline_variant": "outline_variant",
+    "error": "error",
+}
+HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{6}")
+SECTION = re.compile(r"^\s*\[+[^\r\n\]]+\]+[ \t]*(?:[#;].*)?$")
+
+
+def update_file(path, transform):
+    # Follow dotfile symlinks and replace their target atomically.
+    path = path.resolve()
+    try:
+        original = path.read_text()
+        permissions = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        original = ""
+        permissions = 0o644
+    updated = transform(original)
+    if updated == original:
+        return
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(updated)
+            output.close()
+            temporary.chmod(permissions)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def update_section(contents, name, transform):
+    header = re.compile(rf"^\s*\[{re.escape(name)}\][ \t]*(?:[#;].*)?$")
+    lines = contents.splitlines(keepends=True)
+    for start, line in enumerate(lines):
+        if not header.fullmatch(line.rstrip("\r\n")):
+            continue
+        end = next(
+            (i for i in range(start + 1, len(lines)) if SECTION.fullmatch(lines[i].rstrip("\r\n"))),
+            len(lines),
+        )
+        if not line.endswith("\n"):
+            lines[start] += "\n"
+        return "".join(lines[:start + 1] + transform(lines[start + 1:end]) + lines[end:])
+    before = contents.rstrip()
+    before = f"{before}\n\n" if before else ""
+    return f"{before}[{name}]\n" + "".join(transform([]))
+
+
+def starship(contents, colours):
+    if not contents:
+        contents = 'palette = "caelestia"\n'
+    keys = re.compile(r"^\s*(?:" + "|".join(STARSHIP_ROLES) + r")\s*=")
+    entries = [f'{key} = "{colours[role]}"\n' for key, role in STARSHIP_ROLES.items()]
+    return update_section(
+        contents,
+        "palettes.caelestia",
+        lambda lines: entries + [line for line in lines if not keys.match(line)],
+    )
+
+
+def gtk_cursor(contents, cursor):
+    entry = f"gtk-cursor-theme-name={cursor}\n"
+
+    def update(lines):
+        for index, line in enumerate(lines):
+            if re.match(r"^\s*gtk-cursor-theme-name\s*=", line):
+                lines[index] = entry
+                return lines
+        return [entry, *lines]
+
+    return update_section(contents, "Settings", update)
+
+
+def kitty(contents, colours):
+    ansi = [colours.get(f"term{i}") for i in range(16)]
+    if all(colour is not None for colour in ansi):
+        terminal = "".join(f"color{i} {colour}\n" for i, colour in enumerate(ansi))
+    else:
+        # Keep the previous ANSI colours while the wallpaper cache is upgraded.
+        terminal = "".join(
+            f"{line}\n" for line in contents.splitlines()
+            if re.fullmatch(r"color(?:[0-9]|1[0-5])[ \t]+#[0-9a-fA-F]{6}", line)
+        )
+    return terminal + (
+        f'background {colours["surface"]}\n'
+        f'foreground {colours["on_surface"]}\n'
+        f'selection_background {colours["primary"]}\n'
+        f'selection_foreground {colours["on_primary"]}\n'
+    )
+
+
+def run(*args):
+    try:
+        subprocess.run(args, check=True, timeout=3)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"V-Shell: {error}", file=sys.stderr)
+        return False
+    return True
+
+
+def apply():
+    home = Path.home()
+    state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state")
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    scheme = json.loads((state / "v-shell/scheme.json").read_text())
+    mode = scheme["mode"]
+    colours = scheme["colours"]
+    if scheme.get("version") != 1 or mode not in ("light", "dark") or not all(
+        HEX_COLOUR.fullmatch(colours[role]) for role in STARSHIP_ROLES.values()
+    ) or not all(
+        HEX_COLOUR.fullmatch(colours[role])
+        for role in (f"term{i}" for i in range(16)) if role in colours
+    ):
+        raise ValueError("esquema de cores inválido")
+
+    cursor = "Bibata-Modern-Ice" if mode == "light" else "Bibata-Modern-Classic"
+    # These files are also consumed by the existing Caelestia setup.
+    update_file(config / "starship.toml", lambda contents: starship(contents, colours))
+    update_file(config / "kitty/caelestia-colors.conf", lambda contents: kitty(contents, colours))
+    update_file(config / "gtk-3.0/settings.ini", lambda contents: gtk_cursor(contents, cursor))
+
+    ok = True
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        primary = colours["primary"][1:]
+        tertiary = colours["tertiary"][1:]
+        shadow = "2c2221ff" if mode == "light" else "0c0908ff"
+        # The gamer mode controls whether Hyprland shadows are enabled.
+        ok = run(
+            "hyprctl", "eval",
+            "hl.config({ general = { col = { "
+            f"active_border = {{ colors = {{'rgba({primary}ff)', 'rgba({tertiary}ff)'}}, angle = 45 }}, "
+            "inactive_border = 'rgba(00000000)' } }, decoration = { shadow = { "
+            f"range = 10, render_power = 2, color = 'rgba({shadow})', color_inactive = 'rgba({shadow})' "
+            "} } })",
+        )
+        ok = run("hyprctl", "setcursor", cursor, "21") and ok
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS") and shutil.which("gsettings"):
+        ok = run("gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", cursor) and ok
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(apply())
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        sys.exit(f"V-Shell: não foi possível aplicar o esquema: {error}")

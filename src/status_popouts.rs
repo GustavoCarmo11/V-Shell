@@ -6,14 +6,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Audio, Blend, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle, ScrollArea,
-    Service, Stack, Text, TextInput, Widget, request_frame,
+    Animation, Audio, Blend, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle,
+    ScrollArea, Service, Stack, Text, TextInput, Widget, request_frame,
 };
 
 use crate::material::component;
 use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
-use crate::motion::Animation;
 use crate::motion::{Motion, PanelId, Spring, SpringConfig};
 use crate::rail_battery::RailBattery;
 use crate::rail_popout::{
@@ -313,11 +312,8 @@ pub fn status_popout(
         }
         let size_sample = state.size_motion.sample();
 
-        let fade = if crate::motion::animations_enabled() {
-            smoothstep(state.changed_at.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32())
-        } else {
-            1.0
-        };
+        let fade =
+            smoothstep(state.changed_at.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32());
         if fade < 1.0 || !size_sample.settled {
             request_frame();
         }

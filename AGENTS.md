@@ -10,7 +10,7 @@ V-Shell is a Rust Wayland shell built with Amane, Vello/WGPU and GLSL. It integr
 
 The status and tray pop-outs use the geometry in `src/rail_popout.rs`. Keep its animated bounds and deformation consistent with the uniforms in `src/main.rs` and `shaders/shell-frame.frag` so the pop-outs remain joined to the shell surface.
 
-The Performance page toggles game mode through `src/game_mode.rs`. Capture the current Hyprland animation, blur and shadow options before changing them, and restore those values when game mode ends. Keep the snapshot scoped to the current Hyprland instance. Use `crate::motion::Animation` and the shared spring for shell transitions so they respect game mode.
+The CPU card toggles game mode through `src/game_mode.rs`. Capture the current Hyprland animation, blur and shadow options before changing them, and restore those values when game mode ends. Keep the snapshot scoped to the current Hyprland instance. Game mode preserves V-Shell animations and disables the shell contour shadow and lockscreen blur.
 
 `src/notification_popout.rs` displays notifications from Amane's session D-Bus service. Keep the visible height, input region and top-right shape in sync with the shared shader. The notification slides down from the top with easing.
 

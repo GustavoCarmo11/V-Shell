@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -eu
+
+state="${XDG_STATE_HOME:-$HOME/.local/state}/v-shell"
+apply="$(dirname -- "${BASH_SOURCE[0]}")/v-shell-apply-scheme"
+mkdir -p -- "$state"
+
+watch_pid=
+session_pid=
+cleanup() {
+    if [[ -n "$watch_pid" ]]; then
+        kill "$watch_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$session_pid" ]]; then
+        kill "$session_pid" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+
+exec 9>"${XDG_RUNTIME_DIR:-$state}/v-shell-scheme-watch.lock"
+if [[ "${1:-}" == --session ]]; then
+    # V-Shell keeps the write end of stdin open for the lifetime of the shell.
+    exec 7<&0
+    owner=$$
+    (
+        IFS= read -r message <&7 || kill -TERM "$owner" 2>/dev/null || true
+    ) 9>&- &
+    session_pid=$!
+    flock -w 10 9 || exit 0
+elif ! flock -n 9; then
+    exit 0
+fi
+
+# Subscribe before reading the initial scheme so an update cannot be missed.
+exec 8< <(LC_ALL=C exec inotifywait --monitor -e close_write -e moved_to \
+    --format '%f' --include '(^|/)scheme\.json$' -- "$state" 9>&- 2>&1)
+watch_pid=$!
+
+while IFS= read -r event <&8; do
+    case "$event" in
+        'Watches established.'|scheme.json)
+            if [[ -f "$state/scheme.json" ]]; then
+                "$apply" || true
+            fi
+            ;;
+        'Setting up watches.') ;;
+        *) printf '%s\n' "$event" >&2 ;;
+    esac
+done
+wait "$watch_pid"

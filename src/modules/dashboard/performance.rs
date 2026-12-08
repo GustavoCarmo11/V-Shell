@@ -28,12 +28,11 @@ const METRIC_HEIGHT: f32 = 188.0;
 const DISK_WIDTH: f32 = (MAIN_WIDTH - 2.0 * ROW_GAP) / 3.0;
 const NETWORK_WIDTH: f32 = MAIN_WIDTH - DISK_WIDTH - ROW_GAP;
 const TEMPERATURE_BADGE: f32 = 96.0;
+const CPU_CONTROLS_WIDTH: f32 = 132.0;
 const TRAFFIC_SAMPLES: usize = 45;
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(1);
 const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
 const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
-const ACTION_HEIGHT: f32 = material::component::BUTTON_HEIGHT;
-const PAGE_HEIGHT: f32 = CONTENT_HEIGHT + ROW_GAP + ACTION_HEIGHT;
 const PREFERRED_SCALE: f32 = 1.10;
 
 thread_local! {
@@ -117,7 +116,7 @@ fn layout_scale(available_width: f32) -> f32 {
 
 pub(super) fn content_size(available_width: f32) -> (f32, f32) {
     let scale = layout_scale(available_width);
-    (CONTENT_WIDTH * scale, PAGE_HEIGHT * scale)
+    (CONTENT_WIDTH * scale, CONTENT_HEIGHT * scale)
 }
 
 pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
@@ -162,7 +161,7 @@ pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
         &cpu_value,
         &cpu_detail,
         (cpu as f32 / 100.0).clamp(0.0, 1.0),
-        Some(temperature_badge(hardware.temperature, theme)),
+        Some(cpu_controls(hardware.temperature, theme)),
         theme,
     );
     let memory_card = hero_card(
@@ -218,29 +217,18 @@ pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
         .width(width)
         .height(height)
         .align_child(Center, Center)
-        .child(
-            Rectangle::new()
-                .width(CONTENT_WIDTH)
-                .height(PAGE_HEIGHT)
-                .child(
-                    Column::new(vec![Box::new(cards), Box::new(game_mode_action(theme))])
-                        .width(Parent)
-                        .height(Parent)
-                        .gap(ROW_GAP),
-                )
-                .scale(layout_scale(available_width)),
-        )
+        .child(cards.scale(layout_scale(available_width)))
 }
 
-fn game_mode_action(theme: ThemeColors) -> Rectangle {
+fn cpu_controls(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
     let status = GameMode::status();
-    let control = Rectangle::new()
-        .width(176.0)
-        .height(ACTION_HEIGHT)
+    let button = Rectangle::new()
+        .width(Parent)
+        .height(material::component::BUTTON_HEIGHT)
         .align_child(Center, Center);
-    let control = if status.busy {
-        control.child(
-            amane::Row::new(vec![
+    let button = if status.busy {
+        button.child(
+            Row::new(vec![
                 Box::new(crate::material_shapes::compact_loading_indicator(
                     theme.accent,
                 )),
@@ -254,7 +242,7 @@ fn game_mode_action(theme: ThemeColors) -> Rectangle {
             .align(Center),
         )
     } else {
-        control.child(interaction::filled_toggle_button(
+        button.child(interaction::filled_toggle_button(
             "performance-game-mode",
             "Modo gamer",
             if status.enabled {
@@ -267,24 +255,27 @@ fn game_mode_action(theme: ThemeColors) -> Rectangle {
             GameMode::toggle,
         ))
     };
-    let mut actions: Vec<Box<dyn Widget>> = Vec::new();
+    let mut controls: Vec<Box<dyn Widget>> = vec![
+        Box::new(temperature_badge(temperature, theme)),
+        Box::new(button),
+    ];
     if status.failed {
-        actions.push(Box::new(
-            Text::new("Não foi possível alterar os efeitos")
-                .size(material::type_size::BODY_MEDIUM)
+        controls.push(Box::new(
+            Text::new("Falha ao alternar")
+                .size(material::type_size::BODY_SMALL)
                 .color(theme.error),
         ));
     }
-    actions.push(Box::new(control));
     Rectangle::new()
-        .width(Parent)
-        .height(ACTION_HEIGHT)
-        .align_child(amane::End, Center)
+        .width(CPU_CONTROLS_WIDTH)
+        .height(Parent)
         .child(
-            Row::new(actions)
+            Column::new(controls)
+                .width(Parent)
                 .height(Parent)
-                .gap(material_space::MD)
-                .align(Center),
+                .gap(material_space::XS)
+                .align(Center)
+                .justify(Center),
         )
 }
 
@@ -301,10 +292,9 @@ fn hero_card(
     const INNER_WIDTH: f32 = CARD_WIDTH - 2.0 * material_space::LG;
 
     let accent = theme.accent;
-    let content_width = if trailing.is_some() {
-        INNER_WIDTH - TEMPERATURE_BADGE - material_space::MD
-    } else {
-        INNER_WIDTH
+    let content_width = match trailing.as_ref().map(Widget::width) {
+        Some(amane::Size::Fixed(width)) => INNER_WIDTH - width - material_space::MD,
+        _ => INNER_WIDTH,
     };
     let progress_bar = progress_bar(progress, content_width, accent, theme.divider);
 
@@ -487,7 +477,7 @@ fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: Theme
     let history = &hardware.traffic;
     let progress = hardware
         .traffic_updated_at
-        .filter(|_| history.len() > 1 && crate::motion::animations_enabled())
+        .filter(|_| history.len() > 1)
         .map_or(1.0, |updated| {
             let fraction = (updated.elapsed().as_secs_f32()
                 / material::motion::SPATIAL_DEFAULT.as_secs_f32())

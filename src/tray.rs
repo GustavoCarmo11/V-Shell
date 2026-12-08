@@ -9,12 +9,11 @@ use std::thread;
 use std::time::Instant;
 
 use amane::{
-    Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Pointer, Rectangle, Row,
-    ScrollArea, Service, Shape, Text, Widget, request_frame,
+    Animation, Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Pointer,
+    Rectangle, Row, ScrollArea, Service, Shape, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
-use crate::motion::Animation;
 use crate::motion::{Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, Spring, SpringConfig};
 use crate::rail_popout::{
     CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, TRIGGER_LEAVE_GRACE, smoothstep,
@@ -472,14 +471,10 @@ pub fn popout(
 ) -> Option<(Rectangle, Geometry)> {
     let state = MenuState::read();
     let menu = state.active.clone()?;
-    let previous = state
-        .previous
-        .as_ref()
-        .filter(|_| crate::motion::animations_enabled())
-        .and_then(|(menu, changed)| {
-            let progress = changed.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32();
-            (progress < 1.0).then(|| (menu.clone(), smoothstep(progress)))
-        });
+    let previous = state.previous.as_ref().and_then(|(menu, changed)| {
+        let progress = changed.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32();
+        (progress < 1.0).then(|| (menu.clone(), smoothstep(progress)))
+    });
     drop(state);
     if menu.output != monitor.name {
         return None;

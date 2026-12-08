@@ -4,8 +4,7 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::motion::Animation;
-use amane::{Easing, Service};
+use amane::{Animation, Easing, Service};
 
 const BAND_COUNT: usize = 48;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);

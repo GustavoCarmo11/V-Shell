@@ -32,6 +32,29 @@ hl.layer_rule({
 })
 ```
 
+## Integração da paleta com o desktop
+
+O V-Shell publica o modo claro ou escuro e a paleta ativa em
+`${XDG_STATE_HOME:-$HOME/.local/state}/v-shell/scheme.json`. A paleta muda
+quando um wallpaper é confirmado ou o modo é alternado na barra.
+
+```bash
+install -Dm755 -t ~/.local/bin scripts/v-shell-{apply-scheme,scheme-watch}
+```
+
+O V-Shell inicia o monitor instalado e o encerra ao sair. O monitor requer
+Python 3, `inotifywait` e `flock`. Ele aplica o esquema ao iniciar e sempre
+que o V-Shell o atualiza. Para aplicar uma vez, use
+`~/.local/bin/v-shell-apply-scheme`. A integração atualiza as bordas e
+cores das sombras do Hyprland, o cursor Bibata, a paleta `caelestia` do
+Starship e o arquivo `kitty/caelestia-colors.conf` já usado pelo Kitty.
+Execute apenas o monitor do shell ativo, pois os dois usam os mesmos destinos.
+
+O extrator gera os 16 valores ANSI do Kitty nos modos claro e escuro com
+harmonização HCT. Após atualizar o extrator com
+`cargo install --path color-worker --force`, os caches antigos são
+atualizados quando o V-Shell precisa de cada paleta.
+
 ## V-Shell rail compile fix
 
 This patch fixes the two Rust errors shown by `amane dev` after the rail update.

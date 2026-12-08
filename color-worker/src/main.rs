@@ -1,4 +1,5 @@
 mod extract;
+mod terminal;
 
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ImageFormat, RgbImage};
 
@@ -137,7 +138,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut content = String::new();
 
     // Informações da extração.
-    content.push_str("version=4\n");
+    content.push_str("version=6\n");
 
     content.push_str(&format!("source={}\n", source_seed.to_hex()));
 
@@ -207,6 +208,9 @@ fn append_scheme(output: &mut String, name: &str, scheme: &MaterializedScheme, v
             color
         };
         output.push_str(&format!("{name}.{role}={}\n", color.to_hex()));
+    }
+    for (index, color) in terminal::palette(scheme).into_iter().enumerate() {
+        output.push_str(&format!("{name}.term{index}={}\n", color.to_hex()));
     }
 }
 

@@ -1,7 +1,5 @@
 use std::time::{Duration, Instant};
 
-use super::MotionEpoch;
-
 /// Physical parameters for a damped harmonic oscillator.
 #[derive(Clone, Copy, Debug)]
 pub struct SpringConfig {
@@ -143,7 +141,6 @@ pub struct Spring {
     target: f32,
     initial_velocity: f32,
     started: Instant,
-    epoch: MotionEpoch,
     config: SpringConfig,
 }
 
@@ -155,7 +152,6 @@ impl Spring {
             target: initial,
             initial_velocity: 0.0,
             started: Instant::now(),
-            epoch: MotionEpoch::current(),
             config: config.sanitized(),
         }
     }
@@ -169,7 +165,6 @@ impl Spring {
         self.start = self.sample().position;
         self.initial_velocity = velocity;
         self.started = Instant::now();
-        self.epoch = MotionEpoch::current();
     }
 
     /// Retargets the spring and optionally changes its profile for the new
@@ -186,7 +181,6 @@ impl Spring {
         self.target = target;
         self.config = config.sanitized();
         self.started = Instant::now();
-        self.epoch = MotionEpoch::current();
     }
 
     pub fn target(&self) -> f32 {
@@ -194,13 +188,6 @@ impl Spring {
     }
 
     pub fn sample(&self) -> SpringSample {
-        if !self.epoch.is_current_and_enabled() {
-            return SpringSample {
-                position: self.target,
-                velocity: 0.0,
-                settled: true,
-            };
-        }
         let elapsed = self.started.elapsed().as_secs_f32();
         let sample = evaluate(
             self.start,

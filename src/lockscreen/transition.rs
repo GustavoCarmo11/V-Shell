@@ -56,13 +56,6 @@ pub(super) fn opening_active(elapsed: Duration, backdrop_elapsed: Option<Duratio
         || backdrop_elapsed.is_some_and(|time| time < Duration::from_millis(LARGE))
 }
 
-pub(super) fn opened() -> Frame {
-    opening(
-        Duration::from_millis(FAST_SPATIAL + DEFAULT_SPATIAL),
-        Some(EXIT_DURATION),
-    )
-}
-
 pub(super) fn closing(origin: Frame, progress: f32) -> Frame {
     let elapsed = progress * LARGE as f32;
     let spatial = 1.0 - ease(elapsed, DEFAULT_SPATIAL, SPATIAL);

@@ -1,24 +1,21 @@
 use std::path::{Path, PathBuf};
 
 use amane::{
-    Button, Center, Color, Column, Easing, End, Key, Padding, Parent, Pointer, Rectangle, Row,
-    Service, Stack, Start, Text, Widget,
+    Animation, Button, Center, Color, Column, Easing, Key, Padding, Parent, Pointer, Rectangle,
+    Row, Service, SpaceBetween, Stack, Text, Widget,
 };
 
 use crate::material::{
-    self, component, icon as material_icon, interaction, shape as material_shape,
-    space as material_space, type_size as material_type,
+    self, component, icon as material_icon, shape as material_shape, space as material_space,
+    type_size as material_type,
 };
-use crate::motion::Animation;
 use crate::theme::{ThemeColors, ThemeMode};
 use crate::wallpaper::{PreviewStatus, WallpaperService};
 
 const CONTENT_WIDTH: f32 = 976.0;
-const HEADER_HEIGHT: f32 = 48.0;
+const HEADER_HEIGHT: f32 = component::BUTTON_HEIGHT;
 const CAROUSEL_HEIGHT: f32 = 360.0;
-const ACTION_HEIGHT: f32 = component::BUTTON_HEIGHT;
-const CONTENT_HEIGHT: f32 =
-    HEADER_HEIGHT + CAROUSEL_HEIGHT + ACTION_HEIGHT + 2.0 * material_space::SM;
+const CONTENT_HEIGHT: f32 = HEADER_HEIGHT + CAROUSEL_HEIGHT + material_space::SM;
 const SIDE_CARD_WIDTH: f32 = 208.0;
 const SIDE_CARD_HEIGHT: f32 = 196.0;
 const SELECTED_CARD_WIDTH: f32 = 480.0;
@@ -81,26 +78,6 @@ fn choose_slot(files: &[PathBuf], origin: usize, slot: i32) {
     WallpaperService::request_preview(&files[index]);
 }
 
-fn confirm_or_preview() {
-    if !super::wallpaper_picker_active() {
-        return;
-    }
-    match WallpaperService::preview_status() {
-        Some(PreviewStatus::Ready | PreviewStatus::SaveFailed) => {
-            WallpaperService::confirm_preview();
-        }
-        Some(PreviewStatus::Loading) => {}
-        Some(PreviewStatus::Failed) | None => {
-            let files = WallpaperService::wallpapers();
-            if let Some(path) = files.get(selected_index(&files))
-                && WallpaperService::current().as_ref() != Some(path)
-            {
-                WallpaperService::request_preview(path);
-            }
-        }
-    }
-}
-
 pub(super) fn handle_key(key: Key) {
     let files = WallpaperService::wallpapers();
     if files.is_empty() {
@@ -120,7 +97,7 @@ pub(super) fn handle_key(key: Key) {
             };
             choose_slot(&files, index, next);
         }
-        Key::Enter | Key::Space => confirm_or_preview(),
+        Key::Enter if super::wallpaper_picker_active() => WallpaperService::confirm(&files[index]),
         _ => {}
     }
 }
@@ -132,7 +109,50 @@ pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
         .slide
         .as_ref()
         .map_or(index as f32, |slide| slide.position.value());
-    let header = Rectangle::new()
+    let header = picker_header(theme, active);
+    let gallery = if files.is_empty() {
+        empty_view(theme)
+    } else {
+        carousel(&files, position, active, theme.mode)
+    };
+    Rectangle::new()
+        .width(CONTENT_WIDTH)
+        .height(CONTENT_HEIGHT)
+        .child(
+            Column::new(vec![Box::new(header), Box::new(gallery)])
+                .width(Parent)
+                .height(Parent)
+                .gap(material_space::SM),
+        )
+}
+
+fn picker_header(theme: ThemeColors, active: bool) -> Rectangle {
+    let mut children: Vec<Box<dyn Widget>> = vec![Box::new(
+        Text::new("Wallpapers")
+            .size(material_type::TITLE_LARGE)
+            .color(theme.text),
+    )];
+    if active {
+        let error = match WallpaperService::preview_status() {
+            Some(PreviewStatus::Loading) => {
+                children.push(Box::new(crate::material_shapes::compact_loading_indicator(
+                    theme.accent,
+                )));
+                None
+            }
+            Some(PreviewStatus::Failed) => Some("Não foi possível carregar o wallpaper"),
+            Some(PreviewStatus::SaveFailed) => Some("Não foi possível salvar o wallpaper"),
+            _ => None,
+        };
+        if let Some(message) = error {
+            children.push(Box::new(
+                Text::new(message)
+                    .size(material_type::BODY_MEDIUM)
+                    .color(theme.error),
+            ));
+        }
+    }
+    Rectangle::new()
         .width(Parent)
         .height(HEADER_HEIGHT)
         .radius(material_shape::CARD)
@@ -142,83 +162,13 @@ pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
             right: material_space::LG,
             ..Default::default()
         })
-        .align_child(Start, Center)
         .child(
-            Text::new("Wallpapers")
-                .size(material_type::TITLE_LARGE)
-                .color(theme.text),
-        );
-    let gallery = if files.is_empty() {
-        empty_view(theme)
-    } else {
-        carousel(&files, position, active, theme.mode)
-    };
-    let candidate = files.get(index).filter(|_| active).map(PathBuf::as_path);
-    Rectangle::new()
-        .width(CONTENT_WIDTH)
-        .height(CONTENT_HEIGHT)
-        .child(
-            Column::new(vec![
-                Box::new(header),
-                Box::new(gallery),
-                Box::new(preview_actions(theme, candidate)),
-            ])
-            .width(Parent)
-            .height(Parent)
-            .gap(material_space::SM),
+            Row::new(children)
+                .width(Parent)
+                .height(Parent)
+                .align(Center)
+                .justify(SpaceBetween),
         )
-}
-
-fn preview_actions(theme: ThemeColors, candidate: Option<&Path>) -> Rectangle {
-    let footer = Rectangle::new().width(Parent).height(ACTION_HEIGHT);
-    let Some(path) = candidate else {
-        return footer;
-    };
-    let applied = WallpaperService::current().as_deref() == Some(path);
-    let status = WallpaperService::preview_status();
-    if status == Some(PreviewStatus::Loading) {
-        return footer.align_child(End, Center).child(
-            crate::material_shapes::compact_loading_indicator(theme.accent),
-        );
-    }
-    let error = match status {
-        Some(PreviewStatus::Failed) => Some("Não foi possível carregar o wallpaper"),
-        Some(PreviewStatus::SaveFailed) => Some("Não foi possível salvar o wallpaper"),
-        _ => None,
-    };
-    let (label, glyph) = if applied {
-        ("Selecionado", material::icon::CHECK)
-    } else if error.is_some() {
-        ("Tentar novamente", material::icon::REFRESH)
-    } else {
-        ("Selecionar", material::icon::WALLPAPER)
-    };
-    let mut actions: Vec<Box<dyn Widget>> = Vec::new();
-    if let Some(message) = error {
-        actions.push(Box::new(
-            Text::new(message)
-                .size(material_type::BODY_MEDIUM)
-                .color(theme.error),
-        ));
-    }
-    actions.push(Box::new(
-        Rectangle::new().width(168.0).height(ACTION_HEIGHT).child(
-            interaction::filled_toggle_button(
-                "wallpaper-apply",
-                label,
-                glyph,
-                applied,
-                theme,
-                confirm_or_preview,
-            ),
-        ),
-    ));
-    footer.align_child(End, Center).child(
-        Row::new(actions)
-            .height(Parent)
-            .align(Center)
-            .gap(material_space::MD),
-    )
 }
 
 fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> Rectangle {
