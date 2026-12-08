@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use amane::{Animation, Blend, Color, Easing, Service, request_frame};
+use amane::{Blend, Color, Easing, Service, request_frame};
+
+use crate::motion::Animation;
 
 // --------------------------------------------------
 // THEME MODE

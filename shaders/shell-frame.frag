@@ -3,7 +3,7 @@
 // the SDF query point. This keeps the panel fill and panel contents in lockstep.
 //
 // values[0] = rail width, frame thickness, inner-left radius, inner-right radius
-// values[1] = shared surface RGBA
+// values[1] = shared surface RGBA, with a negative alpha disabling its shadow
 // values[2] = Dashboard x, y, width, height (undeformed layout rectangle)
 // values[3] = Dashboard radius, open progress, merge radius, notification width
 // values[4] = Dashboard affine deformation matrix: m00, m01, m10, m11
@@ -218,18 +218,20 @@ void main() {
     vec2 gradient = vec2(dFdx(shapeDistance), dFdy(shapeDistance));
     float halfPixel = max(0.5 * length(gradient), 0.0001);
     float coverage = 1.0 - smoothstep(0.0, halfPixel, shapeDistance);
-    // Approximate the edge profile of Caelestia's MultiEffect at blurMax 15.
-    const float shadowRadius = 15.0;
-    const float shadowHalfOpacityDistance = 2.0;
-    const float shadowOpacity = 0.24;
-    const vec3 shadowColor = vec3(0.0);
-    float shadowDistance = max(shapeDistance, 0.0);
-    float shadow = exp2(-shadowDistance / shadowHalfOpacityDistance)
-        * (1.0 - smoothstep(12.0, shadowRadius, shadowDistance));
-    float fillAlpha = surface.a * coverage;
-    float shadowAlpha = shadowOpacity * shadow * (1.0 - coverage);
+    float shadowAlpha = 0.0;
+    if (surface.a > 0.0) {
+        // Approximate the edge profile of Caelestia's MultiEffect at blurMax 15.
+        const float shadowRadius = 15.0;
+        const float shadowHalfOpacityDistance = 2.0;
+        const float shadowOpacity = 0.24;
+        float shadowDistance = max(shapeDistance, 0.0);
+        float shadow = exp2(-shadowDistance / shadowHalfOpacityDistance)
+            * (1.0 - smoothstep(12.0, shadowRadius, shadowDistance));
+        shadowAlpha = shadowOpacity * shadow * (1.0 - coverage);
+    }
+    float fillAlpha = abs(surface.a) * coverage;
     float alpha = fillAlpha + shadowAlpha;
     // Amane expects straight alpha after the independently colored layers are combined.
-    vec3 rgb = (surface.rgb * fillAlpha + shadowColor * shadowAlpha) / max(alpha, 0.0001);
+    vec3 rgb = surface.rgb * fillAlpha / max(alpha, 0.0001);
     color = vec4(rgb, alpha);
 }

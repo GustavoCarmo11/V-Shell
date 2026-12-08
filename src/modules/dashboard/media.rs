@@ -300,7 +300,7 @@ pub(super) fn view(
     set_enabled(true);
     let playing = Playback::playing(&player.name, player.playing);
     let (position, seek_target) = Playback::timeline(&player.name, &player.title, player.position);
-    visualizer::set_enabled(playing);
+    visualizer::set_enabled(playing && crate::motion::animations_enabled());
 
     let extras = TrackExtras::read();
     let extras_match = extras.lyrics_key == lyrics_key(&player.title, &player.artist);

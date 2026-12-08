@@ -2,14 +2,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use amane::{
-    Align, Animation, Blend, Center, Color, Easing, Parent, Rectangle, ScrollArea, Size, Stack,
-    Text, Widget,
+    Align, Blend, Center, Color, Easing, Parent, Rectangle, ScrollArea, Size, Stack, Text, Widget,
 };
 
 use super::{
     LYRICS_HEADER_HEIGHT, LYRICS_SCROLL_ID, LYRICS_VIEWPORT_HEIGHT, LyricLine, Playback, Track,
 };
 use crate::material::{interaction, motion, shape, space, type_size};
+use crate::motion::Animation;
 use crate::theme::ThemeColors;
 
 // Center the active verse in the full card, including the title above the viewport.

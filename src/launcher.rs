@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use amane::{
-    Animation, Blend, Center, Column, DesktopApp, Easing, Image, Key, Parent, Pointer, Rectangle,
-    Row, ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
+    Blend, Center, Column, DesktopApp, Easing, Image, Key, Parent, Pointer, Rectangle, Row,
+    ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::material::{
     self, icon as material_icon, shape as material_shape, space as material_space,
     type_size as material_type,
 };
+use crate::motion::Animation;
 use crate::motion::{Motion, PanelId, PanelMotionSample, Spring, SpringConfig};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
@@ -406,10 +407,14 @@ impl LauncherState {
             .width(Parent)
             .size(material_type::BODY_LARGE - 1.0)
             .color(theme.text)
-            .animated(theme.accent, material::motion::EFFECTS_SHORT)
             .placeholder("Buscar aplicativos, jogos e programas...")
             .on_change(Self::set_query)
             .on_key(Self::handle_search_key);
+        let search = if crate::motion::animations_enabled() {
+            search.animated(theme.accent, material::motion::EFFECTS_SHORT)
+        } else {
+            search
+        };
         let search = if Self::is_open() {
             search.focused()
         } else {

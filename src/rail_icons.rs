@@ -2,9 +2,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use amane::{Animation, Center, Color, Easing, Rectangle, Stack, Widget};
+use amane::{Center, Color, Easing, Rectangle, Stack, Widget};
 
 use crate::material;
+use crate::motion::Animation;
 use crate::motion::icon_gap_elapsed;
 
 const ROW_HEIGHT: f32 = material::component::ICON_BUTTON - material::space::SM;

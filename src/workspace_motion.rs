@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::material::motion as material_motion;
+use crate::motion::MotionEpoch;
 use amane::{Service, request_frame};
 
 // Each workspace pill uses the shared M3 expressive spatial spring.
@@ -45,6 +46,7 @@ struct SpringTrack {
     target: f32,
     initial_velocity: f32,
     started: Instant,
+    epoch: MotionEpoch,
     omega: f32,
     damping: f32,
     rest_delta: f32,
@@ -58,6 +60,7 @@ impl SpringTrack {
             target: value,
             initial_velocity: 0.0,
             started: Instant::now(),
+            epoch: MotionEpoch::current(),
             omega,
             damping,
             rest_delta,
@@ -86,11 +89,19 @@ impl SpringTrack {
         self.initial_velocity = current.velocity;
         self.target = target;
         self.started = Instant::now();
+        self.epoch = MotionEpoch::current();
         self.omega = omega;
         true
     }
 
     fn sample(&self) -> ScalarSample {
+        if !self.epoch.is_current_and_enabled() {
+            return ScalarSample {
+                position: self.target,
+                velocity: 0.0,
+                settled: true,
+            };
+        }
         let elapsed = self.started.elapsed();
         let t = elapsed.as_secs_f32();
         let displacement = self.start - self.target;
@@ -298,7 +309,9 @@ impl WorkspaceTransition {
     fn sample(&self) -> (WorkspaceMotionSample, bool) {
         let special = self.special.sample();
 
-        let (special_scale, pulse_active) = if let Some(started) = self.special_started {
+        let (special_scale, pulse_active) = if let Some(started) = self.special_started
+            && self.special.epoch.is_current_and_enabled()
+        {
             let elapsed = started.elapsed();
             if elapsed < SPECIAL_PULSE_DURATION {
                 let t = elapsed.as_secs_f32();

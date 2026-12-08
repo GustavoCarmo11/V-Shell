@@ -6,11 +6,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Audio, Blend, Center, Color, Column, Easing, InputArea, Key, Monitor, Padding,
-    Parent, Pointer, Rectangle, Service, Stack, Text, Widget, request_frame,
+    Audio, Blend, Center, Color, Column, Easing, InputArea, Key, Monitor, Padding, Parent, Pointer,
+    Rectangle, Service, Stack, Text, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
+use crate::motion::Animation;
 use crate::motion::{Motion, PanelId, icon_gap_elapsed};
 use crate::theme::ThemeColors;
 
@@ -187,6 +188,9 @@ impl SliderState {
         }
         self.target = target;
         self.position.set_target(target.into());
+        self.icon_return_pending = true;
+        self.value_hold_until = None;
+        self.icon_gap_until = None;
         true
     }
 

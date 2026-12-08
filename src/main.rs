@@ -1,5 +1,6 @@
 mod active_window;
 mod drawer;
+mod game_mode;
 mod image_preview;
 mod launcher;
 mod lockscreen;
@@ -277,6 +278,7 @@ fn the_dashboard_top_stays_joined_during_overshoot() {
 }
 
 fn content_window(monitor: &Monitor) -> LayerWindow {
+    let game_mode = game_mode::GameMode::status().enabled;
     let theme = Theme::snapshot();
 
     // BlobRect follows the Dashboard's actual scene-space velocity.
@@ -455,12 +457,16 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             INNER_LEFT_RADIUS,
             INNER_RIGHT_RADIUS,
         ],
-        // Shared surface RGBA.
+        // Shared surface RGBA. A negative alpha disables the contour shadow.
         [
             surface.red() as f32 / 255.0,
             surface.green() as f32 / 255.0,
             surface.blue() as f32 / 255.0,
-            material::opacity::SHELL,
+            if game_mode {
+                -material::opacity::SHELL
+            } else {
+                material::opacity::SHELL
+            },
         ],
         // Dashboard geometry in full-window coordinates.
         [panel_left, panel_top, panel_width, panel_height],

@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use amane::{
-    Animation, Button, Center, Color, Column, Easing, End, Key, Padding, Parent, Pointer,
-    Rectangle, Row, Service, Stack, Start, Text, Widget,
+    Button, Center, Color, Column, Easing, End, Key, Padding, Parent, Pointer, Rectangle, Row,
+    Service, Stack, Start, Text, Widget,
 };
 
 use crate::material::{
     self, component, icon as material_icon, interaction, shape as material_shape,
     space as material_space, type_size as material_type,
 };
+use crate::motion::Animation;
 use crate::theme::{ThemeColors, ThemeMode};
 use crate::wallpaper::{PreviewStatus, WallpaperService};
 

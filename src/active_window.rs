@@ -5,7 +5,8 @@ use std::{
     path::PathBuf,
 };
 
-use amane::{Animation, Easing, Service};
+use crate::motion::Animation;
+use amane::{Easing, Service};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -12,8 +12,9 @@ use amane::{
 };
 use serde_json::Value;
 
+use crate::game_mode::GameMode;
 use crate::material::{
-    self, icon as material_icon, shape as material_shape, space as material_space,
+    self, icon as material_icon, interaction, shape as material_shape, space as material_space,
 };
 use crate::material_shapes::{ExpressiveShape, ShapeMorph};
 use crate::theme::{SurfaceLayer, ThemeColors};
@@ -31,6 +32,8 @@ const TRAFFIC_SAMPLES: usize = 45;
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(1);
 const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
 const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
+const ACTION_HEIGHT: f32 = material::component::BUTTON_HEIGHT;
+const PAGE_HEIGHT: f32 = CONTENT_HEIGHT + ROW_GAP + ACTION_HEIGHT;
 const PREFERRED_SCALE: f32 = 1.10;
 
 thread_local! {
@@ -114,7 +117,7 @@ fn layout_scale(available_width: f32) -> f32 {
 
 pub(super) fn content_size(available_width: f32) -> (f32, f32) {
     let scale = layout_scale(available_width);
-    (CONTENT_WIDTH * scale, CONTENT_HEIGHT * scale)
+    (CONTENT_WIDTH * scale, PAGE_HEIGHT * scale)
 }
 
 pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
@@ -215,7 +218,74 @@ pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
         .width(width)
         .height(height)
         .align_child(Center, Center)
-        .child(cards.scale(layout_scale(available_width)))
+        .child(
+            Rectangle::new()
+                .width(CONTENT_WIDTH)
+                .height(PAGE_HEIGHT)
+                .child(
+                    Column::new(vec![Box::new(cards), Box::new(game_mode_action(theme))])
+                        .width(Parent)
+                        .height(Parent)
+                        .gap(ROW_GAP),
+                )
+                .scale(layout_scale(available_width)),
+        )
+}
+
+fn game_mode_action(theme: ThemeColors) -> Rectangle {
+    let status = GameMode::status();
+    let control = Rectangle::new()
+        .width(176.0)
+        .height(ACTION_HEIGHT)
+        .align_child(Center, Center);
+    let control = if status.busy {
+        control.child(
+            amane::Row::new(vec![
+                Box::new(crate::material_shapes::compact_loading_indicator(
+                    theme.accent,
+                )),
+                Box::new(
+                    Text::new("Aplicando…")
+                        .size(material::type_size::LABEL_LARGE)
+                        .color(theme.text),
+                ),
+            ])
+            .gap(material_space::SM)
+            .align(Center),
+        )
+    } else {
+        control.child(interaction::filled_toggle_button(
+            "performance-game-mode",
+            "Modo gamer",
+            if status.enabled {
+                material::icon::CHECK
+            } else {
+                material::icon::BOLT
+            },
+            status.enabled,
+            theme,
+            GameMode::toggle,
+        ))
+    };
+    let mut actions: Vec<Box<dyn Widget>> = Vec::new();
+    if status.failed {
+        actions.push(Box::new(
+            Text::new("Não foi possível alterar os efeitos")
+                .size(material::type_size::BODY_MEDIUM)
+                .color(theme.error),
+        ));
+    }
+    actions.push(Box::new(control));
+    Rectangle::new()
+        .width(Parent)
+        .height(ACTION_HEIGHT)
+        .align_child(amane::End, Center)
+        .child(
+            Row::new(actions)
+                .height(Parent)
+                .gap(material_space::MD)
+                .align(Center),
+        )
 }
 
 fn hero_card(
@@ -417,7 +487,7 @@ fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: Theme
     let history = &hardware.traffic;
     let progress = hardware
         .traffic_updated_at
-        .filter(|_| history.len() > 1)
+        .filter(|_| history.len() > 1 && crate::motion::animations_enabled())
         .map_or(1.0, |updated| {
             let fraction = (updated.elapsed().as_secs_f32()
                 / material::motion::SPATIAL_DEFAULT.as_secs_f32())

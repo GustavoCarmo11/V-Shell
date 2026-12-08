@@ -3,7 +3,7 @@ use std::time::Duration;
 use amane::{End, InputArea, Parent, Rectangle, Start, Transform};
 
 use crate::material::{motion, shape};
-use crate::motion::{PanelMotionSample, SpringConfig};
+use crate::motion::{Animation, PanelMotionSample, SpringConfig};
 
 pub const RADIUS: f32 = shape::PANEL;
 pub const MERGE_RADIUS: f32 = 24.0;
@@ -14,6 +14,29 @@ pub const SECTION_RESIZE: SpringConfig = SpringConfig {
     damping: 23.5,
     ..SpringConfig::panel_resize()
 };
+
+pub struct ExitFade(Animation<f32>);
+
+impl Default for ExitFade {
+    fn default() -> Self {
+        Self(
+            Animation::new(1.0)
+                .duration(CONTENT_FADE)
+                .easing(amane::Easing::InOut),
+        )
+    }
+}
+
+impl ExitFade {
+    pub fn opacity(&mut self, motion: PanelMotionSample) -> f32 {
+        if !motion.is_open && motion.settled {
+            *self = Self::default();
+            return 0.0;
+        }
+        self.0.to(if motion.is_open { 1.0 } else { 0.0 });
+        self.0.value()
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Geometry {

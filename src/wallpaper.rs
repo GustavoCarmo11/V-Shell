@@ -8,10 +8,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use amane::{Animation, Easing, Image, Lock, Service};
+use amane::{Easing, Image, Lock, Service};
 
 mod video;
 
+use crate::motion::Animation;
 use crate::theme::Theme;
 
 // --------------------------------------------------
@@ -130,6 +131,7 @@ impl WallpaperService {
     // --------------------------------------------------
 
     pub fn transition_snapshot() -> (Option<Image>, Option<Image>, f32) {
+        let game_mode = crate::game_mode::GameMode::status().enabled;
         let (previous, displayed, progress, pending) = {
             let service = Self::read();
             (
@@ -139,10 +141,16 @@ impl WallpaperService {
                 service.transition_pending,
             )
         };
-        if !Lock::read().active() {
+        if game_mode {
+            Self::pause_video();
+        } else if !Lock::read().active() {
             video::select(displayed.as_deref());
         }
-        let frame = displayed.as_deref().and_then(video::frame);
+        let frame = if game_mode {
+            None
+        } else {
+            displayed.as_deref().and_then(video::frame)
+        };
         let display_path = if frame.is_some() {
             None
         } else {

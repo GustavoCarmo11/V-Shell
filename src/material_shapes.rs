@@ -14,7 +14,8 @@ use std::{
     sync::OnceLock,
 };
 
-use amane::{Animation, Blend, Canvas, Color, Easing, Path, Shape};
+use crate::motion::Animation;
+use amane::{Blend, Canvas, Color, Easing, Path, Shape};
 
 const COOKIE4_START: [f32; 2] = [0.918609930, 0.621309279];
 const COOKIE6_START: [f32; 2] = [0.770333088, 0.850117729];
@@ -385,7 +386,12 @@ fn loading_indicator_at(bounds: f32, fill: Color) -> Canvas {
     const SHAPE_MS: u128 = 650;
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let shapes = loading_outlines();
-    let elapsed = EPOCH.get_or_init(Instant::now).elapsed().as_millis();
+    let animated = crate::motion::animations_enabled();
+    let elapsed = if animated {
+        EPOCH.get_or_init(Instant::now).elapsed().as_millis()
+    } else {
+        0
+    };
     let phase = (elapsed % (SHAPE_MS * shapes.len() as u128)) as f32 / SHAPE_MS as f32;
     let from = phase as usize;
     let to = (from + 1) % shapes.len();
@@ -406,7 +412,9 @@ fn loading_indicator_at(bounds: f32, fill: Color) -> Canvas {
             path.line_to(px, py)
         };
     }
-    amane::request_frame();
+    if animated {
+        amane::request_frame();
+    }
     Canvas::new()
         .width(bounds)
         .height(bounds)

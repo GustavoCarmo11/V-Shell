@@ -6,26 +6,33 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Audio, Blend, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle,
+    Audio, Blend, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle, ScrollArea,
     Service, Stack, Text, TextInput, Widget, request_frame,
 };
 
 use crate::material::component;
 use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
+use crate::motion::Animation;
 use crate::motion::{Motion, PanelId, Spring, SpringConfig};
 use crate::rail_battery::RailBattery;
 use crate::rail_popout::{
-    CONTENT_FADE, Geometry, SECTION_RESIZE, TRAVEL, TRIGGER_LEAVE_GRACE, smoothstep,
+    CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, TRIGGER_LEAVE_GRACE, smoothstep,
 };
 use crate::theme::ThemeColors;
 
+mod audio_devices;
+mod connections;
 mod wifi_scan;
+
+use audio_devices::{AudioDevice, AudioDevices, Direction};
+use connections::{Connections, Feedback};
 
 const POPOUT_WIDTH: f32 = 320.0;
 const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
 const BLUETOOTH_DEVICE_LIMIT: usize = 7;
 const BLUETOOTH_OFF_HEIGHT: f32 = 148.0;
+const AUDIO_DEVICE_ROWS: usize = 4;
 const SLIDER_WIDTH: f32 = POPOUT_WIDTH - 2.0 * material_space::LG;
 const SLIDER_TRAVEL: f32 = SLIDER_WIDTH - component::SLIDER_HANDLE_WIDTH;
 const VOLUME_CONTROL: &str = "output-volume";
@@ -44,6 +51,7 @@ struct SelectionState {
     changed_at: Instant,
     target_height: f32,
     size_motion: Spring,
+    exit_fade: ExitFade,
 }
 
 impl Default for SelectionState {
@@ -55,6 +63,7 @@ impl Default for SelectionState {
             changed_at: now,
             target_height: 0.0,
             size_motion: Spring::new(0.0, SpringConfig::panel_resize()),
+            exit_fade: ExitFade::default(),
         }
     }
 }
@@ -62,8 +71,6 @@ impl Default for SelectionState {
 static SELECTION: OnceLock<Mutex<SelectionState>> = OnceLock::new();
 static WIFI_SELECTION: OnceLock<Mutex<String>> = OnceLock::new();
 static STATUS_TRIGGER_HOVERED: AtomicBool = AtomicBool::new(false);
-static AUDIO_DEVICES: OnceLock<Mutex<AudioDevices>> = OnceLock::new();
-static AUDIO_DEVICES_WORKER: AtomicBool = AtomicBool::new(false);
 static CONTROL_MOTIONS: OnceLock<Mutex<HashMap<&'static str, ControlMotion>>> = OnceLock::new();
 static CONTROL_SPRINGS: OnceLock<Mutex<HashMap<&'static str, Spring>>> = OnceLock::new();
 
@@ -71,107 +78,6 @@ struct ControlMotion {
     animation: Animation<f32>,
     target: f32,
     pending_since: Option<Instant>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct AudioDevice {
-    name: String,
-    description: String,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct AudioDevices {
-    outputs: Vec<AudioDevice>,
-    inputs: Vec<AudioDevice>,
-    default_output: String,
-    default_input: String,
-}
-
-fn audio_devices() -> AudioDevices {
-    if !AUDIO_DEVICES_WORKER.swap(true, Ordering::AcqRel) {
-        thread::spawn(|| {
-            loop {
-                let popup_visible = Motion::progress(PanelId::QuickSettings) > 0.001;
-                if active_section() != StatusSection::Audio
-                    || (!STATUS_TRIGGER_HOVERED.load(Ordering::Relaxed) && !popup_visible)
-                {
-                    thread::sleep(Duration::from_millis(500));
-                    continue;
-                }
-                let next = read_audio_devices();
-                let devices = AUDIO_DEVICES.get_or_init(|| Mutex::new(AudioDevices::default()));
-                let changed = {
-                    let mut current = devices.lock().unwrap_or_else(|error| error.into_inner());
-                    if *current == next {
-                        false
-                    } else {
-                        *current = next;
-                        true
-                    }
-                };
-                if changed {
-                    request_frame();
-                }
-                thread::sleep(Duration::from_secs(2));
-            }
-        });
-    }
-
-    AUDIO_DEVICES
-        .get_or_init(|| Mutex::new(AudioDevices::default()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-}
-
-fn read_audio_devices() -> AudioDevices {
-    fn list(kind: &str) -> Vec<AudioDevice> {
-        let Ok(output) = Command::new("pactl")
-            .args(["-f", "json", "list", kind])
-            .output()
-        else {
-            return Vec::new();
-        };
-        if !output.status.success() {
-            return Vec::new();
-        }
-        serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .ok()
-            .and_then(|value| value.as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|device| {
-                let name = device.get("name")?.as_str()?.to_owned();
-                if kind == "sources" && name.ends_with(".monitor") {
-                    return None;
-                }
-                let description = device
-                    .get("description")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or(&name)
-                    .to_owned();
-                Some(AudioDevice { name, description })
-            })
-            .collect()
-    }
-
-    fn default(kind: &str) -> String {
-        Command::new("pactl")
-            .arg(format!("get-default-{kind}"))
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .unwrap_or_default()
-    }
-
-    AudioDevices {
-        outputs: list("sinks"),
-        inputs: list("sources"),
-        default_output: default("sink"),
-        default_input: default("source"),
-    }
 }
 
 fn selection() -> &'static Mutex<SelectionState> {
@@ -187,6 +93,16 @@ pub fn active_section() -> StatusSection {
 
 pub fn clear_wifi_focus() {
     TextInput::clear_focus(WIFI_PASSWORD_ID);
+}
+
+fn clear_wifi_password_prompt() {
+    if let Some(selection) = WIFI_SELECTION.get() {
+        selection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
+    clear_wifi_focus();
 }
 
 fn control_motion_value(key: &'static str, actual: f32) -> f32 {
@@ -345,6 +261,11 @@ pub fn status_popout(
     bottom_frame: f32,
 ) -> StatusPopout {
     let motion = Motion::sample(PanelId::QuickSettings, TRAVEL);
+    let content_opacity = selection()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .exit_fade
+        .opacity(motion);
     if motion.settled && !motion.is_open {
         return StatusPopout {
             widget: Rectangle::new().width(width).height(height),
@@ -356,10 +277,14 @@ pub fn status_popout(
     let bluetooth = Bluetooth::read();
     let battery = RailBattery::snapshot();
     let audio = Audio::read();
-    let audio_devices = if active_section() == StatusSection::Audio
-        || AUDIO_DEVICES_WORKER.load(Ordering::Acquire)
-    {
-        audio_devices()
+    let audio_visible = {
+        let state = selection()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        [state.current, state.previous].contains(&StatusSection::Audio)
+    };
+    let audio_devices = if audio_visible {
+        AudioDevices::read().clone()
     } else {
         AudioDevices::default()
     };
@@ -388,9 +313,11 @@ pub fn status_popout(
         }
         let size_sample = state.size_motion.sample();
 
-        let fade = smoothstep(
-            (state.changed_at.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32()).clamp(0.0, 1.0),
-        );
+        let fade = if crate::motion::animations_enabled() {
+            smoothstep(state.changed_at.elapsed().as_secs_f32() / CONTENT_FADE.as_secs_f32())
+        } else {
+            1.0
+        };
         if fade < 1.0 || !size_sample.settled {
             request_frame();
         }
@@ -450,6 +377,7 @@ pub fn status_popout(
     let panel = Rectangle::new()
         .width(POPOUT_WIDTH)
         .height(panel_height)
+        .opacity(content_opacity)
         .align_child(Center, Center)
         .child(content);
     let surface_y = (height - panel_height - bottom_frame).max(16.0);
@@ -516,7 +444,8 @@ fn section_height(
                 + devices * (material::component::LIST_ITEM_COMPACT + material_space::SM)
         }
         StatusSection::Audio => {
-            let devices = audio.outputs.len().min(4) + audio.inputs.len().min(4);
+            let devices = audio.outputs.len().min(AUDIO_DEVICE_ROWS)
+                + audio.inputs.len().min(AUDIO_DEVICE_ROWS);
             (222.0 + devices as f32 * material::component::LIST_ITEM_COMPACT).clamp(252.0, 552.0)
         }
     }
@@ -700,18 +629,34 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
         material::type_size::TITLE_LARGE,
     ))];
     let wifi_enabled = network.wifi_enabled();
+    let connections = Connections::read();
+    let attempt = connections.wifi().filter(|_| wifi_enabled);
+    let busy = attempt.is_some_and(|(_, feedback)| feedback.pending());
     children.push(Box::new(toggle_row(
         "wifi-enabled",
         "Ativado",
         wifi_enabled,
         theme,
-        Network::set_wifi,
+        |enabled| {
+            if !enabled {
+                clear_wifi_password_prompt();
+            }
+            Network::set_wifi(enabled);
+        },
     )));
-    children.push(Box::new(label(
-        format!("{} rede(s) disponível(is)", network.access_points().len()),
-        theme.muted,
-        12.0,
-    )));
+    let (availability, color) = match attempt {
+        Some((ssid, Feedback::Connecting)) => (format!("Conectando a {ssid}…"), theme.accent),
+        Some((ssid, Feedback::Unconfirmed)) => {
+            (format!("Conexão não confirmada · {ssid}"), theme.error)
+        }
+        _ => (
+            format!("{} rede(s) disponível(is)", network.access_points().len()),
+            theme.muted,
+        ),
+    };
+    children.push(Box::new(
+        label(availability, color, material::type_size::BODY_SMALL).elide(),
+    ));
     if network.access_points().is_empty() && wifi_enabled {
         children.push(Box::new(label(
             "Nenhuma rede encontrada. Atualize a busca.",
@@ -724,16 +669,25 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
         let saved = point.saved();
         let secured = point.secured();
         let connected = point.active();
+        let feedback = attempt
+            .filter(|(target, _)| *target == ssid)
+            .map_or(Feedback::Idle, |(_, feedback)| feedback);
         let selected_ssid = ssid.clone();
         children.push(Box::new(wifi_network_row(
             &ssid,
             point.strength(),
             secured,
             connected,
+            feedback,
             theme,
             move || {
+                if !active || !wifi_enabled || connected || busy {
+                    return;
+                }
                 if saved || !secured {
-                    Network::connect(&selected_ssid, None);
+                    if connections::connect_wifi(&selected_ssid, None) {
+                        clear_wifi_password_prompt();
+                    }
                 } else {
                     *WIFI_SELECTION
                         .get_or_init(|| Mutex::new(String::new()))
@@ -764,8 +718,8 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .clone();
-                if !ssid.is_empty() {
-                    Network::connect(&ssid, Some(&password));
+                if !ssid.is_empty() && connections::connect_wifi(&ssid, Some(&password)) {
+                    clear_wifi_password_prompt();
                 }
             });
         children.push(Box::new(
@@ -818,6 +772,7 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
         )));
     }
     let devices = bluetooth.devices();
+    let connections = Connections::read();
     let availability = if !powered {
         "Bluetooth desativado".to_owned()
     } else if devices.is_empty() {
@@ -836,14 +791,15 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
     {
         let path = device.path().to_owned();
         let connected = device.connected();
-        let paired = device.paired();
         let name = device.name().to_owned();
-        let description = if connected {
-            "Conectado"
-        } else if paired {
-            "Emparelhado"
-        } else {
-            "Disponível"
+        let feedback = connections.bluetooth(&path);
+        let description = match feedback {
+            Feedback::Connecting => "Conectando…",
+            Feedback::Disconnecting => "Desconectando…",
+            Feedback::Unconfirmed => "Operação não confirmada",
+            Feedback::Idle if connected => "Conectado",
+            Feedback::Idle if device.paired() => "Emparelhado",
+            Feedback::Idle => "Disponível",
         };
         children.push(Box::new(device_row(
             format!("bluetooth:{path}"),
@@ -855,16 +811,9 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
             &name,
             description,
             connected,
+            feedback,
             theme,
-            move || {
-                if connected {
-                    Bluetooth::disconnect(&path);
-                } else if paired {
-                    Bluetooth::connect(&path);
-                } else {
-                    Bluetooth::pair(&path);
-                }
-            },
+            move || connections::toggle_bluetooth(&path),
         )));
     }
     let justification = if powered {
@@ -887,16 +836,12 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
             theme.muted,
             12.0,
         )));
-    }
-    for device in devices.outputs.iter().take(4) {
-        let selected = device.name == devices.default_output;
-        let name = device.name.clone();
-        children.push(Box::new(audio_device_row(
-            format!("sink:{}", device.name),
-            &device.description,
-            selected,
+    } else {
+        children.push(Box::new(audio_device_list(
+            &devices.outputs,
+            &devices.default_output,
+            Direction::Output,
             theme,
-            move || set_audio_device("sink", &name),
         )));
     }
 
@@ -911,16 +856,12 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
             theme.muted,
             12.0,
         )));
-    }
-    for device in devices.inputs.iter().take(4) {
-        let selected = device.name == devices.default_input;
-        let name = device.name.clone();
-        children.push(Box::new(audio_device_row(
-            format!("source:{}", device.name),
-            &device.description,
-            selected,
+    } else {
+        children.push(Box::new(audio_device_list(
+            &devices.inputs,
+            &devices.default_input,
+            Direction::Input,
             theme,
-            move || set_audio_device("source", &name),
         )));
     }
 
@@ -941,26 +882,42 @@ fn audio_content(theme: ThemeColors, audio: &Audio, devices: &AudioDevices) -> R
     card_content(children, theme)
 }
 
-fn set_audio_device(kind: &'static str, name: &str) {
-    let device = name.to_owned();
-    thread::spawn(move || {
-        let succeeded = Command::new("pactl")
-            .arg(format!("set-default-{kind}"))
-            .arg(&device)
-            .status()
-            .is_ok_and(|status| status.success());
-        if succeeded {
-            if let Some(devices) = AUDIO_DEVICES.get() {
-                let mut devices = devices.lock().unwrap_or_else(|error| error.into_inner());
-                if kind == "sink" {
-                    devices.default_output = device;
-                } else {
-                    devices.default_input = device;
-                }
-            }
-            request_frame();
-        }
-    });
+fn audio_device_list(
+    devices: &[AudioDevice],
+    default: &str,
+    direction: Direction,
+    theme: ThemeColors,
+) -> ScrollArea {
+    let rows = devices
+        .iter()
+        .map(|device| {
+            let name = device.name.clone();
+            Box::new(audio_device_row(
+                format!("{}:{name}", direction.kind()),
+                &device.description,
+                device.name == default,
+                theme,
+                move || AudioDevices::select(direction, name.clone()),
+            )) as Box<dyn Widget>
+        })
+        .collect();
+    let scroll_id = match direction {
+        Direction::Output => "rail-audio-output-devices",
+        Direction::Input => "rail-audio-input-devices",
+    };
+    let list_height = |rows: usize| {
+        rows as f32 * component::LIST_ITEM_COMPACT
+            + rows.saturating_sub(1) as f32 * material_space::SM
+    };
+    ScrollArea::new(
+        scroll_id,
+        Column::new(rows)
+            .width(Parent)
+            .height(list_height(devices.len()))
+            .gap(material_space::SM),
+    )
+    .width(Parent)
+    .height(list_height(devices.len().min(AUDIO_DEVICE_ROWS)))
 }
 
 fn audio_device_row(
@@ -1114,6 +1071,7 @@ fn wifi_network_row(
     strength: u8,
     secured: bool,
     connected: bool,
+    feedback: Feedback,
     theme: ThemeColors,
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
@@ -1142,12 +1100,13 @@ fn wifi_network_row(
             .color(foreground)
             .elide(),
     ));
-    row.push(Box::new(selection_icons(
+    row.push(connection_indicator(
+        feedback,
         material::icon::LINK,
         material::icon::CHECK,
         progress,
         theme,
-    )));
+    ));
 
     let row = Rectangle::new()
         .width(Parent)
@@ -1176,6 +1135,7 @@ fn device_row(
     title: &str,
     detail: &str,
     connected: bool,
+    feedback: Feedback,
     theme: ThemeColors,
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
@@ -1207,12 +1167,13 @@ fn device_row(
                     .align(amane::Start)
                     .justify(Center),
                 ),
-                Box::new(selection_icons(
+                connection_indicator(
+                    feedback,
                     material::icon::ADD,
                     material::icon::LINK,
                     progress,
                     theme,
-                )),
+                ),
             ])
             .width(Parent)
             .height(Parent)
@@ -1234,6 +1195,31 @@ fn row_layer(theme: ThemeColors) -> StateLayer {
         color: theme.text,
         radius: material_shape::SMALL.into(),
     }
+}
+
+fn connection_indicator(
+    feedback: Feedback,
+    off: &'static str,
+    on: &'static str,
+    progress: f32,
+    theme: ThemeColors,
+) -> Box<dyn Widget> {
+    let size = component::ICON;
+    let slot = Rectangle::new()
+        .width(size)
+        .height(size)
+        .align_child(Center, Center);
+    Box::new(match feedback {
+        Feedback::Connecting | Feedback::Disconnecting => slot.child(
+            crate::material_shapes::compact_loading_indicator(theme.accent),
+        ),
+        Feedback::Unconfirmed => slot.child(material::icon(
+            material::icon::REFRESH,
+            component::ICON_COMPACT,
+            theme.error,
+        )),
+        Feedback::Idle => slot.child(selection_icons(off, on, progress, theme)),
+    })
 }
 
 fn selection_icons(

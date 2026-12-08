@@ -10,6 +10,8 @@ V-Shell is a Rust Wayland shell built with Amane, Vello/WGPU and GLSL. It integr
 
 The status and tray pop-outs use the geometry in `src/rail_popout.rs`. Keep its animated bounds and deformation consistent with the uniforms in `src/main.rs` and `shaders/shell-frame.frag` so the pop-outs remain joined to the shell surface.
 
+The Performance page toggles game mode through `src/game_mode.rs`. Capture the current Hyprland animation, blur and shadow options before changing them, and restore those values when game mode ends. Keep the snapshot scoped to the current Hyprland instance. Use `crate::motion::Animation` and the shared spring for shell transitions so they respect game mode.
+
 `src/notification_popout.rs` displays notifications from Amane's session D-Bus service. Keep the visible height, input region and top-right shape in sync with the shared shader. The notification slides down from the top with easing.
 
 `src/lockscreen.rs` renders per-monitor Wayland session-lock surfaces through Amane's `App::lock`. `src/lockscreen/desktop.rs` captures and blurs each output in memory and falls back to the applied wallpaper. Keep capture time bounded and release images after unlocking. The fork must create the surfaces as soon as the lock is requested. `src/lockscreen/transition.rs` defines the emblem, form and background phases. After PAM succeeds, `Lock::unlock_with_transition` holds the lock until the closing phases end. Keep credentials inside the masked input and PAM submission callback. The `v-shell-lock` IPC action only starts the lock.

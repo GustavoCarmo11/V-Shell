@@ -1,9 +1,10 @@
 use std::fs;
 use std::time::Duration;
 
-use amane::{Animation, Easing, Service};
+use amane::{Easing, Service};
 
 use crate::material;
+use crate::motion::Animation;
 
 pub const ICON_SIZE: f32 = 18.0;
 const ICON_GAP: f32 = material::space::MD;

@@ -42,6 +42,11 @@ pub(super) fn reserve() -> bool {
 }
 
 pub(super) fn start() {
+    if !crate::motion::animations_enabled() {
+        Lock::start();
+        DesktopCapture::write().pending = false;
+        return;
+    }
     let worker = thread::Builder::new().name("v-shell-lock-capture".into());
     if worker.spawn(capture_and_lock).is_err() {
         DesktopCapture::write().pending = false;

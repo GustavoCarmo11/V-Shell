@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use amane::{
-    Animation, Blend, Center, Color, Column, Easing, Full, Image, Key, LayerWindow, Lock, Monitor,
-    Parent, Rectangle, Row, Service, Size, Stack, Start, Text, TextInput, Widget,
+    Blend, Center, Color, Column, Easing, Full, Image, Key, LayerWindow, Lock, Monitor, Parent,
+    Rectangle, Row, Service, Size, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::image_preview;
 use crate::material::{component, icon, motion, shape, space, type_size};
+use crate::motion::Animation;
 use crate::motion::{Motion, PanelId};
 use crate::rail_clock::RailClock;
 use crate::theme::{SurfaceLayer, Theme, ThemeColors};
@@ -60,6 +61,9 @@ impl Presentation {
     }
 
     fn frame(&mut self, capture_pending: bool, exit_progress: Option<f32>) -> transition::Frame {
+        if !crate::motion::animations_enabled() {
+            return transition::opened();
+        }
         if !capture_pending {
             self.backdrop_at.get_or_insert_with(Instant::now);
         }
@@ -81,6 +85,9 @@ impl Presentation {
 }
 
 fn backdrop_image(desktop: Option<Image>, wallpaper: Option<PathBuf>) -> Option<Image> {
+    if !crate::motion::animations_enabled() {
+        return wallpaper.map(Image::cover);
+    }
     desktop.or_else(|| {
         wallpaper.map(|path| {
             Image::cover(path)
@@ -270,7 +277,6 @@ fn password_form(width: f32, theme: ThemeColors, state: FieldState) -> Column {
         .size(type_size::TITLE_LARGE)
         .color(theme.text)
         .password()
-        .animated(theme.accent, motion::EFFECTS_SHORT)
         .focused()
         .on_key(move |key| {
             if key == Key::Escape {
@@ -284,9 +290,18 @@ fn password_form(width: f32, theme: ThemeColors, state: FieldState) -> Column {
         .on_submit(|password| {
             set_has_input(false);
             if !password.is_empty() {
-                Lock::unlock_with_transition(&password, transition::EXIT_DURATION);
+                if crate::motion::animations_enabled() {
+                    Lock::unlock_with_transition(&password, transition::EXIT_DURATION);
+                } else {
+                    Lock::unlock(&password);
+                }
             }
         });
+    let input = if crate::motion::animations_enabled() {
+        input.animated(theme.accent, motion::EFFECTS_SHORT)
+    } else {
+        input
+    };
     let input_height = input.height();
     let input = Stack::new(vec![
         Box::new(
