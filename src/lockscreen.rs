@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use amane::{
     Animation, Blend, Center, Color, Column, Easing, Full, Image, Key, LayerWindow, Lock, Monitor,
-    Parent, Rectangle, Row, Service, Size, Stack, Start, Text, TextInput, Weight, Widget,
+    Parent, Rectangle, Row, Service, Size, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::image_preview;
@@ -287,6 +287,24 @@ fn password_form(width: f32, theme: ThemeColors, state: FieldState) -> Column {
                 Lock::unlock_with_transition(&password, transition::EXIT_DURATION);
             }
         });
+    let input_height = input.height();
+    let input = Stack::new(vec![
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .align_child(Start, Center)
+                .opacity(0.5 * (1.0 - state.emphasis))
+                .child(
+                    Text::new("Senha")
+                        .size(type_size::BODY_LARGE)
+                        .color(theme.text),
+                ),
+        ),
+        Box::new(input),
+    ])
+    .width(Parent)
+    .height(input_height);
 
     let icon = Rectangle::new()
         .width(component::ICON)
@@ -358,11 +376,7 @@ fn password_form(width: f32, theme: ThemeColors, state: FieldState) -> Column {
     } else {
         status
     };
-    let label = Text::new("Senha")
-        .size(type_size::LABEL_LARGE)
-        .weight(Weight::Medium)
-        .color(Color::blend(theme.text, theme.error, state.error));
-    Column::new(vec![Box::new(label), Box::new(field), Box::new(status)])
+    Column::new(vec![Box::new(field), Box::new(status)])
         .width(width)
         .gap(space::XS)
         .align(Start)

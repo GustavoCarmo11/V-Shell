@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use amane::{Center, Column, End, Image, Rectangle, Row, Size, Start, Text, Weight, Widget};
+use amane::{
+    Blend, Center, Color, Column, End, Image, Rectangle, Row, Size, Start, Text, Weight, Widget,
+};
 
 use super::{FieldState, password_form};
 use crate::image_preview;
@@ -79,6 +81,8 @@ fn clock_display(clock: &RailClock, width: f32, scale: f32, theme: ThemeColors) 
     let (hours, minutes) = clock.time.split_once(':').unwrap_or(("--", "--"));
     let hours_size = (type_size::DISPLAY_LARGE * 1.75 * scale).min(width / 3.5);
     let minutes_size = hours_size * 0.58;
+    let date_color = Color::blend(theme.text, theme.secondary, 0.3);
+    let separator_color = Color::blend(theme.outline, theme.accent, 0.35);
     Row::new(vec![
         Box::new(
             Text::new(hours)
@@ -91,7 +95,7 @@ fn clock_display(clock: &RailClock, width: f32, scale: f32, theme: ThemeColors) 
             Rectangle::new()
                 .width(1.0)
                 .height(hours_size * 0.60)
-                .fill(theme.outline),
+                .fill(separator_color),
         ),
         Box::new(
             Column::new(vec![
@@ -100,13 +104,13 @@ fn clock_display(clock: &RailClock, width: f32, scale: f32, theme: ThemeColors) 
                         .font(material::FONT_BODY)
                         .size(minutes_size)
                         .weight(Weight::Medium)
-                        .color(theme.text),
+                        .color(theme.secondary),
                 ),
                 Box::new(
                     Text::new(&clock.day_month)
                         .font(material::FONT_BODY)
                         .size(type_size::LABEL_LARGE)
-                        .color(theme.text),
+                        .color(date_color),
                 ),
             ])
             .align(Start),

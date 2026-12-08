@@ -91,7 +91,9 @@ fn confirm_or_preview() {
         Some(PreviewStatus::Loading) => {}
         Some(PreviewStatus::Failed) | None => {
             let files = WallpaperService::wallpapers();
-            if let Some(path) = files.get(selected_index(&files)) {
+            if let Some(path) = files.get(selected_index(&files))
+                && WallpaperService::current().as_ref() != Some(path)
+            {
                 WallpaperService::request_preview(path);
             }
         }
@@ -150,6 +152,7 @@ pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
     } else {
         carousel(&files, position, active, theme.mode)
     };
+    let candidate = files.get(index).filter(|_| active).map(PathBuf::as_path);
     Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(CONTENT_HEIGHT)
@@ -157,7 +160,7 @@ pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
             Column::new(vec![
                 Box::new(header),
                 Box::new(gallery),
-                Box::new(preview_actions(theme, active)),
+                Box::new(preview_actions(theme, candidate)),
             ])
             .width(Parent)
             .height(Parent)
@@ -165,47 +168,50 @@ pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
         )
 }
 
-fn preview_actions(theme: ThemeColors, active: bool) -> Rectangle {
+fn preview_actions(theme: ThemeColors, candidate: Option<&Path>) -> Rectangle {
     let footer = Rectangle::new().width(Parent).height(ACTION_HEIGHT);
-    let Some(status) = WallpaperService::preview_status().filter(|_| active) else {
+    let Some(path) = candidate else {
         return footer;
     };
-    let (message, button, glyph) = match status {
-        PreviewStatus::Loading => ("Preparando prévia…", "", material::icon::WALLPAPER),
-        PreviewStatus::Ready => ("Prévia", "Aplicar wallpaper", material::icon::CHECK),
-        PreviewStatus::Failed => (
-            "Não foi possível carregar a prévia",
-            "Tentar novamente",
-            material::icon::REFRESH,
-        ),
-        PreviewStatus::SaveFailed => (
-            "Não foi possível salvar o wallpaper",
-            "Tentar novamente",
-            material::icon::REFRESH,
-        ),
+    let applied = WallpaperService::current().as_deref() == Some(path);
+    let status = WallpaperService::preview_status();
+    if status == Some(PreviewStatus::Loading) {
+        return footer.align_child(End, Center).child(
+            crate::material_shapes::compact_loading_indicator(theme.accent),
+        );
+    }
+    let error = match status {
+        Some(PreviewStatus::Failed) => Some("Não foi possível carregar o wallpaper"),
+        Some(PreviewStatus::SaveFailed) => Some("Não foi possível salvar o wallpaper"),
+        _ => None,
     };
-    let label = Text::new(message)
-        .size(material_type::BODY_MEDIUM)
-        .color(theme.muted);
-    let mut actions: Vec<Box<dyn Widget>> = vec![Box::new(label)];
-    if status == PreviewStatus::Loading {
-        actions.push(Box::new(crate::material_shapes::compact_loading_indicator(
-            theme.accent,
-        )));
+    let (label, glyph) = if applied {
+        ("Selecionado", material::icon::CHECK)
+    } else if error.is_some() {
+        ("Tentar novamente", material::icon::REFRESH)
     } else {
+        ("Selecionar", material::icon::WALLPAPER)
+    };
+    let mut actions: Vec<Box<dyn Widget>> = Vec::new();
+    if let Some(message) = error {
         actions.push(Box::new(
-            Rectangle::new()
-                .width(168.0)
-                .height(ACTION_HEIGHT)
-                .child(interaction::filled_button(
-                    "wallpaper-apply",
-                    button,
-                    glyph,
-                    theme,
-                    confirm_or_preview,
-                )),
+            Text::new(message)
+                .size(material_type::BODY_MEDIUM)
+                .color(theme.error),
         ));
     }
+    actions.push(Box::new(
+        Rectangle::new().width(168.0).height(ACTION_HEIGHT).child(
+            interaction::filled_toggle_button(
+                "wallpaper-apply",
+                label,
+                glyph,
+                applied,
+                theme,
+                confirm_or_preview,
+            ),
+        ),
+    ));
     footer.align_child(End, Center).child(
         Row::new(actions)
             .height(Parent)

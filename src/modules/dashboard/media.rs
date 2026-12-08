@@ -31,14 +31,14 @@ const SPECTRUM_INNER_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const SPECTRUM_BAR_WIDTH: f32 = 6.0;
 const SPECTRUM_OUTER_RADIUS: f32 = (COVER_SIZE - SPECTRUM_BAR_WIDTH) * 0.5 - material_space::XS;
 const SPECTRUM_MIN_LENGTH: f32 = 1.0;
-const PLAYER_WIDTH: f32 = 368.0;
-const MIN_LYRICS_WIDTH: f32 = 504.0;
-const MAX_LYRICS_WIDTH: f32 = 650.0;
+const PLAYER_WIDTH: f32 = 452.0;
+const MIN_LYRICS_WIDTH: f32 = 480.0;
+const MAX_LYRICS_WIDTH: f32 = 626.0;
 const COLUMN_GAP: f32 = material_space::LG;
 pub(super) const CONTENT_HEIGHT: f32 = 528.0;
-const EMPTY_WIDTH: f32 = 864.0;
-const EMPTY_HEIGHT: f32 = 448.0;
-const EMPTY_EMBLEM_SIZE: f32 = 96.0;
+const EMPTY_WIDTH: f32 = 832.0;
+const EMPTY_HEIGHT: f32 = 424.0;
+const EMPTY_EMBLEM_SIZE: f32 = 88.0;
 const DETAILS_HEIGHT: f32 =
     CONTENT_HEIGHT - COVER_SIZE - 2.0 * material_space::LG - material_space::SM;
 const LYRICS_HEADER_HEIGHT: f32 = 32.0;
@@ -478,7 +478,7 @@ fn no_player_view(theme: ThemeColors, navigation_width: f32) -> Rectangle {
                 .align_child(Center, Center)
                 .child(material_icon(
                     material::icon::ALBUM,
-                    2.0 * material::component::ICON,
+                    material::component::ICON_LARGE + material_space::XS,
                     theme.on_secondary_container,
                 )),
         ),
@@ -489,17 +489,17 @@ fn no_player_view(theme: ThemeColors, navigation_width: f32) -> Rectangle {
         Box::new(emblem),
         Box::new(
             Text::new("Nenhum player ativo")
-                .size(material_type::HEADLINE_MEDIUM)
+                .size(material_type::HEADLINE_SMALL)
                 .color(theme.text),
         ),
         Box::new(
             Text::new("Abra um player compatível com MPRIS.")
-                .size(material_type::BODY_LARGE)
+                .size(material_type::BODY_MEDIUM)
                 .color(theme.muted),
         ),
     ])
     .width(Parent)
-    .gap(material_space::LG)
+    .gap(material_space::MD)
     .align(Center);
     Rectangle::new()
         .width(Parent)

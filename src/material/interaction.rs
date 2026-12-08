@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Button, Center, Color, Easing, Parent, Pointer, Radius, Rectangle, Row, Stack, Text,
+    Animation, Blend, Button, Center, Color, Easing, Parent, Pointer, Radius, Rectangle, Row,
+    Stack, Text,
 };
 
 use super::{component, icon, motion, shape, space, type_size};
@@ -21,6 +22,7 @@ struct Interaction {
     pressed: Option<Animation<f32>>,
     press_springs: Option<PressSprings>,
     selected: Option<Animation<f32>>,
+    selected_shape: Option<Animation<f32>>,
     last_used: Instant,
 }
 
@@ -56,6 +58,7 @@ fn update<T>(key: &str, f: impl FnOnce(&mut Interaction) -> T) -> T {
         pressed: None,
         press_springs: None,
         selected: None,
+        selected_shape: None,
         last_used: Instant::now(),
     });
     state.last_used = Instant::now();
@@ -63,14 +66,27 @@ fn update<T>(key: &str, f: impl FnOnce(&mut Interaction) -> T) -> T {
 }
 
 pub fn selection(key: &str, selected: bool) -> f32 {
-    let target = if selected { 1.0 } else { 0.0 };
     update(key, |state| {
-        let animation = state
-            .selected
-            .get_or_insert_with(|| Animation::new(target).duration(motion::EFFECTS_FAST));
-        animation.to(target);
-        animation.value()
+        selection_progress(
+            &mut state.selected,
+            selected,
+            motion::EFFECTS_FAST,
+            Easing::Out,
+        )
     })
+}
+
+fn selection_progress(
+    animation: &mut Option<Animation<f32>>,
+    selected: bool,
+    duration: Duration,
+    easing: Easing,
+) -> f32 {
+    let target = if selected { 1.0 } else { 0.0 };
+    let animation =
+        animation.get_or_insert_with(|| Animation::new(target).duration(duration).easing(easing));
+    animation.to(target);
+    animation.value()
 }
 
 pub fn opacity(key: &str) -> f32 {
@@ -230,28 +246,14 @@ pub fn filled_button(
     theme: ThemeColors,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
-    let button = Rectangle::new()
-        .width(Parent)
-        .height(component::BUTTON_HEIGHT)
-        .radius(shape::FULL)
-        .fill(theme.active_surface)
-        .align_child(Center, Center)
-        .child(
-            Row::new(vec![
-                Box::new(icon(glyph, component::ICON, theme.active_text)),
-                Box::new(
-                    Text::new(title.to_owned())
-                        .size(type_size::BODY_MEDIUM)
-                        .color(theme.active_text),
-                ),
-            ])
-            .height(Parent)
-            .gap(space::SM)
-            .align(Center)
-            .justify(Center),
-        );
     action(
-        button,
+        button_content(
+            title,
+            glyph,
+            theme.active_surface,
+            theme.active_text,
+            shape::FULL.into(),
+        ),
         component::BUTTON_HEIGHT,
         key.to_owned(),
         StateLayer {
@@ -260,4 +262,77 @@ pub fn filled_button(
         },
         on_click,
     )
+}
+
+pub fn filled_toggle_button(
+    key: &str,
+    title: &str,
+    glyph: &'static str,
+    selected: bool,
+    theme: ThemeColors,
+    on_click: impl Fn() + 'static,
+) -> Rectangle {
+    let (color_progress, shape_progress) = update(key, |state| {
+        (
+            selection_progress(
+                &mut state.selected,
+                selected,
+                motion::EFFECTS_FAST,
+                Easing::Out,
+            ),
+            selection_progress(
+                &mut state.selected_shape,
+                selected,
+                motion::SPATIAL_DEFAULT,
+                Easing::InOut,
+            ),
+        )
+    });
+    let radius = f32::blend(
+        component::BUTTON_HEIGHT * 0.5,
+        shape::MEDIUM,
+        shape_progress,
+    )
+    .into();
+    let fill = Color::blend(theme.workspace_group_surface, theme.accent, color_progress);
+    let foreground = Color::blend(theme.muted, theme.on_accent, color_progress);
+    action(
+        button_content(title, glyph, fill, foreground, radius),
+        component::BUTTON_HEIGHT,
+        key.to_owned(),
+        StateLayer {
+            color: foreground,
+            radius,
+        },
+        on_click,
+    )
+}
+
+fn button_content(
+    title: &str,
+    glyph: &'static str,
+    fill: Color,
+    foreground: Color,
+    radius: Radius,
+) -> Rectangle {
+    Rectangle::new()
+        .width(Parent)
+        .height(component::BUTTON_HEIGHT)
+        .radius(radius)
+        .fill(fill)
+        .align_child(Center, Center)
+        .child(
+            Row::new(vec![
+                Box::new(icon(glyph, component::ICON, foreground)),
+                Box::new(
+                    Text::new(title)
+                        .size(type_size::LABEL_LARGE)
+                        .color(foreground),
+                ),
+            ])
+            .height(Parent)
+            .gap(space::SM)
+            .align(Center)
+            .justify(Center),
+        )
 }

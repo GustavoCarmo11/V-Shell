@@ -42,6 +42,7 @@ pub struct ThemeColors {
     layer_surface: Color,
     pub workspace_group_surface: Color,
     pub workspace_occupied_surface: Color,
+    pub workspace_active_surface: Color,
     pub active_surface: Color,
     pub secondary_container: Color,
     pub on_secondary_container: Color,
@@ -52,6 +53,7 @@ pub struct ThemeColors {
     // General content
     pub accent: Color,
     pub on_accent: Color,
+    pub secondary: Color,
     pub outline: Color,
     pub error: Color,
     pub text: Color,
@@ -79,6 +81,7 @@ pub struct Theme {
     layer_surface: Animation<Color>,
     workspace_group_surface: Animation<Color>,
     workspace_occupied_surface: Animation<Color>,
+    workspace_active_surface: Animation<Color>,
     active_surface: Animation<Color>,
     secondary_container: Animation<Color>,
     on_secondary_container: Animation<Color>,
@@ -89,6 +92,7 @@ pub struct Theme {
     // General content
     accent: Animation<Color>,
     on_accent: Animation<Color>,
+    secondary: Animation<Color>,
     outline: Animation<Color>,
     error: Animation<Color>,
     text: Animation<Color>,
@@ -182,8 +186,14 @@ impl ThemeColors {
             fallback.layer_surface,
             255,
         );
+        let active_surface = palette_color(
+            contents,
+            &key("primary_container"),
+            fallback.active_surface,
+            255,
+        );
 
-        Self {
+        let mut colors = Self {
             mode,
             bar_surface,
 
@@ -213,12 +223,8 @@ impl ThemeColors {
                 255,
             ),
 
-            active_surface: palette_color(
-                contents,
-                &key("primary_container"),
-                fallback.active_surface,
-                255,
-            ),
+            workspace_active_surface: active_surface,
+            active_surface,
 
             secondary_container: palette_color(
                 contents,
@@ -253,6 +259,7 @@ impl ThemeColors {
 
             accent: palette_color(contents, &key("primary"), fallback.accent, 255),
             on_accent: palette_color(contents, &key("on_primary"), fallback.on_accent, 255),
+            secondary: palette_color(contents, &key("secondary"), fallback.secondary, 255),
             outline: palette_color(contents, &key("outline"), fallback.outline, 255),
             error: palette_color(contents, &key("error"), fallback.error, 255),
 
@@ -261,7 +268,33 @@ impl ThemeColors {
             muted: palette_color(contents, &key("on_surface_variant"), fallback.muted, 255),
 
             divider: palette_color(contents, &key("outline_variant"), fallback.divider, 255),
+        };
+        if mode == ThemeMode::Light {
+            colors.boost_workspace_pill_contrast();
         }
+        colors
+    }
+
+    fn boost_workspace_pill_contrast(&mut self) {
+        // Account for both translucent layers over a dark window behind the rail.
+        let rail = self.surface(SurfaceLayer::Shell);
+        let below_capsule = Color::blend(Color::BLACK, rail, f32::from(rail.alpha()) / 255.0);
+        let capsule = self.surface(SurfaceLayer::Workspaces);
+        let background = Color::blend(below_capsule, capsule, f32::from(capsule.alpha()) / 255.0);
+        let background_tone = surface_tone(background);
+
+        self.workspace_occupied_surface = darken_to_tone(
+            self.workspace_occupied_surface,
+            self.outline,
+            self.text,
+            background_tone - 60.0,
+        );
+        self.workspace_active_surface = darken_to_tone(
+            self.workspace_active_surface,
+            self.accent,
+            self.text,
+            (background_tone - 100.0).min(surface_tone(self.workspace_occupied_surface) - 32.0),
+        );
     }
 
     // --------------------------------------------------
@@ -278,6 +311,7 @@ impl ThemeColors {
                 layer_surface: Color::rgb(49, 50, 68),
                 workspace_group_surface: Color::rgb(49, 50, 68),
                 workspace_occupied_surface: Color::rgb(85, 88, 106),
+                workspace_active_surface: Color::rgb(69, 71, 90),
                 active_surface: Color::rgb(69, 71, 90),
                 secondary_container: Color::rgb(66, 72, 92),
                 on_secondary_container: Color::rgb(222, 226, 247),
@@ -286,6 +320,7 @@ impl ThemeColors {
 
                 accent: Color::rgb(137, 180, 250),
                 on_accent: Color::rgb(12, 48, 91),
+                secondary: Color::rgb(188, 199, 224),
                 outline: Color::rgb(145, 152, 175),
                 error: Color::rgb(242, 184, 181),
                 text: Color::rgb(205, 214, 244),
@@ -301,6 +336,7 @@ impl ThemeColors {
                 layer_surface: Color::rgb(220, 224, 232),
                 workspace_group_surface: Color::rgb(220, 224, 232),
                 workspace_occupied_surface: Color::rgb(192, 196, 210),
+                workspace_active_surface: Color::rgb(204, 208, 218),
                 active_surface: Color::rgb(204, 208, 218),
                 secondary_container: Color::rgb(217, 225, 250),
                 on_secondary_container: Color::rgb(25, 33, 51),
@@ -309,6 +345,7 @@ impl ThemeColors {
 
                 accent: Color::rgb(30, 102, 245),
                 on_accent: Color::WHITE,
+                secondary: Color::rgb(84, 95, 120),
                 outline: Color::rgb(114, 117, 138),
                 error: Color::rgb(179, 38, 30),
                 text: Color::rgb(76, 79, 105),
@@ -324,6 +361,25 @@ fn surface_tone(color: Color) -> f32 {
     0.2126 * f32::from(color.red())
         + 0.7152 * f32::from(color.green())
         + 0.0722 * f32::from(color.blue())
+}
+
+fn darken_to_tone(fill: Color, tint: Color, fallback: Color, limit: f32) -> Color {
+    let tone = surface_tone(fill);
+    let target = if surface_tone(tint) <= limit {
+        tint
+    } else {
+        fallback
+    };
+    let target_tone = surface_tone(target);
+    if tone > limit && tone > target_tone {
+        Color::blend(
+            fill,
+            target,
+            ((tone - limit) / (tone - target_tone)).min(1.0),
+        )
+    } else {
+        fill
+    }
 }
 
 fn distinguish_layer(layer: Color, shell: Color, on_surface: Color) -> Color {
@@ -364,6 +420,7 @@ impl Theme {
             layer_surface: theme.layer_surface.value(),
             workspace_group_surface: theme.workspace_group_surface.value(),
             workspace_occupied_surface: theme.workspace_occupied_surface.value(),
+            workspace_active_surface: theme.workspace_active_surface.value(),
             active_surface: theme.active_surface.value(),
             secondary_container: theme.secondary_container.value(),
             on_secondary_container: theme.on_secondary_container.value(),
@@ -372,6 +429,7 @@ impl Theme {
 
             accent: theme.accent.value(),
             on_accent: theme.on_accent.value(),
+            secondary: theme.secondary.value(),
             outline: theme.outline.value(),
             error: theme.error.value(),
             text: theme.text.value(),
@@ -398,6 +456,11 @@ impl Theme {
             colors.workspace_occupied_surface,
             duration,
         );
+        retarget_color(
+            &mut self.workspace_active_surface,
+            colors.workspace_active_surface,
+            duration,
+        );
 
         retarget_color(&mut self.active_surface, colors.active_surface, duration);
         retarget_color(
@@ -415,6 +478,7 @@ impl Theme {
 
         retarget_color(&mut self.accent, colors.accent, duration);
         retarget_color(&mut self.on_accent, colors.on_accent, duration);
+        retarget_color(&mut self.secondary, colors.secondary, duration);
         retarget_color(&mut self.outline, colors.outline, duration);
         retarget_color(&mut self.error, colors.error, duration);
 
@@ -510,6 +574,7 @@ impl Service for Theme {
             layer_surface: animated_color(colors.layer_surface),
             workspace_group_surface: animated_color(colors.workspace_group_surface),
             workspace_occupied_surface: animated_color(colors.workspace_occupied_surface),
+            workspace_active_surface: animated_color(colors.workspace_active_surface),
             active_surface: animated_color(colors.active_surface),
             secondary_container: animated_color(colors.secondary_container),
             on_secondary_container: animated_color(colors.on_secondary_container),
@@ -518,6 +583,7 @@ impl Service for Theme {
 
             accent: animated_color(colors.accent),
             on_accent: animated_color(colors.on_accent),
+            secondary: animated_color(colors.secondary),
             outline: animated_color(colors.outline),
             error: animated_color(colors.error),
             text: animated_color(colors.text),
@@ -586,6 +652,46 @@ fn parse_hex(value: &str, alpha: u8) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_color_follows_the_wallpaper_palette_in_both_modes() {
+        let palette = "dark.secondary=#bfc7df\nlight.secondary=#535e77";
+        for (mode, expected) in [
+            (ThemeMode::Dark, Color::rgb(191, 199, 223)),
+            (ThemeMode::Light, Color::rgb(83, 94, 119)),
+        ] {
+            assert_eq!(ThemeColors::from_palette(mode, palette).secondary, expected);
+            assert_eq!(
+                ThemeColors::from_palette(mode, "").secondary,
+                ThemeColors::fallback(mode).secondary,
+            );
+        }
+    }
+
+    #[test]
+    fn light_workspace_pills_keep_distinct_tones_on_a_pale_capsule() {
+        let palette = "light.surface_container_lowest=#ffffff\n\
+            light.surface_container_high=#f1f1f1\n\
+            light.surface_container_highest=#e6e6e6\n\
+            light.primary_container=#e9e9e9\n\
+            light.primary=#606060\n\
+            light.outline=#848484\n\
+            light.on_surface=#202020";
+        let theme = ThemeColors::from_palette(ThemeMode::Light, palette);
+        let capsule = theme.surface(SurfaceLayer::Workspaces);
+        let rail = theme.surface(SurfaceLayer::Shell);
+        let background = Color::blend(
+            Color::blend(Color::BLACK, rail, f32::from(rail.alpha()) / 255.0),
+            capsule,
+            f32::from(capsule.alpha()) / 255.0,
+        );
+        let occupied = surface_tone(theme.workspace_occupied_surface);
+        let active = surface_tone(theme.workspace_active_surface);
+        assert!(surface_tone(background) - occupied >= 59.0);
+        assert!(surface_tone(background) - active >= 99.0);
+        assert!(occupied - active >= 31.0);
+        assert_eq!(theme.active_surface, Color::rgb(233, 233, 233));
+    }
 
     #[test]
     fn translucent_layers_keep_a_tonal_step_for_low_contrast_palettes() {

@@ -1028,7 +1028,7 @@ fn workspace_button(workspace: &Workspace, theme: ThemeColors, active_progress: 
                 .width(width)
                 .height(indicator_height)
                 .radius(radius)
-                .fill(theme.active_surface)
+                .fill(theme.workspace_active_surface)
                 .opacity(active_opacity)
                 .translate(x, y),
         ));
