@@ -585,7 +585,8 @@ fn cache_is_valid(original: &Path) -> bool {
 }
 
 fn current_palette(contents: &str) -> bool {
-    contents.lines().next() == Some(PALETTE_VERSION)
+    // Version 5 added edge metadata while keeping the same color extraction.
+    matches!(contents.lines().next(), Some(PALETTE_VERSION | "version=5"))
 }
 
 // --------------------------------------------------
@@ -777,6 +778,15 @@ fn supported_image(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_palettes_with_or_without_edge_metadata_are_current() {
+        assert!(current_palette("version=4\nsource=#000000\n"));
+        assert!(current_palette(
+            "version=5\nwhite_edges=true\nsource=#000000\n"
+        ));
+        assert!(!current_palette("version=3\n"));
+    }
 
     fn with_wallpaper(path: &Path) -> WallpaperService {
         WallpaperService {

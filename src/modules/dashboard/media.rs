@@ -35,9 +35,10 @@ const PLAYER_WIDTH: f32 = 368.0;
 const MIN_LYRICS_WIDTH: f32 = 504.0;
 const MAX_LYRICS_WIDTH: f32 = 650.0;
 const COLUMN_GAP: f32 = material_space::LG;
-const CONTENT_HEIGHT: f32 = 528.0;
-const EMPTY_WIDTH: f32 = 752.0;
-const EMPTY_HEIGHT: f32 = 376.0;
+pub(super) const CONTENT_HEIGHT: f32 = 528.0;
+const EMPTY_WIDTH: f32 = 864.0;
+const EMPTY_HEIGHT: f32 = 448.0;
+const EMPTY_EMBLEM_SIZE: f32 = 96.0;
 const DETAILS_HEIGHT: f32 =
     CONTENT_HEIGHT - COVER_SIZE - 2.0 * material_space::LG - material_space::SM;
 const LYRICS_HEADER_HEIGHT: f32 = 32.0;
@@ -266,8 +267,7 @@ pub(super) fn content_size(available_width: f32) -> (f32, f32) {
             CONTENT_HEIGHT,
         )
     } else {
-        // Keep the empty state compact.
-        (EMPTY_WIDTH, EMPTY_HEIGHT)
+        (EMPTY_WIDTH.min(available_width.max(1.0)), EMPTY_HEIGHT)
     }
 }
 
@@ -467,7 +467,7 @@ pub(super) fn view(
 fn no_player_view(theme: ThemeColors, navigation_width: f32) -> Rectangle {
     let emblem = Stack::new(vec![
         Box::new(crate::material_shapes::cookie_canvas(
-            72.0,
+            EMPTY_EMBLEM_SIZE,
             6,
             theme.secondary_container,
         )),
@@ -478,28 +478,28 @@ fn no_player_view(theme: ThemeColors, navigation_width: f32) -> Rectangle {
                 .align_child(Center, Center)
                 .child(material_icon(
                     material::icon::ALBUM,
-                    material::component::ICON_LARGE,
+                    2.0 * material::component::ICON,
                     theme.on_secondary_container,
                 )),
         ),
     ])
-    .width(72.0)
-    .height(72.0);
+    .width(EMPTY_EMBLEM_SIZE)
+    .height(EMPTY_EMBLEM_SIZE);
     let message = Column::new(vec![
         Box::new(emblem),
         Box::new(
             Text::new("Nenhum player ativo")
-                .size(material_type::TITLE_LARGE)
+                .size(material_type::HEADLINE_MEDIUM)
                 .color(theme.text),
         ),
         Box::new(
             Text::new("Abra um player compatível com MPRIS.")
-                .size(material_type::BODY_MEDIUM)
+                .size(material_type::BODY_LARGE)
                 .color(theme.muted),
         ),
     ])
     .width(Parent)
-    .gap(material_space::MD)
+    .gap(material_space::LG)
     .align(Center);
     Rectangle::new()
         .width(Parent)

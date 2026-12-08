@@ -218,10 +218,14 @@ void main() {
     vec2 gradient = vec2(dFdx(shapeDistance), dFdy(shapeDistance));
     float halfPixel = max(0.5 * length(gradient), 0.0001);
     float coverage = 1.0 - smoothstep(0.0, halfPixel, shapeDistance);
-    const float shadowSpread = 8.0;
-    const float shadowOpacity = 0.32;
+    // Approximate the edge profile of Caelestia's MultiEffect at blurMax 15.
+    const float shadowRadius = 15.0;
+    const float shadowHalfOpacityDistance = 2.0;
+    const float shadowOpacity = 0.24;
     const vec3 shadowColor = vec3(0.0);
-    float shadow = 1.0 - smoothstep(0.0, shadowSpread, shapeDistance);
+    float shadowDistance = max(shapeDistance, 0.0);
+    float shadow = exp2(-shadowDistance / shadowHalfOpacityDistance)
+        * (1.0 - smoothstep(12.0, shadowRadius, shadowDistance));
     float fillAlpha = surface.a * coverage;
     float shadowAlpha = shadowOpacity * shadow * (1.0 - coverage);
     float alpha = fillAlpha + shadowAlpha;

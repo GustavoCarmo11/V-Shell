@@ -107,6 +107,15 @@ impl DashboardTab {
         }
     }
 
+    fn content_size(self, available_width: f32) -> (f32, f32) {
+        match self {
+            Self::Dash => dash::content_size(),
+            Self::Media => media::content_size(available_width),
+            Self::Performance => performance::content_size(available_width),
+            Self::Wallpapers => wallpapers::content_size(),
+        }
+    }
+
     fn view(self, theme: ThemeColors, focused: bool, available_width: f32) -> Rectangle {
         match self {
             Self::Dash => dash::view(theme),
@@ -154,14 +163,8 @@ fn available_content_width(panel_width: f32) -> f32 {
 }
 
 pub fn dashboard_dimensions(available_panel_width: f32) -> DashboardDimensions {
-    let (content_width, content_height) = match selected_tab() {
-        DashboardTab::Dash => dash::content_size(),
-        DashboardTab::Media => media::content_size(available_content_width(available_panel_width)),
-        DashboardTab::Performance => {
-            performance::content_size(available_content_width(available_panel_width))
-        }
-        DashboardTab::Wallpapers => wallpapers::content_size(),
-    };
+    let (content_width, content_height) =
+        selected_tab().content_size(available_content_width(available_panel_width));
 
     let panel_width = content_width + NAVIGATION_SLOT + PANEL_PADDING * 2.0;
     let panel_height = content_height.max(NAVIGATION_HEIGHT) + PANEL_PADDING * 2.0;
@@ -232,7 +235,7 @@ pub fn dashboard_key(key: Key, available_panel_width: f32) {
     }
 }
 
-/// At most two adjacent pages intersect the clipped viewport. During overshoot
+/// At most two adjacent pages can intersect the clipped viewport. During overshoot
 /// leave a small margin at the destination instead of flashing the next page.
 fn visible_pages(selected: DashboardTab) -> Vec<(DashboardTab, f32)> {
     let state = DashboardTabState::read();
@@ -248,6 +251,19 @@ fn visible_pages(selected: DashboardTab) -> Vec<(DashboardTab, f32)> {
         }
     }
     vec![(selected, 0.0)]
+}
+
+fn page_travel(available_width: f32) -> f32 {
+    dash::content_size()
+        .1
+        .max(media::CONTENT_HEIGHT)
+        .max(performance::content_size(available_width).1)
+        .max(wallpapers::content_size().1)
+        .max(NAVIGATION_HEIGHT)
+}
+
+fn page_top(offset: f32, travel: f32, viewport_height: f32, page_height: f32) -> f32 {
+    (viewport_height - page_height) * 0.5 + offset * travel
 }
 
 /// Dashboard pages with a compact, vertically centered session selector.
@@ -279,25 +295,27 @@ pub fn dashboard_panel(
         .any(|(tab, _)| *tab == DashboardTab::Performance);
     if performance_visible {
         PERFORMANCE_TAB_VISITED.store(true, Ordering::Relaxed);
+        performance::set_enabled(true);
     } else if PERFORMANCE_TAB_VISITED.load(Ordering::Relaxed) {
         performance::set_enabled(false);
     }
 
+    // Slide each page at its own size while the shared viewport resizes around it.
+    let travel = page_travel(available_width);
     let layers = pages
         .into_iter()
-        .map(|(tab, offset)| {
+        .filter_map(|(tab, offset)| {
+            let (page_width, page_height) = tab.content_size(available_width);
+            let top = page_top(offset, travel, content_height, page_height);
+            if top >= content_height || top + page_height <= 0.0 {
+                return None;
+            }
             let page = Rectangle::new()
-                .width(Parent)
-                .height(Parent)
-                .clip()
-                .translate(0.0, offset * content_height);
-            let page = if tab == DashboardTab::Media {
-                page.align_child(Center, Center)
-            } else {
-                page
-            };
-            Box::new(page.child(tab.view(theme, tab == selected, available_width)))
-                as Box<dyn Widget>
+                .width(page_width)
+                .height(page_height)
+                .translate((content_width - page_width) * 0.5, top)
+                .child(tab.view(theme, tab == selected, available_width));
+            Some(Box::new(page) as Box<dyn Widget>)
         })
         .collect();
     let content = Rectangle::new()
@@ -352,6 +370,28 @@ pub fn dashboard_panel(
                 .align(Center)
                 .justify(amane::Start),
         )
+}
+
+#[cfg(test)]
+#[test]
+fn dashboard_slide_keeps_adjacent_pages_apart_during_resize() {
+    let available_width = 1024.0;
+    let travel = page_travel(available_width);
+    let outgoing_height = performance::content_size(available_width).1;
+    let incoming_height = media::CONTENT_HEIGHT;
+
+    for (viewport_height, offset) in [
+        (outgoing_height, -0.25),
+        ((outgoing_height + incoming_height) * 0.5, -0.5),
+        (incoming_height, -0.75),
+    ] {
+        let outgoing_top = page_top(offset, travel, viewport_height, outgoing_height);
+        let incoming_top = page_top(offset + 1.0, travel, viewport_height, incoming_height);
+        let center_distance =
+            incoming_top + incoming_height * 0.5 - outgoing_top - outgoing_height * 0.5;
+        assert!((center_distance - travel).abs() < 0.001);
+        assert!(outgoing_top + outgoing_height <= incoming_top);
+    }
 }
 
 fn tab_button(
