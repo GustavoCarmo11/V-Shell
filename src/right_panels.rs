@@ -105,12 +105,12 @@ impl PowerAction {
     }
 }
 const SLIDER_WIDTH: f32 = 30.0;
-const SLIDER_HEIGHT: f32 = 140.0;
+const SLIDER_HEIGHT: f32 = 148.0;
 const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
-const CONTROL_VALUE_HOLD: Duration = Duration::from_secs(1);
-const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(2800);
+const CONTROL_VALUE_HOLD: Duration = Duration::from_millis(1500);
+const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(3300);
 const CONTROL_ICON_GAP: Duration = Duration::from_millis(80);
 const CONTROL_INDICATOR_FADE: Duration = material::motion::EFFECTS_DEFAULT;
 

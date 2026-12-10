@@ -3,6 +3,7 @@ mod layout;
 mod transition;
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -26,6 +27,7 @@ const WALLPAPER_BLUR: u32 = 12;
 
 thread_local! {
     static PRESENTATION: RefCell<Option<Presentation>> = const { RefCell::new(None) };
+    static COVERED_OUTPUTS: RefCell<HashSet<String>> = RefCell::default();
 }
 
 struct Presentation {
@@ -130,10 +132,22 @@ pub fn start() {
     Motion::close(PanelId::PowerMenu);
     TextInput::set_text(PASSWORD_FIELD, "");
     PRESENTATION.with_borrow_mut(|presentation| *presentation = None);
+    COVERED_OUTPUTS.with_borrow_mut(HashSet::clear);
     desktop::start();
 }
 
 pub fn view(monitor: &Monitor) -> LayerWindow {
+    // Present an opaque, image-free frame as soon as each surface is configured.
+    // The wallpaper, screenshot and form can then use the normal transitions.
+    let (width, height) = amane::window_size();
+    if width <= 0.0 || height <= 0.0 {
+        return solid_cover();
+    }
+    if COVERED_OUTPUTS.with_borrow_mut(|outputs| outputs.insert(monitor.name.clone())) {
+        amane::request_frame();
+        return solid_cover();
+    }
+
     WallpaperService::pause_video();
     let theme = Theme::snapshot();
     let clock = RailClock::snapshot();
@@ -177,7 +191,12 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         )
     });
 
-    let background = backdrop_view(backdrop_image(desktop_image, wallpaper), frame.backdrop);
+    let image = if frame.backdrop > 0.0 {
+        backdrop_image(desktop_image, wallpaper)
+    } else {
+        None
+    };
+    let background = backdrop_view(image, frame.backdrop);
 
     let layout = LockLayout::new(monitor.width as f32, monitor.height as f32);
     let width = layout.width;
@@ -248,6 +267,13 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             .width(Parent)
             .height(Parent),
     )
+}
+
+fn solid_cover() -> LayerWindow {
+    LayerWindow::new()
+        .width(Full)
+        .height(Full)
+        .child(backdrop_view(None, 0.0))
 }
 
 fn fit_line(text: Text, width: f32) -> Text {
