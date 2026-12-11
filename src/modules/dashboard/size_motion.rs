@@ -142,7 +142,7 @@ pub fn set_target(output: &str, width: f32, height: f32) {
     }
 }
 
-pub fn sample(output: &str) -> (f32, f32) {
+pub fn sample(output: &str) -> (f32, f32, bool) {
     let state = DashboardSizeService::read();
     let inner = state
         .inner
@@ -150,13 +150,13 @@ pub fn sample(output: &str) -> (f32, f32) {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let Some(dimensions) = inner.get(output) else {
-        return (0.0, 0.0);
+        return (0.0, 0.0, true);
     };
 
     let width = dimensions.width.sample();
     let height = dimensions.height.sample();
     let settled = width.settled && height.settled;
-    let result = (width.position, height.position);
+    let result = (width.position, height.position, settled);
 
     drop(inner);
     drop(state);

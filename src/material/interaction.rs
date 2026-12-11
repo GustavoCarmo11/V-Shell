@@ -243,6 +243,7 @@ pub fn filled_button(
     key: &str,
     title: &str,
     glyph: &'static str,
+    text_size: f32,
     theme: ThemeColors,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
@@ -253,6 +254,7 @@ pub fn filled_button(
             theme.active_surface,
             theme.active_text,
             shape::FULL.into(),
+            text_size,
         ),
         component::BUTTON_HEIGHT,
         key.to_owned(),
@@ -297,7 +299,14 @@ pub fn filled_toggle_button(
     let fill = Color::blend(theme.workspace_group_surface, theme.accent, color_progress);
     let foreground = Color::blend(theme.muted, theme.on_accent, color_progress);
     action(
-        button_content(title, glyph, fill, foreground, radius),
+        button_content(
+            title,
+            glyph,
+            fill,
+            foreground,
+            radius,
+            type_size::LABEL_LARGE,
+        ),
         component::BUTTON_HEIGHT,
         key.to_owned(),
         StateLayer {
@@ -314,6 +323,7 @@ fn button_content(
     fill: Color,
     foreground: Color,
     radius: Radius,
+    text_size: f32,
 ) -> Rectangle {
     Rectangle::new()
         .width(Parent)
@@ -324,11 +334,7 @@ fn button_content(
         .child(
             Row::new(vec![
                 Box::new(icon(glyph, component::ICON, foreground)),
-                Box::new(
-                    Text::new(title)
-                        .size(type_size::LABEL_LARGE)
-                        .color(foreground),
-                ),
+                Box::new(Text::new(title).size(text_size).color(foreground)),
             ])
             .height(Parent)
             .gap(space::SM)

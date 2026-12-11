@@ -292,7 +292,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         dashboard_target.panel_width,
         dashboard_target.panel_height,
     );
-    let (panel_width, panel_height) = dashboard_size_sample(&monitor.name);
+    let (panel_width, panel_height, size_settled) = dashboard_size_sample(&monitor.name);
     let travel_y = panel_height + DASHBOARD_TOP;
     let motion = DrawerState::sample(travel_y);
 
@@ -566,6 +566,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             dashboard_panel(
                 theme,
                 motion_progress > 0.0,
+                motion.settled && size_settled,
                 panel_width,
                 panel_height,
                 dashboard_available_width,

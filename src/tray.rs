@@ -414,7 +414,7 @@ fn action_row(
     let foreground = if enabled { theme.text } else { theme.muted };
     let mut row: Vec<Box<dyn Widget>> = vec![Box::new(
         Text::new(label.replace(['\n', '\r'], " "))
-            .size(type_size::BODY_MEDIUM)
+            .size(type_size::BODY_MEDIUM + type_size::POPOUT_INCREMENT)
             .color(foreground)
             .elide(),
     )];
@@ -495,7 +495,7 @@ pub fn popout(
         Motion::close(PanelId::Tray);
     }
     let interactive = motion.is_open && !blocked && item_present;
-    let width = 304.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
+    let width = 320.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
     let screen_height = monitor.height as f32;
     let incoming = menu_content(&menu, theme, interactive);
     let frame = crate::BORDER_SIZE;

@@ -7,6 +7,7 @@ mod visualizer;
 mod wallpapers;
 
 use std::{
+    ops::Range,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -116,7 +117,13 @@ impl DashboardTab {
         }
     }
 
-    fn view(self, theme: ThemeColors, focused: bool, available_width: f32) -> Rectangle {
+    fn view(
+        self,
+        theme: ThemeColors,
+        focused: bool,
+        available_width: f32,
+        visible_rows: Range<f32>,
+    ) -> Rectangle {
         match self {
             Self::Dash => dash::view(theme),
             Self::Media => {
@@ -127,7 +134,7 @@ impl DashboardTab {
                 };
                 media::view(theme, focus, NAVIGATION_SLOT, available_width)
             }
-            Self::Performance => performance::view(theme, available_width),
+            Self::Performance => performance::view(theme, available_width, visible_rows),
             Self::Wallpapers => wallpapers::view(theme, focused),
         }
     }
@@ -237,7 +244,7 @@ pub fn dashboard_key(key: Key, available_panel_width: f32) {
 
 /// At most two adjacent pages can intersect the clipped viewport. During overshoot
 /// leave a small margin at the destination instead of flashing the next page.
-fn visible_pages(selected: DashboardTab) -> Vec<(DashboardTab, f32)> {
+fn visible_pages(selected: DashboardTab) -> (Vec<(DashboardTab, f32)>, bool) {
     let state = DashboardTabState::read();
     if let Some(slide) = &state.slide {
         let sample = slide.position.sample();
@@ -245,12 +252,13 @@ fn visible_pages(selected: DashboardTab) -> Vec<(DashboardTab, f32)> {
             request_frame();
             let first = (sample.position.floor() as i32).clamp(slide.first, slide.last);
             let last = (sample.position.ceil() as i32).clamp(slide.first, slide.last);
-            return (first..=last)
+            let pages = (first..=last)
                 .map(|slot| (tab_at(slot), slot as f32 - sample.position))
                 .collect();
+            return (pages, false);
         }
     }
-    vec![(selected, 0.0)]
+    (vec![(selected, 0.0)], true)
 }
 
 fn page_travel(available_width: f32) -> f32 {
@@ -270,6 +278,7 @@ fn page_top(offset: f32, travel: f32, viewport_height: f32, page_height: f32) ->
 pub fn dashboard_panel(
     theme: ThemeColors,
     visible: bool,
+    panel_settled: bool,
     animated_panel_width: f32,
     animated_panel_height: f32,
     available_panel_width: f32,
@@ -278,10 +287,10 @@ pub fn dashboard_panel(
     let content_width = available_content_width(animated_panel_width);
     let available_width = available_content_width(available_panel_width);
     let content_height = animated_panel_height - PANEL_PADDING * 2.0;
-    let pages = if visible {
+    let (pages, page_settled) = if visible {
         visible_pages(selected)
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
     let media_visible = pages.iter().any(|(tab, _)| *tab == DashboardTab::Media);
     if media_visible {
@@ -295,9 +304,15 @@ pub fn dashboard_panel(
         .any(|(tab, _)| *tab == DashboardTab::Performance);
     if performance_visible {
         PERFORMANCE_TAB_VISITED.store(true, Ordering::Relaxed);
-        performance::set_enabled(true);
+        performance::set_visibility(true, panel_settled && page_settled);
     } else if PERFORMANCE_TAB_VISITED.load(Ordering::Relaxed) {
-        performance::set_enabled(false);
+        performance::set_visibility(false, false);
+    }
+
+    if !visible {
+        return Rectangle::new()
+            .width(animated_panel_width)
+            .height(animated_panel_height);
     }
 
     // Slide each page at its own size while the shared viewport resizes around it.
@@ -307,14 +322,15 @@ pub fn dashboard_panel(
         .filter_map(|(tab, offset)| {
             let (page_width, page_height) = tab.content_size(available_width);
             let top = page_top(offset, travel, content_height, page_height);
-            if top >= content_height || top + page_height <= 0.0 {
+            let visible_rows = (-top).max(0.0)..(content_height - top).min(page_height);
+            if visible_rows.is_empty() {
                 return None;
             }
             let page = Rectangle::new()
                 .width(page_width)
                 .height(page_height)
                 .translate((content_width - page_width) * 0.5, top)
-                .child(tab.view(theme, tab == selected, available_width));
+                .child(tab.view(theme, tab == selected, available_width, visible_rows));
             Some(Box::new(page) as Box<dyn Widget>)
         })
         .collect();

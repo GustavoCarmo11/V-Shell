@@ -10,9 +10,9 @@ use amane::{
     ScrollArea, Service, Stack, Text, TextInput, Widget, request_frame,
 };
 
-use crate::material::component;
 use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
+use crate::material::{component, type_size};
 use crate::motion::{Motion, PanelId, Spring, SpringConfig};
 use crate::rail_battery::RailBattery;
 use crate::rail_popout::{
@@ -27,7 +27,7 @@ mod wifi_scan;
 use audio_devices::{AudioDevice, AudioDevices, Direction};
 use connections::{Connections, Feedback};
 
-const POPOUT_WIDTH: f32 = 320.0;
+const POPOUT_WIDTH: f32 = 336.0;
 const WIFI_PASSWORD_ID: &str = "rail-wifi-password";
 const BLUETOOTH_DEVICE_LIMIT: usize = 7;
 const BLUETOOTH_OFF_HEIGHT: f32 = 148.0;
@@ -440,9 +440,16 @@ fn section_height(
                 + devices * (material::component::LIST_ITEM_COMPACT + material_space::SM)
         }
         StatusSection::Audio => {
-            let devices = audio.outputs.len().min(AUDIO_DEVICE_ROWS)
-                + audio.inputs.len().min(AUDIO_DEVICE_ROWS);
-            (222.0 + devices as f32 * material::component::LIST_ITEM_COMPACT).clamp(252.0, 552.0)
+            let list_height = |count: usize| {
+                audio_device_list_height(count.min(AUDIO_DEVICE_ROWS)).max(component::ICON_COMPACT)
+            };
+            (2.0 * material_space::LG
+                + 3.0 * component::ICON
+                + 5.0 * material_space::SM
+                + component::SLIDER_CONTROL_HEIGHT
+                + list_height(audio.outputs.len())
+                + list_height(audio.inputs.len()))
+            .max(252.0)
         }
     }
 }
@@ -704,7 +711,7 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
     {
         let password_input = TextInput::new(WIFI_PASSWORD_ID)
             .width(Parent)
-            .size(material::type_size::BODY_MEDIUM)
+            .size(type_size::BODY_MEDIUM + type_size::POPOUT_INCREMENT)
             .color(theme.text)
             .placeholder("Digite a senha e pressione Enter")
             .password()
@@ -901,19 +908,21 @@ fn audio_device_list(
         Direction::Output => "rail-audio-output-devices",
         Direction::Input => "rail-audio-input-devices",
     };
-    let list_height = |rows: usize| {
-        rows as f32 * component::LIST_ITEM_COMPACT
-            + rows.saturating_sub(1) as f32 * material_space::SM
-    };
     ScrollArea::new(
         scroll_id,
         Column::new(rows)
             .width(Parent)
-            .height(list_height(devices.len()))
+            .height(audio_device_list_height(devices.len()))
             .gap(material_space::SM),
     )
     .width(Parent)
-    .height(list_height(devices.len().min(AUDIO_DEVICE_ROWS)))
+    .height(audio_device_list_height(
+        devices.len().min(AUDIO_DEVICE_ROWS),
+    ))
+}
+
+fn audio_device_list_height(rows: usize) -> f32 {
+    rows as f32 * component::LIST_ITEM_COMPACT + rows.saturating_sub(1) as f32 * material_space::SM
 }
 
 fn audio_device_row(
@@ -924,27 +933,27 @@ fn audio_device_row(
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
     let selection = interaction::selection(&key, selected);
-    let radio = Stack::new(vec![
-        Box::new(material::icon(
-            material::icon::RADIO_UNCHECKED,
-            22.0,
-            theme.muted,
-        )),
-        Box::new(
+    let ring = Rectangle::new()
+        .width(component::RADIO_DIAMETER)
+        .height(component::RADIO_DIAMETER)
+        .radius(material_shape::FULL)
+        .border(
+            component::RADIO_OUTLINE,
+            Color::blend(theme.muted, theme.accent, selection),
+        )
+        .align_child(Center, Center);
+    let radio = if selected {
+        ring.child(
             Rectangle::new()
-                .width(Parent)
-                .height(Parent)
-                .opacity(selection)
-                .align_child(Center, Center)
-                .child(material::icon(
-                    material::icon::RADIO_CHECKED,
-                    22.0,
-                    theme.accent,
-                )),
-        ),
-    ])
-    .width(22.0)
-    .height(22.0);
+                .width(component::RADIO_MARK_DIAMETER)
+                .height(component::RADIO_MARK_DIAMETER)
+                .radius(material_shape::FULL)
+                .fill(theme.accent)
+                .opacity(selection),
+        )
+    } else {
+        ring
+    };
     let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
@@ -953,10 +962,12 @@ fn audio_device_row(
             amane::Row::new(vec![
                 Box::new(radio),
                 Box::new(
-                    Text::new(title.to_owned())
-                        .size(material::type_size::BODY_MEDIUM)
-                        .color(Color::blend(theme.text, theme.accent, selection))
-                        .elide(),
+                    label(
+                        title,
+                        Color::blend(theme.text, theme.accent, selection),
+                        type_size::BODY_MEDIUM,
+                    )
+                    .elide(),
                 ),
             ])
             .width(Parent)
@@ -1091,10 +1102,7 @@ fn wifi_network_row(
         )));
     }
     row.push(Box::new(
-        Text::new(ssid.to_owned())
-            .size(material::type_size::BODY_MEDIUM)
-            .color(foreground)
-            .elide(),
+        label(ssid, foreground, type_size::BODY_MEDIUM).elide(),
     ));
     row.push(connection_indicator(
         feedback,
@@ -1146,16 +1154,14 @@ fn device_row(
                 Box::new(
                     Column::new(vec![
                         Box::new(
-                            Text::new(title.to_owned())
-                                .size(material::type_size::BODY_MEDIUM)
-                                .color(Color::blend(theme.text, theme.accent, progress))
-                                .elide(),
+                            label(
+                                title,
+                                Color::blend(theme.text, theme.accent, progress),
+                                type_size::BODY_MEDIUM,
+                            )
+                            .elide(),
                         ),
-                        Box::new(
-                            Text::new(detail.to_owned())
-                                .size(material::type_size::LABEL_SMALL)
-                                .color(theme.muted),
-                        ),
+                        Box::new(label(detail, theme.muted, type_size::LABEL_SMALL)),
                     ])
                     .width(Parent)
                     .height(Parent)
@@ -1307,11 +1313,7 @@ fn toggle_row(
         .align_child(amane::Start, Center)
         .child(
             amane::Row::new(vec![
-                Box::new(
-                    Text::new(title.to_owned())
-                        .size(material::type_size::BODY_MEDIUM)
-                        .color(theme.text),
-                ),
+                Box::new(label(title, theme.text, type_size::BODY_MEDIUM)),
                 Box::new(track),
             ])
             .width(Parent)
@@ -1353,5 +1355,7 @@ fn card_content_with_justify(
 }
 
 fn label(title: impl Into<String>, color: Color, size: f32) -> Text {
-    Text::new(title).size(size).color(color)
+    Text::new(title)
+        .size(size + type_size::POPOUT_INCREMENT)
+        .color(color)
 }

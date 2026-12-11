@@ -75,7 +75,6 @@ pub mod icon {
     pub const NOTIFICATIONS: &str = "\u{e7f4}";
     pub const CLOSE: &str = "\u{e5cd}";
     pub const CHECK: &str = "\u{e5ca}";
-    pub const RADIO_CHECKED: &str = "\u{e837}";
     pub const RADIO_UNCHECKED: &str = "\u{e836}";
     pub const SIGNAL_WIFI: &str = "\u{e1e1}";
     pub const ADD: &str = "\u{e145}";
@@ -126,6 +125,7 @@ pub mod type_size {
     pub const LABEL_LARGE: f32 = 14.0;
     pub const LABEL_SMALL: f32 = 11.0;
     pub const LABEL_MEDIUM: f32 = 12.0;
+    pub const POPOUT_INCREMENT: f32 = 1.0;
     /// Larger changing numerals use tabular digits where supported by the font.
     pub const METRIC: f32 = 36.0;
     pub const CLOCK: f32 = 48.0;
@@ -140,6 +140,9 @@ pub mod component {
     pub const ICON_LARGE: f32 = 40.0;
     pub const BUTTON_HEIGHT: f32 = 40.0;
     pub const LIST_ITEM_COMPACT: f32 = 40.0;
+    pub const RADIO_DIAMETER: f32 = 20.0;
+    pub const RADIO_OUTLINE: f32 = 2.0;
+    pub const RADIO_MARK_DIAMETER: f32 = 10.0;
     pub const SWITCH_TRACK_WIDTH: f32 = 52.0;
     pub const SWITCH_TRACK_HEIGHT: f32 = 32.0;
     pub const SWITCH_THUMB: f32 = 24.0;

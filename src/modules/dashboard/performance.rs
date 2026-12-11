@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -31,6 +32,9 @@ const TEMPERATURE_BADGE: f32 = 96.0;
 const CPU_CONTROLS_WIDTH: f32 = 132.0;
 const TRAFFIC_SAMPLES: usize = 45;
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(1);
+const TEMPERATURE_INTERVAL: Duration = Duration::from_secs(3);
+const DISK_INTERVAL: Duration = Duration::from_secs(15);
+const TRAFFIC_STROKE: f32 = 2.0;
 const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
 const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
 const PREFERRED_SCALE: f32 = 1.10;
@@ -42,6 +46,7 @@ thread_local! {
 #[derive(Default, Clone, PartialEq, Eq)]
 struct HardwareStats {
     enabled: bool,
+    settled: bool,
     sampled: bool,
     traffic: VecDeque<[u64; 2]>,
     traffic_updated_at: Option<Instant>,
@@ -56,11 +61,12 @@ impl Service for HardwareStats {
 
     fn listen() {
         let mut previous = None;
-        let mut next_hardware = Instant::now();
+        let mut next_temperature = Instant::now();
+        let mut next_disk = Instant::now();
         loop {
             if !Self::read().enabled {
                 previous = None;
-                next_hardware = Instant::now();
+                next_temperature = Instant::now();
                 thread::sleep(Duration::from_millis(250));
                 continue;
             }
@@ -79,17 +85,27 @@ impl Service for HardwareStats {
                         current.traffic.pop_front();
                     }
                     current.traffic.push_back(rates);
-                    current.traffic_updated_at = Some(Instant::now());
+                    current.traffic_updated_at = current.settled.then(Instant::now);
                 }
             }
-            if now >= next_hardware {
-                next_hardware = now + Duration::from_secs(3);
+            if now >= next_temperature {
+                next_temperature = now + TEMPERATURE_INTERVAL;
                 let temperature = read_temperature();
+                let update = Self::read().temperature != temperature;
+                if update {
+                    Self::write().temperature = temperature;
+                }
+            }
+            if now >= next_disk && Self::read().settled {
+                next_disk = now + DISK_INTERVAL;
                 let disk_usage = read_disk_usage();
-                let mut current = Self::write();
-                if current.enabled {
+                let update = {
+                    let current = Self::read();
+                    !current.sampled || current.disk_usage != disk_usage
+                };
+                if update {
+                    let mut current = Self::write();
                     current.sampled = true;
-                    current.temperature = temperature;
                     current.disk_usage = disk_usage;
                 }
             }
@@ -98,14 +114,20 @@ impl Service for HardwareStats {
     }
 }
 
-pub(super) fn set_enabled(enabled: bool) {
-    let current = HardwareStats::read().enabled;
-    if current != enabled {
+pub(super) fn set_visibility(enabled: bool, settled: bool) {
+    let changed = {
+        let current = HardwareStats::read();
+        current.enabled != enabled || current.settled != settled
+    };
+    if changed {
         let mut state = HardwareStats::write();
         state.enabled = enabled;
+        state.settled = settled;
+        if !settled {
+            state.traffic_updated_at = None;
+        }
         if !enabled {
             state.traffic.clear();
-            state.traffic_updated_at = None;
         }
     }
 }
@@ -119,23 +141,32 @@ pub(super) fn content_size(available_width: f32) -> (f32, f32) {
     (CONTENT_WIDTH * scale, CONTENT_HEIGHT * scale)
 }
 
-pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
-    let cpu = Cpu::read().percent();
-    let memory = {
-        let memory = Memory::read();
-        (memory.percent(), memory.used_kib(), memory.total_kib())
+pub(super) fn view(
+    theme: ThemeColors,
+    available_width: f32,
+    visible_rows: Range<f32>,
+) -> Rectangle {
+    let scale = layout_scale(available_width);
+    let hardware = HardwareStats::read().clone();
+    let top_visible = visible_rows.start < HERO_HEIGHT * scale;
+    let bottom_visible = visible_rows.end > (HERO_HEIGHT + ROW_GAP) * scale;
+    let main_top = if top_visible {
+        hero_cards(hardware.temperature, theme)
+    } else {
+        Rectangle::new().width(MAIN_WIDTH).height(HERO_HEIGHT)
     };
-    let network = {
-        let network = Network::read();
-        let name = if !network.connected() {
-            "Desconectado".to_owned()
-        } else if network.ssid().is_empty() {
-            "Conectado".to_owned()
-        } else {
-            network.ssid().to_owned()
-        };
-        name
+    let main_bottom = if bottom_visible {
+        metric_cards(&hardware, theme)
+    } else {
+        Rectangle::new().width(MAIN_WIDTH).height(METRIC_HEIGHT)
     };
+    let main_column = Column::new(vec![Box::new(main_top), Box::new(main_bottom)])
+        .width(MAIN_WIDTH)
+        .height(CONTENT_HEIGHT)
+        .gap(ROW_GAP)
+        .align(Start)
+        .justify(Start);
+
     let battery = {
         let battery = Battery::read();
         (
@@ -145,65 +176,10 @@ pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
             battery.full(),
         )
     };
-    let hardware = HardwareStats::read().clone();
-
-    let cpu_value = format!("{}%", cpu);
-    let cpu_detail = "Utilização total do processador".to_owned();
-    let ram_value = format!("{}%", memory.0);
-    let ram_detail = format!(
-        "{} / {} GiB",
-        format_gib(memory.1.saturating_mul(1024)),
-        format_gib(memory.2.saturating_mul(1024))
-    );
-    let cpu_card = hero_card(
-        material::icon::CPU,
-        "CPU",
-        &cpu_value,
-        &cpu_detail,
-        (cpu as f32 / 100.0).clamp(0.0, 1.0),
-        Some(cpu_controls(hardware.temperature, theme)),
-        theme,
-    );
-    let memory_card = hero_card(
-        material::icon::MEMORY,
-        "Memória",
-        &ram_value,
-        &ram_detail,
-        (memory.0 as f32 / 100.0).clamp(0.0, 1.0),
-        None,
-        theme,
-    );
-
-    let main_top = Row::new(vec![Box::new(cpu_card), Box::new(memory_card)])
-        .width(MAIN_WIDTH)
-        .height(HERO_HEIGHT)
-        .gap(material_space::MD)
-        .align(Start)
-        .justify(Start);
-
-    let main_bottom = Row::new(vec![
-        Box::new(network_card(&network, &hardware, theme)),
-        Box::new(disk_card(&hardware, theme)),
-    ])
-    .width(MAIN_WIDTH)
-    .height(METRIC_HEIGHT)
-    .gap(material_space::MD)
-    .align(Start)
-    .justify(Start);
-
-    let main_column = Column::new(vec![Box::new(main_top), Box::new(main_bottom)])
-        .width(MAIN_WIDTH)
-        .height(CONTENT_HEIGHT)
-        .gap(ROW_GAP)
-        .align(Start)
-        .justify(Start);
-
     let battery_card = battery_tank_card(battery.0, battery.1 as f32, battery.2, battery.3, theme);
-
     let cards = Rectangle::new()
         .width(CONTENT_WIDTH)
         .height(CONTENT_HEIGHT)
-        .fill(Color::TRANSPARENT)
         .child(
             Row::new(vec![Box::new(main_column), Box::new(battery_card)])
                 .width(CONTENT_WIDTH)
@@ -217,7 +193,77 @@ pub(super) fn view(theme: ThemeColors, available_width: f32) -> Rectangle {
         .width(width)
         .height(height)
         .align_child(Center, Center)
-        .child(cards.scale(layout_scale(available_width)))
+        .child(cards.scale(scale))
+}
+
+fn hero_cards(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
+    let cpu = Cpu::read().percent();
+    let memory = {
+        let memory = Memory::read();
+        (memory.percent(), memory.used_kib(), memory.total_kib())
+    };
+    let cpu_value = format!("{}%", cpu);
+    let ram_value = format!("{}%", memory.0);
+    let ram_detail = format!(
+        "{} / {} GiB",
+        format_gib(memory.1.saturating_mul(1024)),
+        format_gib(memory.2.saturating_mul(1024))
+    );
+    let cpu_card = hero_card(
+        material::icon::CPU,
+        "CPU",
+        &cpu_value,
+        "Utilização total do processador",
+        (cpu as f32 / 100.0).clamp(0.0, 1.0),
+        Some(cpu_controls(temperature, theme)),
+        theme,
+    );
+    let memory_card = hero_card(
+        material::icon::MEMORY,
+        "Memória",
+        &ram_value,
+        &ram_detail,
+        (memory.0 as f32 / 100.0).clamp(0.0, 1.0),
+        None,
+        theme,
+    );
+
+    Rectangle::new()
+        .width(MAIN_WIDTH)
+        .height(HERO_HEIGHT)
+        .child(
+            Row::new(vec![Box::new(cpu_card), Box::new(memory_card)])
+                .width(Parent)
+                .height(Parent)
+                .gap(material_space::MD)
+                .align(Start)
+                .justify(Start),
+        )
+}
+
+fn metric_cards(hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
+    let network = Network::read();
+    let connection = if !network.connected() {
+        "Desconectado"
+    } else if network.ssid().is_empty() {
+        "Conectado"
+    } else {
+        network.ssid()
+    };
+    Rectangle::new()
+        .width(MAIN_WIDTH)
+        .height(METRIC_HEIGHT)
+        .child(
+            Row::new(vec![
+                Box::new(network_card(connection, hardware, theme)),
+                Box::new(disk_card(hardware, theme)),
+            ])
+            .width(Parent)
+            .height(Parent)
+            .gap(material_space::MD)
+            .align(Start)
+            .justify(Start),
+        )
 }
 
 fn cpu_controls(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
@@ -455,11 +501,7 @@ fn network_card(connection: &str, hardware: &HardwareStats, theme: ThemeColors) 
     .gap(material_space::SM)
     .align(Center)
     .justify(amane::SpaceBetween);
-    let graph = Rectangle::new()
-        .width(INNER_WIDTH)
-        .height(GRAPH_HEIGHT)
-        .clip()
-        .child(traffic_graph(hardware, INNER_WIDTH, GRAPH_HEIGHT, theme));
+    let graph = traffic_graph(hardware, INNER_WIDTH, GRAPH_HEIGHT, theme);
     Rectangle::new()
         .width(NETWORK_WIDTH)
         .height(METRIC_HEIGHT)
@@ -493,24 +535,63 @@ fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: Theme
     let right = width + step * (1.0 - progress);
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
     for (channel, color) in [(1, theme.muted), (0, theme.accent)] {
-        let mut points = history.iter().enumerate().map(|(index, rates)| {
+        let points = history.iter().enumerate().map(|(index, rates)| {
             let x = right - (history.len() - 1 - index) as f32 * step;
             let y = baseline * (1.0 - 0.9 * (rates[channel] as f32 / ceiling).min(1.0));
             (x, y)
         });
+        // Trim the line before rendering so the graph needs no GPU clip layer.
+        // Leave half a stroke at either edge for the outline of the line.
+        let inset = TRAFFIC_STROKE * 0.5;
+        let mut points = clip_traffic_points(points, inset..width - inset).into_iter();
         if let Some((x, y)) = points.next() {
             let mut line = ShapePath::new().move_to(x, y);
             let mut area = ShapePath::new().move_to(x, baseline).line_to(x, y);
+            let mut end = x;
+            let mut has_fill = y < baseline;
             for (x, y) in points {
                 line = line.line_to(x, y);
                 area = area.line_to(x, y);
+                end = x;
+                has_fill |= y < baseline;
             }
-            let fill = Color::rgba(color.red(), color.green(), color.blue(), 64);
-            shapes.push(Box::new(area.line_to(right, baseline).close().fill(fill)));
-            shapes.push(Box::new(line.stroke(2.0, color)));
+            if has_fill {
+                let fill = Color::rgba(color.red(), color.green(), color.blue(), 64);
+                shapes.push(Box::new(area.line_to(end, baseline).close().fill(fill)));
+            }
+            shapes.push(Box::new(line.stroke(TRAFFIC_STROKE, color)));
         }
     }
     Canvas::new().width(width).height(height).shapes(shapes)
+}
+
+fn clip_traffic_points(
+    points: impl IntoIterator<Item = (f32, f32)>,
+    bounds: Range<f32>,
+) -> Vec<(f32, f32)> {
+    let mut visible = Vec::with_capacity(TRAFFIC_SAMPLES + 1);
+    let mut previous: Option<(f32, f32)> = None;
+    for (x, y) in points {
+        let interpolate = |edge: f32, (last_x, last_y): (f32, f32)| {
+            (edge, last_y + (y - last_y) * (edge - last_x) / (x - last_x))
+        };
+        if let Some(last) = previous {
+            if last.0 < bounds.start && x > bounds.start {
+                visible.push(interpolate(bounds.start, last));
+            }
+            if last.0 < bounds.end && x > bounds.end {
+                visible.push(interpolate(bounds.end, last));
+            }
+        }
+        if x > bounds.end {
+            break;
+        }
+        if x >= bounds.start {
+            visible.push((x, y));
+        }
+        previous = Some((x, y));
+    }
+    visible
 }
 
 fn traffic_ceiling(history: &VecDeque<[u64; 2]>, progress: f32) -> f32 {
@@ -1048,6 +1129,16 @@ mod tests {
         assert_eq!(traffic_ceiling(&history, 0.0), 10_000.0);
         assert_eq!(traffic_ceiling(&history, 0.5), 7_000.0);
         assert_eq!(traffic_ceiling(&history, 1.0), 4_000.0);
+    }
+
+    #[test]
+    fn traffic_graph_interpolates_both_edges_during_scroll() {
+        let points = [(-10.0, 0.0), (10.0, 20.0), (30.0, 0.0)];
+        assert_eq!(
+            clip_traffic_points(points, 0.0..20.0),
+            [(0.0, 10.0), (10.0, 20.0), (20.0, 10.0)]
+        );
+        assert!(clip_traffic_points(points, 40.0..50.0).is_empty());
     }
 
     #[test]

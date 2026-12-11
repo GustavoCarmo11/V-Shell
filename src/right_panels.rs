@@ -14,8 +14,8 @@ use crate::material::{self, component, icon, interaction, shape, space, type_siz
 use crate::motion::{Motion, PanelId, icon_gap_elapsed};
 use crate::theme::ThemeColors;
 
-const POWER_BUTTON_SIZE: f32 = 62.0;
-const POWER_GAP: f32 = space::LG;
+const POWER_BUTTON_SIZE: f32 = 60.0;
+const POWER_GAP: f32 = space::MD;
 const POWER_PADDING: Padding = Padding {
     top: space::LG,
     right: space::LG,

@@ -1,5 +1,5 @@
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -78,8 +78,13 @@ impl AudioDevices {
         let sources = pactl(&["-f", "json", "list", "sources"])?;
         let default_output = default_device(Direction::Output);
         let default_input = default_device(Direction::Input);
-        let outputs = parse_devices(&sinks, Direction::Output, &default_output)?;
-        let inputs = parse_devices(&sources, Direction::Input, &default_input)?;
+        let previous = Self::read();
+        let default_output = default_output.unwrap_or_else(|| previous.default_output.clone());
+        let default_input = default_input.unwrap_or_else(|| previous.default_input.clone());
+        let mut outputs = parse_devices(&sinks, Direction::Output, &default_output)?;
+        let mut inputs = parse_devices(&sources, Direction::Input, &default_input)?;
+        keep_order(&mut outputs, &previous.outputs);
+        keep_order(&mut inputs, &previous.inputs);
         Some(Self {
             outputs,
             inputs,
@@ -89,15 +94,27 @@ impl AudioDevices {
     }
 
     pub(super) fn select(direction: Direction, name: String) {
-        thread::spawn(move || {
-            let _request = AUDIO_REQUEST
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let command = format!("set-default-{}", direction.kind());
-            if pactl(&[&command, &name]).is_some() {
-                Self::refresh();
-            }
+        static REQUESTS: OnceLock<mpsc::Sender<(Direction, String)>> = OnceLock::new();
+        let sender = REQUESTS.get_or_init(|| {
+            let (sender, receiver) = mpsc::channel::<(Direction, String)>();
+            thread::spawn(move || {
+                for (direction, name) in receiver {
+                    let _request = AUDIO_REQUEST
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let command = format!("set-default-{}", direction.kind());
+                    if pactl(&[&command, &name]).is_some() {
+                        let mut devices = Self::write();
+                        match direction {
+                            Direction::Output => devices.default_output = name,
+                            Direction::Input => devices.default_input = name,
+                        }
+                    }
+                }
+            });
+            sender
         });
+        let _ = sender.send((direction, name));
     }
 }
 
@@ -110,10 +127,10 @@ fn pactl(args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
-fn default_device(direction: Direction) -> String {
+fn default_device(direction: Direction) -> Option<String> {
     let command = format!("get-default-{}", direction.kind());
-    let output = pactl(&[&command]).unwrap_or_default();
-    String::from_utf8_lossy(&output).trim().to_owned()
+    let output = pactl(&[&command])?;
+    Some(String::from_utf8_lossy(&output).trim().to_owned())
 }
 
 fn parse_devices(json: &[u8], direction: Direction, default: &str) -> Option<Vec<AudioDevice>> {
@@ -147,6 +164,15 @@ fn parse_devices(json: &[u8], direction: Direction, default: &str) -> Option<Vec
     Some(devices)
 }
 
+fn keep_order(devices: &mut [AudioDevice], previous: &[AudioDevice]) {
+    // Refreshes can change the default without changing the set of devices.
+    // Keep those rows in place so the selection cannot move under the cursor.
+    let position = |device: &AudioDevice| previous.iter().position(|old| old.name == device.name);
+    if devices.len() == previous.len() && devices.iter().all(|device| position(device).is_some()) {
+        devices.sort_by_cached_key(position);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +199,21 @@ mod tests {
         let devices = parse_devices(json, Direction::Input, "").unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].name, "bluez_input.headset");
+    }
+
+    #[test]
+    fn changing_the_default_keeps_rows_in_place_until_devices_change() {
+        let json = br#"[{"name":"speakers"},{"name":"bluez_output.headset"},{"name":"hdmi"}]"#;
+        let before = parse_devices(json, Direction::Output, "speakers").unwrap();
+        let mut after = parse_devices(json, Direction::Output, "hdmi").unwrap();
+        assert_eq!(after[0].name, "hdmi");
+        keep_order(&mut after, &before);
+        assert_eq!(after, before);
+
+        let json = br#"[{"name":"speakers"},{"name":"bluez_output.new"},{"name":"hdmi"}]"#;
+        let mut changed = parse_devices(json, Direction::Output, "hdmi").unwrap();
+        keep_order(&mut changed, &before);
+        assert_eq!(changed[0].name, "hdmi");
+        assert_eq!(changed[1].name, "bluez_output.new");
     }
 }

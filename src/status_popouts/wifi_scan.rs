@@ -84,6 +84,7 @@ fn wait_for_scan() -> bool {
 }
 
 pub(super) fn button(theme: ThemeColors, wifi_enabled: bool) -> Rectangle {
+    const TEXT_SIZE: f32 = type_size::LABEL_LARGE + type_size::POPOUT_INCREMENT;
     let status = *Scan::read();
     let (message, feedback): (&str, Box<dyn Widget>) = if !wifi_enabled {
         (
@@ -101,6 +102,7 @@ pub(super) fn button(theme: ThemeColors, wifi_enabled: bool) -> Rectangle {
                     "wifi-scan",
                     "Buscar redes",
                     material::icon::SEARCH,
+                    TEXT_SIZE,
                     theme,
                     scan,
                 );
@@ -110,6 +112,7 @@ pub(super) fn button(theme: ThemeColors, wifi_enabled: bool) -> Rectangle {
                     "wifi-scan",
                     "Busca sem resposta · Tentar de novo",
                     material::icon::REFRESH,
+                    TEXT_SIZE,
                     theme,
                     scan,
                 );
@@ -145,7 +148,7 @@ pub(super) fn button(theme: ThemeColors, wifi_enabled: bool) -> Rectangle {
                 feedback,
                 Box::new(
                     Text::new(message.to_owned())
-                        .size(type_size::BODY_MEDIUM)
+                        .size(TEXT_SIZE)
                         .color(if wifi_enabled {
                             theme.active_text
                         } else {
