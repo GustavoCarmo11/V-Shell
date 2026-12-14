@@ -1096,16 +1096,19 @@ fn safe_filename_part(value: &str) -> String {
         .collect()
 }
 
-fn resolve_artwork(source: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_artwork(source: &str) -> Option<PathBuf> {
     if source.is_empty() {
         return None;
     }
 
     if let Some(path) = source.strip_prefix("file://") {
-        let path = path.strip_prefix("localhost").unwrap_or(path);
+        let path = path
+            .strip_prefix("localhost")
+            .filter(|local| local.starts_with('/'))
+            .unwrap_or(path);
         let decoded = percent_decode(path);
         let path = PathBuf::from(decoded);
-        return path.is_file().then_some(path);
+        return (path.is_absolute() && path.is_file()).then_some(path);
     }
 
     if source.starts_with('/') {
@@ -1114,8 +1117,7 @@ fn resolve_artwork(source: &str) -> Option<PathBuf> {
     }
 
     if !(source.starts_with("https://") || source.starts_with("http://")) {
-        let path = PathBuf::from(source);
-        return path.is_file().then_some(path);
+        return None;
     }
 
     let cache_dir = cache_dir()?.join("vshell").join("media");
@@ -1141,6 +1143,9 @@ fn resolve_artwork(source: &str) -> Option<PathBuf> {
         return Some(destination);
     }
 
+    static NEXT_DOWNLOAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT_DOWNLOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = destination.with_extension(format!("{}-{id}.part", std::process::id()));
     let status = Command::new("curl")
         .args([
             "--fail",
@@ -1149,19 +1154,28 @@ fn resolve_artwork(source: &str) -> Option<PathBuf> {
             "--show-error",
             "--max-time",
             "8",
+            "--max-filesize",
+            "8388608",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
             "-o",
         ])
-        .arg(&destination)
+        .arg(&temporary)
+        .arg("--")
         .arg(source)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .ok()?;
+        .status();
 
-    if status.success() && destination.is_file() {
+    if status.is_ok_and(|status| status.success())
+        && fs::metadata(&temporary).is_ok_and(|file| (1..=8 * 1024 * 1024).contains(&file.len()))
+        && fs::rename(&temporary, &destination).is_ok()
+    {
         Some(destination)
     } else {
-        let _ = fs::remove_file(destination);
+        let _ = fs::remove_file(temporary);
         None
     }
 }

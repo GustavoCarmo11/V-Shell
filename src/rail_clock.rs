@@ -6,6 +6,7 @@ use amane::Service;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RailClock {
     pub day_month: String,
+    pub long_date: String,
     pub time: String,
 }
 
@@ -40,41 +41,54 @@ fn read_clock() -> RailClock {
         "JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ",
     ];
 
-    let output = Command::new("date").arg("+%d|%m|%H:%M").output();
-    let Ok(output) = output else {
-        return RailClock {
-            day_month: "-- ---".to_owned(),
-            time: "--:--".to_owned(),
-        };
+    const LONG_MONTHS: [&str; 12] = [
+        "janeiro",
+        "fevereiro",
+        "março",
+        "abril",
+        "maio",
+        "junho",
+        "julho",
+        "agosto",
+        "setembro",
+        "outubro",
+        "novembro",
+        "dezembro",
+    ];
+    const WEEKDAYS: [&str; 7] = [
+        "Segunda-feira",
+        "Terça-feira",
+        "Quarta-feira",
+        "Quinta-feira",
+        "Sexta-feira",
+        "Sábado",
+        "Domingo",
+    ];
+
+    let parsed = || {
+        let output = Command::new("date").arg("+%d|%m|%H:%M|%u").output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut fields = text.trim().split('|');
+        let day = fields.next()?.parse::<u32>().ok()?;
+        let month = fields.next()?.parse::<usize>().ok()?.checked_sub(1)?;
+        let time = fields.next()?.to_owned();
+        let weekday = fields.next()?.parse::<usize>().ok()?.checked_sub(1)?;
+        Some(RailClock {
+            day_month: format!("{day:02} {}", MONTHS.get(month)?),
+            long_date: format!(
+                "{}, {day} de {}",
+                WEEKDAYS.get(weekday)?,
+                LONG_MONTHS.get(month)?
+            ),
+            time,
+        })
     };
-    if !output.status.success() {
-        return RailClock {
-            day_month: "-- ---".to_owned(),
-            time: "--:--".to_owned(),
-        };
-    }
-
-    let text = String::from_utf8_lossy(&output.stdout);
-    let fields: Vec<&str> = text.trim().split('|').collect();
-    if fields.len() != 3 {
-        return RailClock {
-            day_month: "-- ---".to_owned(),
-            time: "--:--".to_owned(),
-        };
-    }
-
-    let day = fields[0].parse::<u32>().unwrap_or(0);
-    let month = fields[1].parse::<usize>().unwrap_or(0);
-    let day_month = match month
-        .checked_sub(1)
-        .and_then(|month_index| MONTHS.get(month_index))
-    {
-        Some(month_name) if (1..=31).contains(&day) => format!("{day:02} {month_name}"),
-        _ => "-- ---".to_owned(),
-    };
-
-    RailClock {
-        day_month,
-        time: fields[2].to_owned(),
-    }
+    parsed().unwrap_or_else(|| RailClock {
+        day_month: "-- ---".to_owned(),
+        long_date: String::new(),
+        time: "--:--".to_owned(),
+    })
 }

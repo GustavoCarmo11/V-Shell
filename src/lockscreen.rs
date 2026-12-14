@@ -1,5 +1,7 @@
 pub(crate) mod desktop;
 mod layout;
+mod media;
+mod power;
 mod transition;
 
 use std::cell::RefCell;
@@ -19,7 +21,7 @@ use crate::rail_clock::RailClock;
 use crate::theme::{SurfaceLayer, Theme, ThemeColors};
 use crate::wallpaper::WallpaperService;
 
-use self::layout::{LockLayout, fixed_height};
+use self::layout::LockLayout;
 
 const PASSWORD_FIELD: &str = "v-shell-lock-password";
 const FIELD_HEIGHT: f32 = 56.0;
@@ -32,6 +34,7 @@ thread_local! {
 
 struct Presentation {
     wallpaper: Option<PathBuf>,
+    user: String,
     portrait: Option<PathBuf>,
     opened_at: Instant,
     backdrop_at: Option<Instant>,
@@ -46,6 +49,7 @@ impl Presentation {
     fn new() -> Self {
         Self {
             wallpaper: WallpaperService::applied_display_path(),
+            user: std::env::var("USER").unwrap_or_else(|_| "Usuário".to_owned()),
             portrait: image_preview::profile_photo_path(),
             opened_at: Instant::now(),
             backdrop_at: None,
@@ -133,6 +137,7 @@ pub fn start() {
     TextInput::set_text(PASSWORD_FIELD, "");
     PRESENTATION.with_borrow_mut(|presentation| *presentation = None);
     COVERED_OUTPUTS.with_borrow_mut(HashSet::clear);
+    power::reset();
     desktop::start();
 }
 
@@ -161,7 +166,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         )
     };
     let (desktop_image, capture_pending) = desktop::snapshot(&monitor.name);
-    let (wallpaper, portrait, frame, field) = PRESENTATION.with_borrow_mut(|presentation| {
+    let (wallpaper, user, portrait, frame, field) = PRESENTATION.with_borrow_mut(|presentation| {
         let presentation = presentation.get_or_insert_with(Presentation::new);
         presentation
             .field_emphasis
@@ -179,6 +184,7 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
             .to(if checking { 1.0 } else { 0.0 });
         (
             presentation.wallpaper.clone(),
+            presentation.user.clone(),
             presentation.portrait.clone(),
             presentation.frame(capture_pending, exit_progress),
             FieldState {
@@ -198,72 +204,20 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
     };
     let background = backdrop_view(image, frame.backdrop);
 
-    let layout = LockLayout::new(monitor.width as f32, monitor.height as f32);
-    let width = layout.width;
-    let content = layout.content(&clock, portrait, field, theme);
-
-    let scale = (monitor.height as f32 / 900.0).clamp(0.45, 1.0);
-    let glyph_size = type_size::HEADLINE_MEDIUM * 4.0 * scale;
-    let emblem_size = glyph_size + space::LG * 2.0;
-    let content_height = fixed_height(&content);
-    let panel_width = f32::blend(emblem_size, width + 2.0 * space::XL, frame.expansion);
-    let panel_height = f32::blend(
-        emblem_size,
-        content_height + 2.0 * space::LG,
-        frame.expansion,
-    );
-    let emblem = Rectangle::new()
-        .width(emblem_size)
-        .height(emblem_size)
-        .align_child(Center, Center)
-        .rotate(frame.icon_rotation.rem_euclid(360.0))
-        .child(crate::material::icon(icon::LOCK, glyph_size, theme.accent));
-    let form = Rectangle::new()
-        .width(width)
-        .height(content_height)
-        .scale(frame.form_scale)
-        .opacity(frame.form_opacity)
-        .child(content);
-    let panel = Rectangle::new()
-        .width(panel_width)
-        .height(panel_height)
-        .scale(frame.scale)
-        .rotate(frame.rotation.rem_euclid(360.0))
-        .opacity(frame.opacity)
-        .child(
-            Stack::new(vec![
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(Parent)
-                        .radius(f32::blend(
-                            emblem_size * 0.25,
-                            shape::EXTRA_LARGE * 1.5,
-                            frame.expansion,
-                        ))
-                        .fill(theme.surface(SurfaceLayer::LockField))
-                        .opacity(frame.icon_opacity)
-                        .align_child(Center, Center)
-                        .child(emblem),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(Parent)
-                        .align_child(Center, Center)
-                        .child(form),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent),
-        );
-    let content_layer = Rectangle::new()
+    if frame.content_opacity <= 0.0 {
+        return LayerWindow::new()
+            .width(Full)
+            .height(Full)
+            .child(background);
+    }
+    let layout = LockLayout::new(width, height);
+    let content = Rectangle::new()
         .width(Parent)
         .height(Parent)
-        .align_child(Center, Center)
-        .child(panel);
+        .opacity(frame.content_opacity)
+        .child(layout.content(&clock, &user, portrait, field, theme));
     LayerWindow::new().width(Full).height(Full).child(
-        Stack::new(vec![Box::new(background), Box::new(content_layer)])
+        Stack::new(vec![Box::new(background), Box::new(content)])
             .width(Parent)
             .height(Parent),
     )
@@ -413,7 +367,7 @@ fn password_form(width: f32, theme: ThemeColors, state: FieldState) -> Column {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{layout::fixed_height, *};
 
     const IDLE_FIELD: FieldState = FieldState {
         checking: false,

@@ -23,6 +23,7 @@ use crate::material::{
 use crate::motion::{Spring, SpringConfig};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
+pub(crate) use media::resolve_artwork;
 pub use size_motion::{sample as dashboard_size_sample, set_target as set_dashboard_size_target};
 
 fn card_surface(theme: ThemeColors) -> Color {

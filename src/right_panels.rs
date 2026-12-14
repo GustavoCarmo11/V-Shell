@@ -70,19 +70,7 @@ impl PowerAction {
         close_power();
         thread::spawn(move || {
             let result = if let Some(method) = self.method {
-                Command::new("busctl")
-                    .args([
-                        "--system",
-                        "--timeout=30s",
-                        "call",
-                        "org.freedesktop.login1",
-                        "/org/freedesktop/login1",
-                        "org.freedesktop.login1.Manager",
-                        method,
-                        "b",
-                        "true",
-                    ])
-                    .status()
+                logind_power(method, true)
             } else {
                 let result = Command::new("timeout")
                     .args(["30s", "hyprshutdown"])
@@ -94,25 +82,44 @@ impl PowerAction {
                     Command::new("timeout")
                         .args(["5s", "hyprctl", "dispatch", "hl.dsp.exit()"])
                         .status()
+                        .is_ok_and(|status| status.success())
                 } else {
-                    result
+                    result.is_ok_and(|status| status.success())
                 }
             };
-            if !result.is_ok_and(|status| status.success()) {
+            if !result {
                 eprintln!("V-Shell: ação de energia indisponível: {}", self.key);
             }
         });
     }
 }
+
+pub(crate) fn logind_power(method: &'static str, interactive: bool) -> bool {
+    Command::new("busctl")
+        .args([
+            "--system",
+            "--timeout=30s",
+            "call",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            method,
+            "b",
+            if interactive { "true" } else { "false" },
+        ])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 const SLIDER_WIDTH: f32 = 30.0;
 const SLIDER_HEIGHT: f32 = 148.0;
 const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
-const CONTROL_VALUE_HOLD: Duration = Duration::from_millis(1500);
+const CONTROL_VALUE_HOLD: Duration = Duration::from_millis(1100);
 const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(3300);
-const CONTROL_ICON_GAP: Duration = Duration::from_millis(80);
-const CONTROL_INDICATOR_FADE: Duration = material::motion::EFFECTS_DEFAULT;
+const CONTROL_ICON_GAP: Duration = Duration::from_millis(40);
+const CONTROL_INDICATOR_FADE: Duration = material::motion::EFFECTS_FAST;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Levels {
