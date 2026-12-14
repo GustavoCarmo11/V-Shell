@@ -1,24 +1,20 @@
 use std::path::PathBuf;
 
-use amane::{
-    Center, Column, End, Image, Parent, Rectangle, Size, Stack, Start, Text, Weight, Widget,
-};
+use amane::{Center, Column, End, Image, Parent, Rectangle, Size, Stack, Text, Weight, Widget};
 
-use super::{FieldState, fit_line, media, password_form, power};
+use super::{FieldState, fit_line, password_form, power};
 use crate::image_preview;
 use crate::material::{self, icon, shape, space, type_size};
 use crate::rail_clock::RailClock;
 use crate::theme::ThemeColors;
 
 const ACCOUNT_WIDTH: f32 = 320.0;
-const MAX_PORTRAIT: f32 = 152.0;
+const MAX_PORTRAIT: f32 = 168.0;
 
 pub(super) struct LockLayout {
     width: f32,
     height: f32,
-    side_width: f32,
     account_width: f32,
-    inset: f32,
 }
 
 impl LockLayout {
@@ -26,18 +22,11 @@ impl LockLayout {
         let inset = (width * 0.075).clamp(space::LG, 136.0);
         let available = (width - 2.0 * inset).max(1.0);
         let account_width = available.min(ACCOUNT_WIDTH);
-        let side_width = (available - account_width) * 0.5 - space::XL;
         Self {
             width,
             height,
-            side_width,
             account_width,
-            inset,
         }
-    }
-
-    fn wide(&self) -> bool {
-        self.side_width >= media::MIN_WIDTH && self.height >= 340.0
     }
 
     pub(super) fn content(
@@ -50,14 +39,17 @@ impl LockLayout {
     ) -> Stack {
         let bottom_inset = space::LG;
         let reserved = power::HEIGHT + space::MD + bottom_inset;
-        let body_top = if self.wide() { reserved } else { space::LG };
+        let body_top = space::LG;
         let body_height = (self.height - reserved - body_top).max(1.0);
-        let width = self.width - 2.0 * self.inset;
-        let body = if self.wide() {
-            self.wide_body(width, body_height, clock, user, portrait, field, theme)
-        } else {
-            self.compact_body(body_height, clock, user, portrait, field, theme)
-        };
+        let body = account_view(
+            self.account_width,
+            body_height,
+            clock,
+            user,
+            portrait,
+            field,
+            theme,
+        );
         Stack::new(vec![
             Box::new(
                 Rectangle::new()
@@ -82,90 +74,6 @@ impl LockLayout {
         .width(self.width)
         .height(self.height)
     }
-
-    fn wide_body(
-        &self,
-        width: f32,
-        height: f32,
-        clock: &RailClock,
-        user: &str,
-        portrait: Option<PathBuf>,
-        field: FieldState,
-        theme: ThemeColors,
-    ) -> Stack {
-        let clock = clock_display(
-            clock,
-            self.side_width,
-            type_size::DISPLAY_LARGE * 1.15,
-            theme,
-        );
-        let account = account_view(self.account_width, height, user, portrait, field, theme);
-        let mut layers = vec![
-            Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(Parent)
-                    .align_child(Start, Center)
-                    .child(clock),
-            ) as Box<dyn Widget>,
-            Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(Parent)
-                    .align_child(Center, Center)
-                    .child(account),
-            ),
-        ];
-        if let Some(player) = media::view(self.side_width.min(380.0), theme) {
-            layers.push(Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(Parent)
-                    .align_child(End, Center)
-                    .child(player),
-            ));
-        }
-        Stack::new(layers).width(width).height(height)
-    }
-
-    fn compact_body(
-        &self,
-        height: f32,
-        clock: &RailClock,
-        user: &str,
-        portrait: Option<PathBuf>,
-        field: FieldState,
-        theme: ThemeColors,
-    ) -> Stack {
-        let clock = clock_display(clock, self.account_width, type_size::DISPLAY_SMALL, theme);
-        let player = if height >= 342.0 && self.account_width >= media::MIN_WIDTH {
-            media::view(self.account_width, theme)
-        } else {
-            None
-        };
-        let media_height = player
-            .as_ref()
-            .map_or(0.0, |card| fixed_height(card) + space::SM);
-        let account = account_view(
-            self.account_width,
-            height - fixed_height(&clock) - space::SM - media_height,
-            user,
-            portrait,
-            field,
-            theme,
-        );
-        let mut rows = vec![Box::new(clock) as Box<dyn Widget>, Box::new(account)];
-        if let Some(player) = player {
-            rows.push(Box::new(player));
-        }
-        Stack::new(vec![Box::new(
-            Column::new(rows)
-                .width(self.account_width)
-                .gap(space::SM)
-                .align(Center),
-        )])
-        .width(self.account_width)
-    }
 }
 
 pub(super) fn fixed_height(widget: &impl Widget) -> f32 {
@@ -176,11 +84,6 @@ pub(super) fn fixed_height(widget: &impl Widget) -> f32 {
 }
 
 fn clock_display(clock: &RailClock, width: f32, size: f32, theme: ThemeColors) -> Column {
-    let alignment: amane::Align = if size > type_size::DISPLAY_SMALL {
-        Start.into()
-    } else {
-        Center.into()
-    };
     let date = if clock.long_date.is_empty() {
         &clock.day_month
     } else {
@@ -203,12 +106,13 @@ fn clock_display(clock: &RailClock, width: f32, size: f32, theme: ThemeColors) -
     ])
     .width(width)
     .gap(space::XS)
-    .align(alignment)
+    .align(Center)
 }
 
 fn account_view(
     width: f32,
     height: f32,
+    clock: &RailClock,
     user: &str,
     portrait: Option<PathBuf>,
     field: FieldState,
@@ -222,10 +126,20 @@ fn account_view(
             .color(theme.text),
         width,
     );
-    let portrait_size = (height - fixed_height(&form) - fixed_height(&username) - 2.0 * space::MD)
+    let clock_size = if height >= 450.0 {
+        type_size::DISPLAY_LARGE
+    } else {
+        type_size::DISPLAY_SMALL
+    };
+    let clock = clock_display(clock, width, clock_size, theme);
+    let portrait_size = (height
+        - fixed_height(&clock)
+        - fixed_height(&form)
+        - fixed_height(&username)
+        - 3.0 * space::MD)
         .min(width)
         .min(MAX_PORTRAIT);
-    let mut rows: Vec<Box<dyn Widget>> = Vec::new();
+    let mut rows: Vec<Box<dyn Widget>> = vec![Box::new(clock)];
     if portrait_size >= material::component::ICON_BUTTON {
         rows.push(Box::new(portrait_view(portrait, portrait_size, theme)));
     }
@@ -257,18 +171,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn side_columns_leave_room_for_the_centered_account() {
-        let narrow = LockLayout::new(800.0, 360.0);
-        assert!(!narrow.wide());
-        for width in [1280.0, 1920.0] {
-            let layout = LockLayout::new(width, 720.0);
-            assert!(layout.wide());
-            let center_left = (width - layout.account_width) * 0.5;
-            assert!((layout.inset + layout.side_width + space::XL - center_left).abs() < 0.01);
-        }
-    }
-
-    #[test]
     fn compact_account_and_clock_fit_above_the_power_buttons() {
         let clock = RailClock {
             day_month: "14 DEZ".to_owned(),
@@ -286,7 +188,15 @@ mod tests {
         for (width, height) in [(360.0, 320.0), (480.0, 360.0), (800.0, 360.0)] {
             let layout = LockLayout::new(width, height);
             let body_height = height - power::HEIGHT - 2.0 * space::LG - space::MD;
-            let body = layout.compact_body(body_height, &clock, "Usuário", None, field, theme);
+            let body = account_view(
+                layout.account_width,
+                body_height,
+                &clock,
+                "Usuário",
+                None,
+                field,
+                theme,
+            );
             assert!(fixed_height(&body) <= body_height);
         }
     }

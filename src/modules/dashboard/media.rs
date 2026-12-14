@@ -1096,7 +1096,7 @@ fn safe_filename_part(value: &str) -> String {
         .collect()
 }
 
-pub(crate) fn resolve_artwork(source: &str) -> Option<PathBuf> {
+fn resolve_artwork(source: &str) -> Option<PathBuf> {
     if source.is_empty() {
         return None;
     }

@@ -27,7 +27,7 @@ pub(super) fn opening_active(elapsed: Duration, backdrop_elapsed: Option<Duratio
 pub(super) fn closing(origin: Frame, progress: f32) -> Frame {
     let elapsed = EXIT_DURATION.mul_f32(progress.clamp(0.0, 1.0));
     Frame {
-        backdrop: origin.backdrop * (1.0 - normalized(elapsed, BACKDROP)),
+        backdrop: origin.backdrop * normalized(BACKDROP.saturating_sub(elapsed), BACKDROP),
         content_opacity: origin.content_opacity * (1.0 - normalized(elapsed, CONTENT_FADE)),
     }
 }
@@ -81,5 +81,17 @@ mod tests {
         assert_eq!(middle.content_opacity, 0.0);
         assert!(middle.backdrop > 0.0);
         assert_eq!(closing(origin, 1.0).backdrop, 0.0);
+    }
+
+    #[test]
+    fn dimming_on_exit_retraces_the_entry_at_the_same_speed() {
+        let origin = opening(BACKDROP, Some(BACKDROP));
+        for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let reverse = BACKDROP.mul_f32(1.0 - progress);
+            assert_eq!(
+                closing(origin, progress).backdrop,
+                opening(reverse, Some(reverse)).backdrop
+            );
+        }
     }
 }

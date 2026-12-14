@@ -1,6 +1,5 @@
 pub(crate) mod desktop;
 mod layout;
-mod media;
 mod power;
 mod transition;
 

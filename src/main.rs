@@ -786,7 +786,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
             .align_child(Center, Center)
             .child(
                 Rectangle::new()
-                    .width(40.0)
+                    .width(material::component::ICON_BUTTON)
                     .height(Parent)
                     .radius(material_shape::FULL)
                     .fill(theme.surface(SurfaceLayer::Workspaces)),
@@ -934,7 +934,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     let bottom_actions_plate = Rectangle::new()
         .width(material::component::ICON_BUTTON)
         .height(BOTTOM_ACTIONS_HEIGHT)
-        .radius(material_shape::CARD)
+        .radius(material_shape::FULL)
         .fill(theme.surface(SurfaceLayer::StatusIcons))
         .align_child(Center, Center)
         .child(bottom_actions);

@@ -120,6 +120,7 @@ const CONTROL_VALUE_HOLD: Duration = Duration::from_millis(1100);
 const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(3300);
 const CONTROL_ICON_GAP: Duration = Duration::from_millis(40);
 const CONTROL_INDICATOR_FADE: Duration = material::motion::EFFECTS_FAST;
+const REVEAL_BEFORE_GLYPH_FADE: f32 = 0.9;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Levels {
@@ -137,6 +138,7 @@ struct SliderState {
     icon_visibility: Animation<f32>,
     icon_return_pending: bool,
     icon_gap_until: Option<Instant>,
+    requested_glyph: &'static str,
     glyph: &'static str,
     previous_glyph: &'static str,
     glyph_fade: Animation<f32>,
@@ -167,6 +169,7 @@ impl SliderState {
                 .easing(Easing::InOut),
             icon_return_pending: false,
             icon_gap_until: None,
+            requested_glyph: glyph,
             glyph,
             previous_glyph: glyph,
             glyph_fade: Animation::new(1.0).duration(CONTROL_INDICATOR_FADE),
@@ -197,18 +200,7 @@ impl SliderState {
         true
     }
 
-    fn set_glyph(&mut self, glyph: &'static str) {
-        if self.glyph != glyph {
-            self.previous_glyph = self.glyph;
-            self.glyph = glyph;
-            self.glyph_fade = Animation::new(0.0)
-                .duration(CONTROL_INDICATOR_FADE)
-                .easing(Easing::InOut);
-            self.glyph_fade.to(1.0);
-        }
-    }
-
-    fn sample(&mut self, now: Instant) -> SliderView {
+    fn sample(&mut self, now: Instant, ready_for_glyph_fade: bool) -> SliderView {
         let position = self.position.sample();
         if !position.settled {
             self.icon_return_pending = true;
@@ -236,6 +228,20 @@ impl SliderState {
         }
         self.icon_visibility
             .to(if self.icon_return_pending { 0.0 } else { 1.0 });
+        // A function key can change audio before the IPC feedback opens the panel.
+        if ready_for_glyph_fade && !self.icon_return_pending && self.requested_glyph != self.glyph {
+            let start = if self.requested_glyph == self.previous_glyph {
+                1.0 - self.glyph_fade.value()
+            } else {
+                0.0
+            };
+            self.previous_glyph = self.glyph;
+            self.glyph = self.requested_glyph;
+            self.glyph_fade = Animation::new(start)
+                .duration(CONTROL_INDICATOR_FADE)
+                .easing(Easing::InOut);
+            self.glyph_fade.to(1.0);
+        }
         SliderView {
             position: position.position.clamp(0.0, 100.0),
             percentage,
@@ -257,6 +263,7 @@ struct SliderView {
 }
 
 struct ControlState {
+    muted: bool,
     brightness_available: bool,
     volume: SliderState,
     brightness: SliderState,
@@ -269,6 +276,7 @@ impl ControlState {
     fn new(levels: Levels) -> Self {
         let brightness = levels.brightness.unwrap_or_default();
         Self {
+            muted: levels.muted,
             brightness_available: levels.brightness.is_some(),
             volume: SliderState::new(levels.volume, volume_icon(levels.volume, levels.muted)),
             brightness: SliderState::new(brightness, brightness_icon(brightness)),
@@ -280,13 +288,15 @@ impl ControlState {
 
     fn update(&mut self, levels: Levels, now: Instant, power_visible: bool) {
         self.volume.sync(levels.volume, now);
-        self.volume
-            .set_glyph(volume_icon(self.volume.target, levels.muted));
+        if self.muted != levels.muted && self.volume.icon_return_pending {
+            self.volume.value_hold_until = Some(now);
+        }
+        self.muted = levels.muted;
+        self.volume.requested_glyph = volume_icon(self.volume.target, levels.muted);
 
         if let Some(level) = levels.brightness {
             self.brightness.sync(level, now);
-            self.brightness
-                .set_glyph(brightness_icon(self.brightness.target));
+            self.brightness.requested_glyph = brightness_icon(self.brightness.target);
         }
         self.brightness_available = levels.brightness.is_some();
 
@@ -580,17 +590,20 @@ pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool
     };
     let mut controls: Vec<Box<dyn Widget>> = Vec::new();
     if progress > 0.001 {
+        let ready_for_glyph_fade = progress >= REVEAL_BEFORE_GLYPH_FADE;
         let output = monitor.name.clone();
         controls.push(Box::new(filled_slider(
             theme,
-            state.volume.sample(now),
+            state.volume.sample(now, ready_for_glyph_fade),
             move |input| adjust_slider(&output, Controller::Volume, input),
         )));
         controls.push(Box::new(if state.brightness_available {
             let output = monitor.name.clone();
-            filled_slider(theme, state.brightness.sample(now), move |input| {
-                adjust_slider(&output, Controller::Brightness, input);
-            })
+            filled_slider(
+                theme,
+                state.brightness.sample(now, ready_for_glyph_fade),
+                move |input| adjust_slider(&output, Controller::Brightness, input),
+            )
         } else {
             Rectangle::new()
                 .width(SLIDER_WIDTH)
@@ -839,6 +852,32 @@ mod tests {
     }
 
     #[test]
+    fn mute_change_waits_for_the_feedback_panel_to_reveal_before_fading() {
+        let now = Instant::now();
+        let levels = Levels {
+            volume: 60,
+            muted: false,
+            brightness: None,
+        };
+        let mut controls = ControlState::new(levels);
+        controls.update(
+            Levels {
+                muted: true,
+                ..levels
+            },
+            now,
+            false,
+        );
+        controls.show_feedback(Controller::Volume, now);
+
+        let revealing = controls.volume.sample(now, false);
+        assert_eq!(revealing.glyph, icon::VOLUME_UP);
+        let visible = controls.volume.sample(now, true);
+        assert_eq!(visible.previous_glyph, icon::VOLUME_UP);
+        assert_eq!(visible.glyph, icon::VOLUME_OFF);
+    }
+
+    #[test]
     fn a_settled_level_clears_the_value_before_the_icon_returns() {
         let now = Instant::now();
         let mut controls = ControlState::new(Levels {
@@ -852,25 +891,30 @@ mod tests {
         slider.icon_visibility = Animation::new(0.0).duration(Duration::ZERO);
         slider.icon_return_pending = true;
 
-        assert_eq!(slider.sample(now).percentage, 1.0);
+        assert_eq!(slider.sample(now, true).percentage, 1.0);
         let fade_until = now + CONTROL_VALUE_HOLD;
         assert_eq!(
             slider
-                .sample(fade_until - Duration::from_micros(1))
+                .sample(fade_until - Duration::from_micros(1), true)
                 .percentage,
             1.0
         );
-        let blank = slider.sample(fade_until);
+        let blank = slider.sample(fade_until, true);
         assert_eq!(blank.percentage, 0.0);
         assert_eq!(blank.icon_visibility, 0.0);
         assert_eq!(
             slider
-                .sample(fade_until + CONTROL_ICON_GAP - Duration::from_micros(1))
+                .sample(
+                    fade_until + CONTROL_ICON_GAP - Duration::from_micros(1),
+                    true
+                )
                 .icon_visibility,
             0.0
         );
         assert_eq!(
-            slider.sample(fade_until + CONTROL_ICON_GAP).icon_visibility,
+            slider
+                .sample(fade_until + CONTROL_ICON_GAP, true)
+                .icon_visibility,
             1.0
         );
         assert_eq!(controls.feedback_until, Some(now + MEDIA_FEEDBACK_DURATION));
