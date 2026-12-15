@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use amane::{
-    Center, Column, End, Image, Padding, Parent, Rectangle, Size, Stack, Text, Weight, Widget,
+    Center, Column, End, Image, Padding, Parent, Rectangle, Size, Stack, Start, Text, Weight,
+    Widget,
 };
 
 use super::{FieldState, fit_line, password_form, power};
@@ -15,7 +16,12 @@ const MAX_PORTRAIT: f32 = 272.0;
 const BODY_TOP: f32 = space::LG;
 const BOTTOM_INSET: f32 = space::LG;
 const POWER_GAP: f32 = space::LG;
-const PASSWORD_EXTRA_GAP: f32 = 2.0 * space::XL;
+
+struct CenteredPortrait {
+    size: f32,
+    gap: f32,
+    clock_top: f32,
+}
 
 pub(super) struct LockLayout {
     width: f32,
@@ -39,6 +45,31 @@ impl LockLayout {
         (self.height - BODY_TOP - power::HEIGHT - POWER_GAP - BOTTOM_INSET).max(1.0)
     }
 
+    fn centered_portrait(
+        &self,
+        clock_height: f32,
+        name_height: f32,
+        form_height: f32,
+    ) -> Option<CenteredPortrait> {
+        let center = self.height * 0.5;
+        let above = center - BODY_TOP - clock_height;
+        let below = BODY_TOP + self.body_height() - center - form_height;
+        let room = above.min(below);
+        let minimum_gap = name_height + 2.0 * space::SM;
+        let size = (2.0 * (room - minimum_gap))
+            .min(self.account_width)
+            .min(MAX_PORTRAIT);
+        if size < material::component::ICON_BUTTON {
+            return None;
+        }
+        let gap = (room - size * 0.5).min(name_height + space::LG + space::XL);
+        Some(CenteredPortrait {
+            size,
+            gap,
+            clock_top: center - size * 0.5 - gap - clock_height,
+        })
+    }
+
     pub(super) fn content(
         &self,
         clock: &RailClock,
@@ -47,25 +78,8 @@ impl LockLayout {
         field: FieldState,
         theme: ThemeColors,
     ) -> Stack {
-        let body_height = self.body_height();
-        let body = account_view(
-            self.account_width,
-            body_height,
-            clock,
-            user,
-            portrait,
-            field,
-            theme,
-        );
         Stack::new(vec![
-            Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(body_height)
-                    .translate(0.0, BODY_TOP)
-                    .align_child(Center, Center)
-                    .child(body),
-            ),
+            Box::new(account_view(self, clock, user, portrait, field, theme)),
             Box::new(
                 Rectangle::new()
                     .width(Parent)
@@ -127,14 +141,15 @@ fn clock_display(
 }
 
 fn account_view(
-    width: f32,
-    height: f32,
+    layout: &LockLayout,
     clock: &RailClock,
     user: &str,
     portrait: Option<PathBuf>,
     field: FieldState,
     theme: ThemeColors,
-) -> Column {
+) -> Rectangle {
+    let width = layout.account_width;
+    let height = layout.body_height();
     let form = password_form(width, theme, field);
     let form_height = fixed_height(&form);
     let username = fit_line(
@@ -150,33 +165,48 @@ fn account_view(
         (type_size::DISPLAY_SMALL, type_size::TITLE_MEDIUM)
     };
     let clock = clock_display(clock, width, time_size, date_size, theme);
-    let remaining =
-        (height - fixed_height(&clock) - form_height - fixed_height(&username)).max(0.0);
-    let min_portrait = material::component::ICON_BUTTON;
-    let portrait_gap = ((remaining - min_portrait) / 3.0).clamp(space::MD, space::XL);
-    let portrait_room = remaining - 3.0 * portrait_gap;
-    let portrait_size = portrait_room.min(width).min(MAX_PORTRAIT);
-    let mut rows: Vec<Box<dyn Widget>> = vec![Box::new(clock)];
-    let (gap, extra_room) = if portrait_size >= min_portrait {
-        rows.push(Box::new(portrait_view(portrait, portrait_size, theme)));
-        (portrait_gap, portrait_room - portrait_size)
+    let clock_height = fixed_height(&clock);
+    let name_height = fixed_height(&username);
+    let (top, body) = if let Some(centered) =
+        layout.centered_portrait(clock_height, name_height, form_height)
+    {
+        let space_around_name = centered.gap - name_height;
+        let name_gap = (space_around_name * 0.5).min(space::LG);
+        let form_gap = space_around_name - name_gap;
+        (
+            centered.clock_top,
+            Column::new(vec![
+                Box::new(clock),
+                Box::new(with_top_space(
+                    portrait_view(portrait, centered.size, theme),
+                    width,
+                    centered.gap,
+                )),
+                Box::new(with_top_space(username, width, name_gap)),
+                Box::new(with_top_space(form, width, form_gap)),
+            ]),
+        )
     } else {
-        let gap = (remaining / 2.0).min(space::XL);
-        (gap, remaining - 2.0 * gap)
+        let remaining = height - clock_height - name_height - form_height;
+        let gap = (remaining * 0.5).clamp(0.0, space::XL);
+        let body = Column::new(vec![Box::new(clock), Box::new(username), Box::new(form)]).gap(gap);
+        let top = BODY_TOP + (height - fixed_height(&body)).max(0.0) * 0.5;
+        (top, body)
     };
-    let password_gap = extra_room.min(PASSWORD_EXTRA_GAP);
-    rows.push(Box::new(username));
-    rows.push(Box::new(
-        Rectangle::new()
-            .width(width)
-            .height(form_height + password_gap)
-            .padding(Padding {
-                top: password_gap,
-                ..Default::default()
-            })
-            .child(form),
-    ));
-    Column::new(rows).width(width).gap(gap).align(Center)
+    Rectangle::new()
+        .width(Parent)
+        .height(fixed_height(&body))
+        .translate(0.0, top)
+        .align_child(Center, Start)
+        .child(body.width(width).align(Center))
+}
+
+fn with_top_space(content: impl Widget + 'static, width: f32, gap: f32) -> Rectangle {
+    Rectangle::new()
+        .width(width)
+        .height(fixed_height(&content) + gap)
+        .align_child(Center, End)
+        .child(content)
 }
 
 fn portrait_view(path: Option<PathBuf>, size: f32, theme: ThemeColors) -> Rectangle {
@@ -225,17 +255,28 @@ mod tests {
             (1920.0, 1080.0),
         ] {
             let layout = LockLayout::new(width, height);
-            let body_height = layout.body_height();
-            let body = account_view(
-                layout.account_width,
-                body_height,
-                &clock,
-                "Usuário",
-                None,
-                field,
-                theme,
-            );
-            assert!(fixed_height(&body) <= body_height);
+            let body = account_view(&layout, &clock, "Usuário", None, field, theme);
+            assert!(fixed_height(&body) <= layout.body_height());
+        }
+    }
+
+    #[test]
+    fn portrait_is_centered_and_clock_and_password_are_equidistant() {
+        let (clock_height, name_height, form_height) = (114.0, 28.0, 84.0);
+        for height in [600.0, 720.0, 1080.0] {
+            let layout = LockLayout::new(1280.0, height);
+            let portrait = layout
+                .centered_portrait(clock_height, name_height, form_height)
+                .expect("enough room for the centered portrait");
+            let clock_bottom = portrait.clock_top + clock_height;
+            let photo_top = clock_bottom + portrait.gap;
+            let photo_bottom = photo_top + portrait.size;
+            let password_top = photo_bottom + portrait.gap;
+
+            assert_eq!((photo_top + photo_bottom) * 0.5, height * 0.5);
+            assert_eq!(photo_top - clock_bottom, password_top - photo_bottom);
+            assert!(portrait.clock_top >= BODY_TOP);
+            assert!(password_top + form_height <= BODY_TOP + layout.body_height());
         }
     }
 }

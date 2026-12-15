@@ -23,7 +23,7 @@ const PANEL_HEIGHT: f32 = 516.0;
 // joins it to the rail through the continuous bottom perimeter.
 pub const PANEL_BOTTOM_GAP: f32 = crate::BORDER_SIZE;
 
-const SEARCH_HEIGHT: f32 = material::component::BUTTON_HEIGHT + material_space::MD;
+const SEARCH_HEIGHT: f32 = material::component::BUTTON_HEIGHT + material_space::SM;
 const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;

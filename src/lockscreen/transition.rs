@@ -1,10 +1,11 @@
 use std::time::Duration;
 
-const BACKDROP: Duration = Duration::from_millis(600);
+const BACKDROP_OPEN: Duration = Duration::from_millis(600);
+const BACKDROP_CLOSE: Duration = Duration::from_millis(420);
 const EXIT_DIM_HOLD: Duration = Duration::from_millis(120);
 const CONTENT_DELAY: Duration = Duration::from_millis(130);
 const CONTENT_FADE: Duration = crate::material::motion::EFFECTS_DEFAULT;
-pub(super) const EXIT_DURATION: Duration = BACKDROP.saturating_add(EXIT_DIM_HOLD);
+pub(super) const EXIT_DURATION: Duration = BACKDROP_CLOSE.saturating_add(EXIT_DIM_HOLD);
 
 const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 
@@ -12,24 +13,27 @@ const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 pub(super) struct Frame {
     pub backdrop: f32,
     pub content_opacity: f32,
+    pub dimming: f32,
 }
 
 pub(super) fn opening(elapsed: Duration, backdrop_elapsed: Option<Duration>) -> Frame {
     Frame {
-        backdrop: backdrop_elapsed.map_or(0.0, |time| normalized(time, BACKDROP)),
+        backdrop: backdrop_elapsed.map_or(0.0, |time| normalized(time, BACKDROP_OPEN)),
         content_opacity: normalized(elapsed.saturating_sub(CONTENT_DELAY), CONTENT_FADE),
+        dimming: 0.0,
     }
 }
 
 pub(super) fn opening_active(elapsed: Duration, backdrop_elapsed: Option<Duration>) -> bool {
-    elapsed < CONTENT_DELAY + CONTENT_FADE || backdrop_elapsed.is_some_and(|time| time < BACKDROP)
+    elapsed < CONTENT_DELAY + CONTENT_FADE
+        || backdrop_elapsed.is_some_and(|time| time < BACKDROP_OPEN)
 }
 
 pub(super) fn closing(origin: Frame, progress: f32) -> Frame {
     let elapsed = EXIT_DURATION.mul_f32(progress.clamp(0.0, 1.0));
     Frame {
-        backdrop: origin.backdrop * normalized(BACKDROP.saturating_sub(elapsed), BACKDROP),
-        content_opacity: origin.content_opacity * (1.0 - normalized(elapsed, CONTENT_FADE)),
+        dimming: 1.0 - normalized(BACKDROP_CLOSE.saturating_sub(elapsed), BACKDROP_CLOSE),
+        ..origin
     }
 }
 
@@ -70,39 +74,38 @@ mod tests {
         assert_eq!(waiting.content_opacity, 1.0);
         assert_eq!(waiting.backdrop, 0.0);
         assert!(opening_active(instant, Some(Duration::ZERO)));
-        assert_eq!(opening(BACKDROP, Some(BACKDROP)).backdrop, 1.0);
+        assert_eq!(opening(BACKDROP_OPEN, Some(BACKDROP_OPEN)).backdrop, 1.0);
     }
 
     #[test]
-    fn unlocking_fades_content_before_black_cover() {
-        let origin = opening(BACKDROP, Some(BACKDROP));
-        assert_eq!(closing(origin, 0.0).backdrop, origin.backdrop);
-        assert_eq!(closing(origin, 0.0).content_opacity, origin.content_opacity);
-        let middle = closing(origin, 0.5);
-        assert_eq!(middle.content_opacity, 0.0);
-        assert!(middle.backdrop > 0.0);
+    fn unlocking_dims_the_backdrop_and_content_as_one_scene() {
+        let origin = opening(BACKDROP_OPEN, Some(BACKDROP_OPEN));
+        assert_eq!(closing(origin, 0.0).dimming, 0.0);
+        let frame = closing(origin, 0.5);
+        assert_eq!(frame.backdrop, origin.backdrop);
+        assert_eq!(frame.content_opacity, origin.content_opacity);
+        assert!(frame.dimming > 0.0 && frame.dimming < 1.0);
     }
 
     #[test]
-    fn dimming_on_exit_retraces_the_entry_at_the_same_speed() {
-        let origin = opening(BACKDROP, Some(BACKDROP));
+    fn dimming_on_exit_retraces_the_entry_curve_over_the_shorter_duration() {
+        let origin = opening(BACKDROP_OPEN, Some(BACKDROP_OPEN));
         for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let elapsed = BACKDROP.mul_f32(fraction);
+            let elapsed = BACKDROP_CLOSE.mul_f32(fraction);
             let progress = elapsed.as_secs_f32() / EXIT_DURATION.as_secs_f32();
-            let reverse = BACKDROP.saturating_sub(elapsed);
-            let expected = opening(reverse, Some(reverse)).backdrop;
-            assert!((closing(origin, progress).backdrop - expected).abs() < 0.00001);
+            let reverse = BACKDROP_OPEN.mul_f32(1.0 - fraction);
+            let expected = 1.0 - opening(reverse, Some(reverse)).backdrop;
+            assert!((closing(origin, progress).dimming - expected).abs() < 0.00001);
         }
     }
 
     #[test]
     fn unlocking_holds_the_black_cover_before_releasing_the_session() {
-        let origin = opening(BACKDROP, Some(BACKDROP));
+        let origin = opening(BACKDROP_OPEN, Some(BACKDROP_OPEN));
         let almost_done = EXIT_DURATION - EXIT_DIM_HOLD / 2;
         let hold_progress = almost_done.as_secs_f32() / EXIT_DURATION.as_secs_f32();
         let frame = closing(origin, hold_progress);
-        assert_eq!(frame.backdrop, 0.0);
-        assert_eq!(frame.content_opacity, 0.0);
-        assert_eq!(closing(origin, 1.0).backdrop, 0.0);
+        assert_eq!(frame.dimming, 1.0);
+        assert_eq!(closing(origin, 1.0).dimming, 1.0);
     }
 }

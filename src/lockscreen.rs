@@ -196,30 +196,42 @@ pub fn view(monitor: &Monitor) -> LayerWindow {
         )
     });
 
+    if frame.dimming >= 1.0 {
+        return solid_cover();
+    }
     let image = if frame.backdrop > 0.0 {
         backdrop_image(desktop_image, wallpaper)
     } else {
         None
     };
     let background = backdrop_view(image, frame.backdrop);
-
-    if frame.content_opacity <= 0.0 {
-        return LayerWindow::new()
-            .width(Full)
-            .height(Full)
-            .child(background);
+    let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(background)];
+    if frame.content_opacity > 0.0 {
+        let layout = LockLayout::new(width, height);
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .opacity(frame.content_opacity)
+                .child(layout.content(&clock, &user, portrait, field, theme)),
+        ));
     }
-    let layout = LockLayout::new(width, height);
-    let content = Rectangle::new()
-        .width(Parent)
-        .height(Parent)
-        .opacity(frame.content_opacity)
-        .child(layout.content(&clock, &user, portrait, field, theme));
-    LayerWindow::new().width(Full).height(Full).child(
-        Stack::new(vec![Box::new(background), Box::new(content)])
-            .width(Parent)
-            .height(Parent),
-    )
+    if frame.dimming > 0.0 {
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .fill(Color::blend(
+                    Color::TRANSPARENT,
+                    Color::BLACK,
+                    frame.dimming,
+                )),
+        ));
+    }
+    LayerWindow::new()
+        .width(Full)
+        .height(Full)
+        .child(Stack::new(layers).width(Parent).height(Parent))
 }
 
 fn solid_cover() -> LayerWindow {
