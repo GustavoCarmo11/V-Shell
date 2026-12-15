@@ -15,7 +15,6 @@ use crate::material::{
     type_size as material_type,
 };
 use crate::motion::{Motion, PanelId, PanelMotionSample, Spring, SpringConfig};
-use crate::rail_popout::ExitFade;
 use crate::theme::{SurfaceLayer, ThemeColors};
 
 pub const PANEL_WIDTH: f32 = 640.0;
@@ -24,7 +23,7 @@ const PANEL_HEIGHT: f32 = 516.0;
 // joins it to the rail through the continuous bottom perimeter.
 pub const PANEL_BOTTOM_GAP: f32 = crate::BORDER_SIZE;
 
-const SEARCH_HEIGHT: f32 = 42.0;
+const SEARCH_HEIGHT: f32 = material::component::BUTTON_HEIGHT + material_space::MD;
 const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
@@ -386,7 +385,6 @@ impl LauncherState {
     }
 
     pub fn panel(theme: ThemeColors, motion: PanelMotionSample, height: f32) -> Rectangle {
-        let content_opacity = EXIT_FADE.with_borrow_mut(|fade| fade.opacity(motion));
         let viewport_height = (height - PANEL_CHROME_HEIGHT).max(ROW_HEIGHT);
         let app_list = if motion.progress > 0.001 {
             Self::results(theme, viewport_height)
@@ -442,7 +440,7 @@ impl LauncherState {
             .width(PANEL_WIDTH)
             .height(height)
             .radius(material_shape::PANEL)
-            .opacity(content_opacity)
+            .opacity(motion.content_opacity)
             .clip()
             .on_click(|_| {})
             .padding(PANEL_PADDING)
@@ -567,10 +565,6 @@ fn list_height(count: usize) -> f32 {
 }
 
 thread_local! {
-    static EXIT_FADE: RefCell<ExitFade> = RefCell::new(ExitFade::new(
-        material::motion::PANEL_EXIT_FADE_DURATION,
-        material::motion::PANEL_EXIT_OPACITY,
-    ));
     static ICON_VARIANTS: RefCell<HashMap<PathBuf, PathBuf>> = RefCell::new(HashMap::new());
 }
 

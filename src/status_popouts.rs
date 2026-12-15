@@ -15,7 +15,7 @@ use crate::material::{self, shape as material_shape, space as material_space};
 use crate::material::{component, type_size};
 use crate::motion::{Motion, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE};
 use crate::rail_battery::RailBattery;
-use crate::rail_popout::{CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
+use crate::rail_popout::{CONTENT_FADE, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
 use crate::theme::ThemeColors;
 
 mod audio_devices;
@@ -48,7 +48,6 @@ struct SelectionState {
     changed_at: Instant,
     target_height: f32,
     size_motion: Spring,
-    exit_fade: ExitFade,
 }
 
 impl Default for SelectionState {
@@ -60,7 +59,6 @@ impl Default for SelectionState {
             changed_at: now,
             target_height: 0.0,
             size_motion: Spring::new(0.0, SpringConfig::panel_resize()),
-            exit_fade: ExitFade::default(),
         }
     }
 }
@@ -258,11 +256,6 @@ pub fn status_popout(
     bottom_frame: f32,
 ) -> StatusPopout {
     let motion = Motion::sample(PanelId::QuickSettings, TRAVEL);
-    let content_opacity = selection()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .exit_fade
-        .opacity(motion);
     if motion.settled && !motion.is_open {
         return StatusPopout {
             widget: Rectangle::new().width(width).height(height),
@@ -371,7 +364,7 @@ pub fn status_popout(
     let panel = Rectangle::new()
         .width(POPOUT_WIDTH)
         .height(panel_height)
-        .opacity(content_opacity)
+        .opacity(motion.content_opacity)
         .align_child(Center, Center)
         .child(content);
     let surface_y = (height - panel_height - bottom_frame).max(16.0);

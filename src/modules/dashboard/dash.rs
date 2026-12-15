@@ -1,16 +1,19 @@
+use std::cell::RefCell;
 use std::env;
 use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use amane::{
-    Center, Color, Column, Image, Key, Parent, Rectangle, Row, Service, Stack, Start, Text, Widget,
+    Animation, Center, Color, Column, Easing, Image, Key, Parent, Rectangle, Row, Service, Stack,
+    Start, Text, Widget,
 };
 
 use crate::material::{
-    self, icon as material_icon, shape as material_shape, space as material_space,
+    self, icon as material_icon, motion, shape as material_shape, space as material_space,
     type_size as material_type,
 };
+use crate::motion::{Spring, SpringConfig};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
 const CONTENT_HEIGHT: f32 = 448.0;
@@ -108,6 +111,84 @@ const MONTHS: [&str; 12] = [
 ];
 const MIN_MONTH: i32 = 12; // January, year 1
 const MAX_MONTH: i32 = 9999 * 12 + 11;
+const MONTH_SLIDE: f32 = material_space::XL;
+
+thread_local! {
+    static CALENDAR_MOTION: RefCell<Option<CalendarMotion>> = const { RefCell::new(None) };
+}
+
+struct CalendarMotion {
+    month: i32,
+    leaving: bool,
+    opacity: Animation<f32>,
+    slide: Spring,
+}
+
+struct CalendarFrame {
+    month: i32,
+    opacity: f32,
+    x: f32,
+}
+
+impl CalendarFrame {
+    fn viewport(&self, height: f32, content: Rectangle) -> Rectangle {
+        Rectangle::new()
+            .width(Parent)
+            .height(height)
+            .clip()
+            .child(content.opacity(self.opacity).translate(self.x, 0.0))
+    }
+}
+
+impl CalendarMotion {
+    fn new(month: i32) -> Self {
+        Self {
+            month,
+            leaving: false,
+            opacity: Animation::new(1.0),
+            slide: Spring::new(0.0, SpringConfig::expressive_default_spatial()),
+        }
+    }
+
+    fn sample(&mut self, target: i32) -> CalendarFrame {
+        let direction = (self.month - target).signum() as f32;
+        let opacity = self.opacity.value();
+        let entry = SpringConfig::expressive_default_spatial();
+        // Swap at zero opacity so the title and days enter from the opposite side together.
+        if direction != 0.0 && opacity == 0.0 {
+            self.month = target;
+            self.slide = Spring::new(-direction * MONTH_SLIDE, entry);
+        }
+        let leaving = self.month != target;
+        if leaving != self.leaving {
+            let (duration, destination) = if leaving {
+                (motion::EFFECTS_FAST, 0.0)
+            } else {
+                (motion::EFFECTS_MEDIUM, 1.0)
+            };
+            self.opacity = Animation::new(opacity)
+                .duration(duration)
+                .easing(Easing::Out);
+            self.opacity.to(destination);
+            self.leaving = leaving;
+        }
+        if leaving {
+            self.slide
+                .set_target_with_config(direction * MONTH_SLIDE, SpringConfig::component());
+        } else {
+            self.slide.set_target_with_config(0.0, entry);
+        }
+        let slide = self.slide.sample();
+        if !slide.settled {
+            amane::request_frame();
+        }
+        CalendarFrame {
+            month: self.month,
+            opacity: self.opacity.value(),
+            x: slide.position,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Calendar(Option<i32>);
@@ -130,17 +211,22 @@ fn move_month(delta: i32) {
     state.0 = (month != current).then_some(month);
 }
 
-pub(super) fn reset_calendar() {
+fn show_current_month() {
     if Calendar::read().0.is_some() {
         Calendar::write().0 = None;
     }
+}
+
+pub(super) fn reset_calendar() {
+    show_current_month();
+    CALENDAR_MOTION.with_borrow_mut(|motion| *motion = None);
 }
 
 pub(super) fn handle_key(key: Key) {
     match key {
         Key::Left => move_month(-1),
         Key::Right => move_month(1),
-        Key::Home => reset_calendar(),
+        Key::Home => show_current_month(),
         _ => {}
     }
 }
@@ -305,7 +391,13 @@ fn profile_image() -> Option<Rectangle> {
 
 fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
     let current = current_month(clock);
-    let displayed = Calendar::read().0.unwrap_or(current);
+    let target = Calendar::read().0.unwrap_or(current);
+    let frame = CALENDAR_MOTION.with_borrow_mut(|motion| {
+        motion
+            .get_or_insert_with(|| CalendarMotion::new(target))
+            .sample(target)
+    });
+    let displayed = frame.month;
     let year = displayed.div_euclid(12);
     let month = displayed.rem_euclid(12) as u32 + 1;
     let title = format!("{} {}", MONTHS[month as usize - 1], year);
@@ -315,7 +407,8 @@ fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
     const WEEKDAY_HEIGHT: f32 = 24.0;
     const CELL_WIDTH: f32 = (CALENDAR_WIDTH - 2.0 * material_space::LG - 6.0 * GRID_GAP) / 7.0;
     const CELL_HEIGHT: f32 = 48.0;
-    const GRID_HEIGHT: f32 = WEEKDAY_HEIGHT + 6.0 * (CELL_HEIGHT + GRID_GAP);
+    const DAYS_HEIGHT: f32 = 6.0 * CELL_HEIGHT + 5.0 * GRID_GAP;
+    const GRID_HEIGHT: f32 = WEEKDAY_HEIGHT + GRID_GAP + DAYS_HEIGHT;
 
     let mut rows: Vec<Box<dyn Widget>> = Vec::new();
     let weekdays = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
@@ -335,14 +428,12 @@ fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
             ) as Box<dyn Widget>
         })
         .collect();
-    rows.push(Box::new(
-        Row::new(weekday_cells)
-            .width(Parent)
-            .height(WEEKDAY_HEIGHT)
-            .gap(GRID_GAP)
-            .align(Center)
-            .justify(Start),
-    ));
+    let weekdays = Row::new(weekday_cells)
+        .width(Parent)
+        .height(WEEKDAY_HEIGHT)
+        .gap(GRID_GAP)
+        .align(Center)
+        .justify(Start);
 
     for week in 0..6 {
         let mut cells: Vec<Box<dyn Widget>> = Vec::new();
@@ -399,6 +490,27 @@ fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
         ));
     }
 
+    let title = frame.viewport(
+        material::component::ICON_BUTTON,
+        Rectangle::new()
+            .width(Parent)
+            .height(Parent)
+            .align_child(Start, Center)
+            .child(
+                Text::new(title)
+                    .size(material_type::HEADLINE_SMALL)
+                    .color(theme.text)
+                    .elide(),
+            ),
+    );
+    let day_grid = frame.viewport(
+        DAYS_HEIGHT,
+        Rectangle::new()
+            .width(Parent)
+            .height(Parent)
+            .child(Column::new(rows).width(Parent).height(Parent).gap(GRID_GAP)),
+    );
+
     Rectangle::new()
         .width(CALENDAR_WIDTH)
         .height(CONTENT_HEIGHT)
@@ -409,30 +521,25 @@ fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
             Column::new(vec![
                 Box::new(
                     Row::new(vec![
-                        Box::new(
-                            Text::new(title)
-                                .size(material_type::HEADLINE_SMALL)
-                                .color(theme.text)
-                                .elide(),
-                        ),
+                        Box::new(title),
                         Box::new(month_button(
                             "today",
                             material::icon::TODAY,
-                            current != displayed,
+                            current != target,
                             theme,
-                            || Calendar::write().0 = None,
+                            show_current_month,
                         )),
                         Box::new(month_button(
                             "previous",
                             material::icon::CHEVRON_LEFT,
-                            displayed > MIN_MONTH,
+                            target > MIN_MONTH,
                             theme,
                             || move_month(-1),
                         )),
                         Box::new(month_button(
                             "next",
                             material::icon::CHEVRON_RIGHT,
-                            displayed < MAX_MONTH,
+                            target < MAX_MONTH,
                             theme,
                             || move_month(1),
                         )),
@@ -443,7 +550,7 @@ fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
                     .align(Center),
                 ),
                 Box::new(
-                    Column::new(rows)
+                    Column::new(vec![Box::new(weekdays), Box::new(day_grid)])
                         .width(Parent)
                         .height(GRID_HEIGHT)
                         .gap(GRID_GAP)
@@ -507,5 +614,22 @@ mod tests {
         assert_eq!(first_weekday(2027, 1), 5);
         assert_eq!(first_weekday(2000, 3), 3);
         assert_eq!(first_weekday(1900, 3), 4);
+    }
+
+    #[test]
+    fn month_change_swaps_to_the_latest_target_after_the_exit_fade() {
+        let month = 2026 * 12 + 11;
+        for direction in [-1, 1] {
+            let mut motion = CalendarMotion::new(month);
+            assert_eq!(motion.sample(month + direction).month, month);
+            assert_eq!(motion.slide.target(), -direction as f32 * MONTH_SLIDE);
+
+            motion.opacity = Animation::new(0.0);
+            let target = month + 2 * direction;
+            let entering = motion.sample(target);
+            assert_eq!(entering.month, target);
+            assert_eq!(motion.slide.target(), 0.0);
+            assert!(entering.x * direction as f32 >= 0.0);
+        }
     }
 }

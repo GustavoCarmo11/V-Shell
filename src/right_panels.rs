@@ -118,6 +118,7 @@ const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
 const CONTROL_VALUE_HOLD: Duration = Duration::from_millis(1100);
 const MEDIA_FEEDBACK_DURATION: Duration = Duration::from_millis(3300);
+const CONTROLS_HIDE_DURATION: Duration = Duration::from_millis(370);
 const CONTROL_ICON_GAP: Duration = Duration::from_millis(40);
 const CONTROL_INDICATOR_FADE: Duration = material::motion::EFFECTS_FAST;
 const REVEAL_BEFORE_GLYPH_FADE: f32 = 0.9;
@@ -270,6 +271,7 @@ struct ControlState {
     hovered: bool,
     feedback_until: Option<Instant>,
     reveal: Animation<f32>,
+    reveal_target: bool,
 }
 
 impl ControlState {
@@ -282,7 +284,8 @@ impl ControlState {
             brightness: SliderState::new(brightness, brightness_icon(brightness)),
             hovered: false,
             feedback_until: None,
-            reveal: Animation::new(0.0).duration(material::motion::SPATIAL_DEFAULT),
+            reveal: Animation::new(0.0),
+            reveal_target: false,
         }
     }
 
@@ -307,11 +310,17 @@ impl ControlState {
             self.feedback_until = None;
         }
         let showing_feedback = self.feedback_until.is_some();
-        self.reveal.to(if self.hovered || showing_feedback {
-            1.0
-        } else {
-            0.0
-        });
+        let reveal_target = self.hovered || showing_feedback;
+        if reveal_target != self.reveal_target {
+            let duration = if reveal_target {
+                material::motion::SPATIAL_DEFAULT
+            } else {
+                CONTROLS_HIDE_DURATION
+            };
+            self.reveal = Animation::new(self.reveal.value()).duration(duration);
+            self.reveal.to(if reveal_target { 1.0 } else { 0.0 });
+            self.reveal_target = reveal_target;
+        }
         if showing_feedback && !self.hovered {
             request_frame();
         }
@@ -503,7 +512,8 @@ pub fn power_key(key: Key) {
 }
 
 pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
-    let progress = Motion::progress(PanelId::PowerMenu).clamp(0.0, 1.0);
+    let motion = Motion::sample(PanelId::PowerMenu, (0.0, 0.0));
+    let progress = motion.progress.clamp(0.0, 1.0);
     let available_height = (monitor.height as f32 - 2.0 * crate::BORDER_SIZE).max(1.0);
     let scale = POWER_SCALE
         .min(available_height / POWER_HEIGHT)
@@ -512,6 +522,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
     let content = Rectangle::new()
         .width(Parent)
         .height(Parent)
+        .opacity(motion.content_opacity)
         .align_child(Center, Center);
     if progress <= 0.001 {
         return panel(monitor, width, height, progress, content);

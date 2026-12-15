@@ -10,6 +10,9 @@ use crate::theme::ThemeColors;
 
 const ACCOUNT_WIDTH: f32 = 320.0;
 const MAX_PORTRAIT: f32 = 168.0;
+const BODY_TOP: f32 = space::LG;
+const BOTTOM_INSET: f32 = space::LG;
+const POWER_GAP: f32 = space::LG;
 
 pub(super) struct LockLayout {
     width: f32,
@@ -29,6 +32,10 @@ impl LockLayout {
         }
     }
 
+    fn body_height(&self) -> f32 {
+        (self.height - BODY_TOP - power::HEIGHT - POWER_GAP - BOTTOM_INSET).max(1.0)
+    }
+
     pub(super) fn content(
         &self,
         clock: &RailClock,
@@ -37,10 +44,7 @@ impl LockLayout {
         field: FieldState,
         theme: ThemeColors,
     ) -> Stack {
-        let bottom_inset = space::LG;
-        let reserved = power::HEIGHT + space::MD + bottom_inset;
-        let body_top = space::LG;
-        let body_height = (self.height - reserved - body_top).max(1.0);
+        let body_height = self.body_height();
         let body = account_view(
             self.account_width,
             body_height,
@@ -55,7 +59,7 @@ impl LockLayout {
                 Rectangle::new()
                     .width(Parent)
                     .height(body_height)
-                    .translate(0.0, body_top)
+                    .translate(0.0, BODY_TOP)
                     .align_child(Center, Center)
                     .child(body),
             ),
@@ -64,7 +68,7 @@ impl LockLayout {
                     .width(Parent)
                     .height(Parent)
                     .padding(amane::Padding {
-                        bottom: bottom_inset,
+                        bottom: BOTTOM_INSET,
                         ..Default::default()
                     })
                     .align_child(Center, End)
@@ -105,7 +109,7 @@ fn clock_display(clock: &RailClock, width: f32, size: f32, theme: ThemeColors) -
         )),
     ])
     .width(width)
-    .gap(space::XS)
+    .gap(space::SM)
     .align(Center)
 }
 
@@ -132,20 +136,23 @@ fn account_view(
         type_size::DISPLAY_SMALL
     };
     let clock = clock_display(clock, width, clock_size, theme);
-    let portrait_size = (height
-        - fixed_height(&clock)
-        - fixed_height(&form)
-        - fixed_height(&username)
-        - 3.0 * space::MD)
+    let remaining =
+        (height - fixed_height(&clock) - fixed_height(&form) - fixed_height(&username)).max(0.0);
+    let min_portrait = material::component::ICON_BUTTON;
+    let portrait_gap = ((remaining - min_portrait) / 3.0).clamp(space::MD, space::XL);
+    let portrait_size = (remaining - 3.0 * portrait_gap)
         .min(width)
         .min(MAX_PORTRAIT);
     let mut rows: Vec<Box<dyn Widget>> = vec![Box::new(clock)];
-    if portrait_size >= material::component::ICON_BUTTON {
+    let gap = if portrait_size >= min_portrait {
         rows.push(Box::new(portrait_view(portrait, portrait_size, theme)));
-    }
+        portrait_gap
+    } else {
+        (remaining / 2.0).min(space::XL)
+    };
     rows.push(Box::new(username));
     rows.push(Box::new(form));
-    Column::new(rows).width(width).gap(space::MD).align(Center)
+    Column::new(rows).width(width).gap(gap).align(Center)
 }
 
 fn portrait_view(path: Option<PathBuf>, size: f32, theme: ThemeColors) -> Rectangle {
@@ -187,7 +194,7 @@ mod tests {
         let theme = crate::theme::Theme::snapshot();
         for (width, height) in [(360.0, 320.0), (480.0, 360.0), (800.0, 360.0)] {
             let layout = LockLayout::new(width, height);
-            let body_height = height - power::HEIGHT - 2.0 * space::LG - space::MD;
+            let body_height = layout.body_height();
             let body = account_view(
                 layout.account_width,
                 body_height,

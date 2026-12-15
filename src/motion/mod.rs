@@ -1,7 +1,9 @@
 mod deformation;
+mod exit_fade;
 mod presets;
 mod spring;
 
+pub use exit_fade::ExitFade;
 pub use spring::{Spring, SpringConfig};
 
 use std::collections::HashMap;
@@ -76,12 +78,14 @@ pub struct PanelMotionSample {
     /// Destination state; it does not imply that the spring has settled.
     pub is_open: bool,
     pub settled: bool,
+    pub content_opacity: f32,
 }
 
 struct PanelState {
     motion: Spring,
     deformer: BlobDeformer,
     close_deadline: Option<Instant>,
+    exit_fade: ExitFade,
 }
 
 impl PanelState {
@@ -90,6 +94,7 @@ impl PanelState {
             motion: Spring::new(0.0, PANEL_OPEN),
             deformer: BlobDeformer::new(),
             close_deadline: None,
+            exit_fade: ExitFade::default(),
         }
     }
 }
@@ -303,6 +308,7 @@ impl Motion {
             .as_transform(deformation_strength);
         let target_is_open = panel_state.motion.target() >= 0.5;
         let settled = movement.settled && !deformation_active;
+        let content_opacity = panel_state.exit_fade.opacity(target_is_open, settled);
         drop(inner);
         drop(state);
 
@@ -320,11 +326,8 @@ impl Motion {
             deformation,
             is_open: target_is_open,
             settled,
+            content_opacity,
         }
-    }
-
-    pub fn progress(panel: PanelId) -> f32 {
-        Self::sample(panel, (0.0, 0.0)).progress
     }
 
     pub fn is_open(panel: PanelId) -> bool {

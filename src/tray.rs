@@ -17,7 +17,7 @@ use crate::material::{self, component, icon, interaction, shape, space, type_siz
 use crate::motion::{
     Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE,
 };
-use crate::rail_popout::{CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
+use crate::rail_popout::{CONTENT_FADE, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
 const PLATE_PAD: f32 = space::XS;
@@ -459,10 +459,6 @@ fn action_row(
     }
 }
 
-thread_local! {
-    static MENU_EXIT_FADE: RefCell<ExitFade> = RefCell::new(ExitFade::default());
-}
-
 pub fn popout(
     monitor: &Monitor,
     items: &[TrayItem],
@@ -480,7 +476,6 @@ pub fn popout(
         return None;
     }
     let motion = Motion::sample(PanelId::Tray, TRAVEL);
-    let content_opacity = MENU_EXIT_FADE.with_borrow_mut(|fade| fade.opacity(motion));
     if !motion.is_open && motion.settled {
         let mut state = MenuState::write();
         state.active = None;
@@ -525,7 +520,7 @@ pub fn popout(
     let panel = Rectangle::new()
         .width(width)
         .height(panel_height)
-        .opacity(content_opacity)
+        .opacity(motion.content_opacity)
         .child(amane::Stack::new(layers).width(Parent).height(Parent));
     let output = menu.output;
     let address = menu.item.address;

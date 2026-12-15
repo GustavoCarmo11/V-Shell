@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use amane::{Animation, Easing, End, InputArea, Parent, Rectangle, Start, Transform};
+use amane::{End, InputArea, Parent, Rectangle, Start, Transform};
 
 use crate::material::{motion, shape};
 use crate::motion::{PanelMotionSample, SpringConfig};
@@ -13,41 +13,6 @@ pub const SECTION_RESIZE: SpringConfig = SpringConfig {
     damping: 23.5,
     ..SpringConfig::panel_resize()
 };
-
-pub struct ExitFade {
-    animation: Animation<f32>,
-    duration: Duration,
-    closing_opacity: f32,
-}
-
-impl Default for ExitFade {
-    fn default() -> Self {
-        Self::new(CONTENT_FADE, 0.0)
-    }
-}
-
-impl ExitFade {
-    pub fn new(duration: Duration, closing_opacity: f32) -> Self {
-        Self {
-            animation: Animation::new(1.0).duration(duration).easing(Easing::InOut),
-            duration,
-            closing_opacity,
-        }
-    }
-
-    pub fn opacity(&mut self, motion: PanelMotionSample) -> f32 {
-        if !motion.is_open && motion.settled {
-            *self = Self::new(self.duration, self.closing_opacity);
-            return 0.0;
-        }
-        self.animation.to(if motion.is_open {
-            1.0
-        } else {
-            self.closing_opacity
-        });
-        self.animation.value()
-    }
-}
 
 #[derive(Clone, Copy)]
 pub struct Geometry {
@@ -124,39 +89,4 @@ impl Geometry {
 pub fn smoothstep(value: f32) -> f32 {
     let t = value.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exit_fade_keeps_its_closing_opacity_after_reopening() {
-        let closing = PanelMotionSample {
-            progress: 0.5,
-            velocity: -1.0,
-            deformation: Transform::IDENTITY,
-            is_open: false,
-            settled: false,
-        };
-        let mut fade = ExitFade::new(Duration::ZERO, 0.85);
-        assert_eq!(fade.opacity(closing), 0.85);
-        assert_eq!(
-            fade.opacity(PanelMotionSample {
-                progress: 0.0,
-                velocity: 0.0,
-                settled: true,
-                ..closing
-            }),
-            0.0
-        );
-        assert_eq!(
-            fade.opacity(PanelMotionSample {
-                is_open: true,
-                ..closing
-            }),
-            1.0
-        );
-        assert_eq!(fade.opacity(closing), 0.85);
-    }
 }

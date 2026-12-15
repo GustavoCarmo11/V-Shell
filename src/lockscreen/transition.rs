@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 const BACKDROP: Duration = Duration::from_millis(780);
+const EXIT_DIM_HOLD: Duration = Duration::from_millis(120);
 const CONTENT_DELAY: Duration = Duration::from_millis(130);
 const CONTENT_FADE: Duration = crate::material::motion::EFFECTS_DEFAULT;
-pub(super) const EXIT_DURATION: Duration = BACKDROP;
+pub(super) const EXIT_DURATION: Duration = BACKDROP.saturating_add(EXIT_DIM_HOLD);
 
 const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 
@@ -80,18 +81,28 @@ mod tests {
         let middle = closing(origin, 0.5);
         assert_eq!(middle.content_opacity, 0.0);
         assert!(middle.backdrop > 0.0);
-        assert_eq!(closing(origin, 1.0).backdrop, 0.0);
     }
 
     #[test]
     fn dimming_on_exit_retraces_the_entry_at_the_same_speed() {
         let origin = opening(BACKDROP, Some(BACKDROP));
-        for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let reverse = BACKDROP.mul_f32(1.0 - progress);
-            assert_eq!(
-                closing(origin, progress).backdrop,
-                opening(reverse, Some(reverse)).backdrop
-            );
+        for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let elapsed = BACKDROP.mul_f32(fraction);
+            let progress = elapsed.as_secs_f32() / EXIT_DURATION.as_secs_f32();
+            let reverse = BACKDROP.saturating_sub(elapsed);
+            let expected = opening(reverse, Some(reverse)).backdrop;
+            assert!((closing(origin, progress).backdrop - expected).abs() < 0.00001);
         }
+    }
+
+    #[test]
+    fn unlocking_holds_the_black_cover_before_releasing_the_session() {
+        let origin = opening(BACKDROP, Some(BACKDROP));
+        let almost_done = EXIT_DURATION - EXIT_DIM_HOLD / 2;
+        let hold_progress = almost_done.as_secs_f32() / EXIT_DURATION.as_secs_f32();
+        let frame = closing(origin, hold_progress);
+        assert_eq!(frame.backdrop, 0.0);
+        assert_eq!(frame.content_opacity, 0.0);
+        assert_eq!(closing(origin, 1.0).backdrop, 0.0);
     }
 }

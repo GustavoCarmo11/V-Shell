@@ -7,8 +7,10 @@ use crate::material::{self, component, icon, interaction, shape, space, type_siz
 use crate::right_panels::logind_power;
 use crate::theme::{SurfaceLayer, ThemeColors};
 
-pub(super) const HEIGHT: f32 = component::BUTTON_HEIGHT + component::ICON + space::XS;
-const BUTTON_WIDTH: f32 = 116.0;
+pub(super) const HEIGHT: f32 = BUTTON_HEIGHT + component::ICON + space::SM;
+const BUTTON_HEIGHT: f32 = component::BUTTON_HEIGHT + space::SM;
+const BUTTON_WIDTH: f32 = 128.0;
+const BUTTON_GAP: f32 = space::MD;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -86,7 +88,7 @@ fn confirm(action: Action) {
 }
 
 pub(super) fn view(width: f32, theme: ThemeColors) -> Column {
-    let button_width = BUTTON_WIDTH.min((width - space::SM).max(0.0) * 0.5);
+    let button_width = BUTTON_WIDTH.min((width - BUTTON_GAP).max(0.0) * 0.5);
     let prompt = *Prompt::read();
     let make_button = |key, caption, glyph, action: fn()| {
         button(button_width, key, caption, glyph, theme, action)
@@ -147,15 +149,15 @@ pub(super) fn view(width: f32, theme: ThemeColors) -> Column {
         Box::new(
             Row::new(buttons)
                 .width(Parent)
-                .height(component::BUTTON_HEIGHT)
-                .gap(space::SM)
+                .height(BUTTON_HEIGHT)
+                .gap(BUTTON_GAP)
                 .align(Center)
                 .justify(Center),
         ),
     ])
     .width(width)
     .height(HEIGHT)
-    .gap(space::XS)
+    .gap(space::SM)
 }
 
 fn button(
@@ -174,7 +176,7 @@ fn button(
         .align_child(Center, Center)
         .child(
             Row::new(vec![
-                Box::new(material::icon(glyph, component::ICON_COMPACT, theme.accent)),
+                Box::new(material::icon(glyph, component::ICON, theme.accent)),
                 Box::new(
                     Text::new(caption)
                         .size(type_size::LABEL_LARGE)
@@ -186,10 +188,10 @@ fn button(
         );
     Rectangle::new()
         .width(width)
-        .height(component::BUTTON_HEIGHT)
+        .height(BUTTON_HEIGHT)
         .child(interaction::action(
             content,
-            component::BUTTON_HEIGHT,
+            BUTTON_HEIGHT,
             format!("lock-power-{key}"),
             interaction::StateLayer {
                 color: theme.text,

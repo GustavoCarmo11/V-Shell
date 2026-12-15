@@ -10,12 +10,12 @@ use amane::{
 };
 
 use crate::material::{self, component, icon, interaction, motion, shape, space, type_size};
+use crate::motion::ExitFade;
 use crate::theme::ThemeColors;
 
 const WIDTH: f32 = 384.0;
 const IMAGE_SIZE: f32 = 2.0 * component::ICON;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
-const CLOSING_CONTENT_OPACITY: f32 = 0.30;
 
 pub struct Popout {
     pub widget: Rectangle,
@@ -33,7 +33,7 @@ struct Toast {
 struct State {
     toast: Option<Toast>,
     reveal: Animation<f32>,
-    content_opacity: Animation<f32>,
+    exit_fade: ExitFade,
     open: bool,
 }
 
@@ -50,10 +50,8 @@ impl State {
         };
         let reveal = self.reveal.value();
         if open && reveal <= 0.001 {
-            self.content_opacity = Animation::new(1.0).duration(motion::EFFECTS_MEDIUM);
+            self.exit_fade = ExitFade::default();
         }
-        self.content_opacity
-            .to(if open { 1.0 } else { CLOSING_CONTENT_OPACITY });
         self.reveal = Animation::new(reveal).duration(duration).easing(easing);
         self.reveal.to(target);
     }
@@ -63,7 +61,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
         toast: None,
         reveal: Animation::new(0.0),
-        content_opacity: Animation::new(1.0).duration(motion::EFFECTS_MEDIUM),
+        exit_fade: ExitFade::default(),
         open: false,
     });
 }
@@ -154,7 +152,7 @@ pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
         let active = current.is_some();
         state.set_open(active);
         let reveal = state.reveal.value();
-        let content_opacity = state.content_opacity.value();
+        let content_opacity = state.exit_fade.opacity(active, reveal <= 0.001);
         let toast = state.toast.as_mut()?;
         if active && reveal == 1.0 && !toast.expiration_scheduled {
             schedule_expiration(&toast.notification);

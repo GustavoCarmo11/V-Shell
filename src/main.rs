@@ -567,6 +567,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 panel_height,
                 dashboard_available_width,
             )
+            .opacity(motion.content_opacity)
             .transform_matrix(deformation)
             .translate(0.0, panel_top),
         );
