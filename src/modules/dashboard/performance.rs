@@ -35,6 +35,11 @@ const TRAFFIC_INTERVAL: Duration = Duration::from_secs(1);
 const TEMPERATURE_INTERVAL: Duration = Duration::from_secs(3);
 const DISK_INTERVAL: Duration = Duration::from_secs(15);
 const TRAFFIC_STROKE: f32 = 2.0;
+const GRAPH_HEIGHT: f32 = 88.0;
+const GRAPH_TOP: f32 = HERO_HEIGHT
+    + ROW_GAP
+    + material_space::LG
+    + 2.0 * (material::component::ICON + material_space::SM);
 const CONTENT_WIDTH: f32 = MAIN_WIDTH + COLUMN_GAP + BATTERY_WIDTH;
 const CONTENT_HEIGHT: f32 = HERO_HEIGHT + ROW_GAP + METRIC_HEIGHT;
 const PREFERRED_SCALE: f32 = 1.10;
@@ -77,7 +82,7 @@ impl Service for HardwareStats {
                 traffic_rates(before, &counters, now.duration_since(*sampled_at))
             });
             previous = Some((counters, now));
-            if let Some(rates) = rates {
+            if let Some(rates) = rates.filter(|rates| Self::read().traffic_needs_sample(*rates)) {
                 let mut current = Self::write();
                 if current.enabled {
                     // Keep one sample beyond the left edge for the scrolling line.
@@ -111,6 +116,15 @@ impl Service for HardwareStats {
             }
             thread::sleep(TRAFFIC_INTERVAL.saturating_sub(now.elapsed()));
         }
+    }
+}
+
+impl HardwareStats {
+    fn traffic_needs_sample(&self, rates: [u64; 2]) -> bool {
+        // A full, flat history would redraw the same line on every animation frame.
+        self.enabled
+            && (self.traffic.len() <= TRAFFIC_SAMPLES
+                || self.traffic.iter().any(|&sample| sample != rates))
     }
 }
 
@@ -151,19 +165,25 @@ pub(super) fn view(
     let top_visible = visible_rows.start < HERO_HEIGHT * scale;
     let bottom_visible = visible_rows.end > (HERO_HEIGHT + ROW_GAP) * scale;
     let main_top = if top_visible {
-        hero_cards(hardware.temperature, theme)
+        hero_cards(hardware.temperature, theme, scale)
     } else {
-        Rectangle::new().width(MAIN_WIDTH).height(HERO_HEIGHT)
+        Rectangle::new()
+            .width(MAIN_WIDTH * scale)
+            .height(HERO_HEIGHT * scale)
     };
     let main_bottom = if bottom_visible {
-        metric_cards(&hardware, theme)
+        let graph_visible = visible_rows.start < (GRAPH_TOP + GRAPH_HEIGHT) * scale
+            && visible_rows.end > GRAPH_TOP * scale;
+        metric_cards(&hardware, theme, scale, graph_visible)
     } else {
-        Rectangle::new().width(MAIN_WIDTH).height(METRIC_HEIGHT)
+        Rectangle::new()
+            .width(MAIN_WIDTH * scale)
+            .height(METRIC_HEIGHT * scale)
     };
     let main_column = Column::new(vec![Box::new(main_top), Box::new(main_bottom)])
-        .width(MAIN_WIDTH)
-        .height(CONTENT_HEIGHT)
-        .gap(ROW_GAP)
+        .width(MAIN_WIDTH * scale)
+        .height(CONTENT_HEIGHT * scale)
+        .gap(ROW_GAP * scale)
         .align(Start)
         .justify(Start);
 
@@ -176,34 +196,34 @@ pub(super) fn view(
             battery.full(),
         )
     };
-    let battery_card = battery_tank_card(battery.0, battery.1 as f32, battery.2, battery.3, theme);
-    let cards = Rectangle::new()
-        .width(CONTENT_WIDTH)
-        .height(CONTENT_HEIGHT)
+    let battery_card = battery_tank_card(
+        battery.0,
+        battery.1 as f32,
+        battery.2,
+        battery.3,
+        theme,
+        scale,
+    );
+    // Scale the layout and fonts directly to keep glyphs on the fast path.
+    Rectangle::new()
+        .width(CONTENT_WIDTH * scale)
+        .height(CONTENT_HEIGHT * scale)
         .child(
             Row::new(vec![Box::new(main_column), Box::new(battery_card)])
-                .width(CONTENT_WIDTH)
-                .height(CONTENT_HEIGHT)
-                .gap(COLUMN_GAP)
+                .width(Parent)
+                .height(Parent)
+                .gap(COLUMN_GAP * scale)
                 .align(Start)
                 .justify(Start),
-        );
-    let (width, height) = content_size(available_width);
-    Rectangle::new()
-        .width(width)
-        .height(height)
-        .align_child(Center, Center)
-        .child(cards.scale(scale))
+        )
 }
 
-fn hero_cards(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
+fn hero_cards(temperature: Option<i32>, theme: ThemeColors, scale: f32) -> Rectangle {
     let cpu = Cpu::read().percent();
     let memory = {
         let memory = Memory::read();
         (memory.percent(), memory.used_kib(), memory.total_kib())
     };
-    let cpu_value = format!("{}%", cpu);
-    let ram_value = format!("{}%", memory.0);
     let ram_detail = format!(
         "{} / {} GiB",
         format_gib(memory.1.saturating_mul(1024)),
@@ -212,36 +232,41 @@ fn hero_cards(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
     let cpu_card = hero_card(
         material::icon::CPU,
         "CPU",
-        &cpu_value,
+        cpu,
         "Utilização total do processador",
-        (cpu as f32 / 100.0).clamp(0.0, 1.0),
-        Some(cpu_controls(temperature, theme)),
+        Some(cpu_controls(temperature, theme, scale)),
         theme,
+        scale,
     );
     let memory_card = hero_card(
         material::icon::MEMORY,
         "Memória",
-        &ram_value,
+        memory.0,
         &ram_detail,
-        (memory.0 as f32 / 100.0).clamp(0.0, 1.0),
         None,
         theme,
+        scale,
     );
 
     Rectangle::new()
-        .width(MAIN_WIDTH)
-        .height(HERO_HEIGHT)
+        .width(MAIN_WIDTH * scale)
+        .height(HERO_HEIGHT * scale)
         .child(
             Row::new(vec![Box::new(cpu_card), Box::new(memory_card)])
                 .width(Parent)
                 .height(Parent)
-                .gap(material_space::MD)
+                .gap(material_space::MD * scale)
                 .align(Start)
                 .justify(Start),
         )
 }
 
-fn metric_cards(hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
+fn metric_cards(
+    hardware: &HardwareStats,
+    theme: ThemeColors,
+    scale: f32,
+    graph_visible: bool,
+) -> Rectangle {
     let network = Network::read();
     let connection = if !network.connected() {
         "Desconectado"
@@ -251,40 +276,47 @@ fn metric_cards(hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
         network.ssid()
     };
     Rectangle::new()
-        .width(MAIN_WIDTH)
-        .height(METRIC_HEIGHT)
+        .width(MAIN_WIDTH * scale)
+        .height(METRIC_HEIGHT * scale)
         .child(
             Row::new(vec![
-                Box::new(network_card(connection, hardware, theme)),
-                Box::new(disk_card(hardware, theme)),
+                Box::new(network_card(
+                    connection,
+                    hardware,
+                    theme,
+                    scale,
+                    graph_visible,
+                )),
+                Box::new(disk_card(hardware, theme, scale)),
             ])
             .width(Parent)
             .height(Parent)
-            .gap(material_space::MD)
+            .gap(material_space::MD * scale)
             .align(Start)
             .justify(Start),
         )
 }
 
-fn cpu_controls(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
+fn cpu_controls(temperature: Option<i32>, theme: ThemeColors, scale: f32) -> Rectangle {
     let status = GameMode::status();
     let button = Rectangle::new()
         .width(Parent)
-        .height(material::component::BUTTON_HEIGHT)
+        .height(material::component::BUTTON_HEIGHT * scale)
         .align_child(Center, Center);
     let button = if status.busy {
         button.child(
             Row::new(vec![
-                Box::new(crate::material_shapes::compact_loading_indicator(
+                Box::new(crate::material_shapes::loading_indicator_at(
+                    material::component::ICON * scale,
                     theme.accent,
                 )),
                 Box::new(
                     Text::new("Aplicando…")
-                        .size(material::type_size::LABEL_LARGE)
+                        .size(material::type_size::LABEL_LARGE * scale)
                         .color(theme.text),
                 ),
             ])
-            .gap(material_space::SM)
+            .gap(material_space::SM * scale)
             .align(Center),
         )
     } else {
@@ -298,28 +330,29 @@ fn cpu_controls(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
             },
             status.enabled,
             theme,
+            scale,
             GameMode::toggle,
         ))
     };
     let mut controls: Vec<Box<dyn Widget>> = vec![
-        Box::new(temperature_badge(temperature, theme)),
+        Box::new(temperature_badge(temperature, theme, scale)),
         Box::new(button),
     ];
     if status.failed {
         controls.push(Box::new(
             Text::new("Falha ao alternar")
-                .size(material::type_size::BODY_SMALL)
+                .size(material::type_size::BODY_SMALL * scale)
                 .color(theme.error),
         ));
     }
     Rectangle::new()
-        .width(CPU_CONTROLS_WIDTH)
+        .width(CPU_CONTROLS_WIDTH * scale)
         .height(Parent)
         .child(
             Column::new(controls)
                 .width(Parent)
                 .height(Parent)
-                .gap(material_space::XS)
+                .gap(material_space::XS * scale)
                 .align(Center)
                 .justify(Center),
         )
@@ -328,52 +361,58 @@ fn cpu_controls(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
 fn hero_card(
     icon: &'static str,
     label: &str,
-    value: &str,
+    percent: u8,
     detail: &str,
-    progress: f32,
     trailing: Option<Rectangle>,
     theme: ThemeColors,
+    scale: f32,
 ) -> Rectangle {
     const CARD_WIDTH: f32 = (MAIN_WIDTH - material_space::MD) / 2.0;
     const INNER_WIDTH: f32 = CARD_WIDTH - 2.0 * material_space::LG;
 
     let accent = theme.accent;
     let content_width = match trailing.as_ref().map(Widget::width) {
-        Some(amane::Size::Fixed(width)) => INNER_WIDTH - width - material_space::MD,
-        _ => INNER_WIDTH,
+        Some(amane::Size::Fixed(width)) => (INNER_WIDTH - material_space::MD) * scale - width,
+        _ => INNER_WIDTH * scale,
     };
-    let progress_bar = progress_bar(progress, content_width, accent, theme.divider);
+    let progress_bar = progress_bar(
+        percent as f32 / 100.0,
+        content_width,
+        accent,
+        theme.divider,
+        scale,
+    );
 
     let content = Column::new(vec![
         Box::new(
             Row::new(vec![
                 Box::new(material_icon(
                     icon,
-                    material::component::ICON_COMPACT,
+                    material::component::ICON_COMPACT * scale,
                     accent,
                 )),
                 Box::new(
                     Text::new(label.to_owned())
-                        .size(material::type_size::TITLE_MEDIUM)
+                        .size(material::type_size::TITLE_MEDIUM * scale)
                         .color(accent),
                 ),
             ])
             .width(Parent)
-            .height(material::component::ICON)
-            .gap(material_space::SM)
+            .height(material::component::ICON * scale)
+            .gap(material_space::SM * scale)
             .align(Center)
             .justify(Start),
         ),
         Box::new(
-            Text::new(value.to_owned())
-                .size(material::type_size::DISPLAY_MEDIUM)
+            Text::new(format!("{percent}%"))
+                .size(material::type_size::DISPLAY_MEDIUM * scale)
                 .color(theme.text)
                 .elide(),
         ),
         Box::new(progress_bar),
         Box::new(
             Text::new(detail.to_owned())
-                .size(material::type_size::BODY_SMALL)
+                .size(material::type_size::BODY_SMALL * scale)
                 .color(theme.muted)
                 .wrap()
                 .max_lines(2),
@@ -381,7 +420,7 @@ fn hero_card(
     ])
     .width(Parent)
     .height(Parent)
-    .gap(material_space::SM)
+    .gap(material_space::SM * scale)
     .align(Start)
     .justify(Center);
     let mut items: Vec<Box<dyn Widget>> = vec![Box::new(content)];
@@ -389,16 +428,16 @@ fn hero_card(
         items.push(Box::new(trailing));
     }
     Rectangle::new()
-        .width(CARD_WIDTH)
-        .height(HERO_HEIGHT)
-        .radius(material_shape::CARD)
+        .width(CARD_WIDTH * scale)
+        .height(HERO_HEIGHT * scale)
+        .radius(material_shape::CARD * scale)
         .fill(super::card_surface(theme))
-        .padding(material_space::LG)
+        .padding(material_space::LG * scale)
         .child(
             Row::new(items)
                 .width(Parent)
                 .height(Parent)
-                .gap(material_space::MD)
+                .gap(material_space::MD * scale)
                 .align(Center),
         )
 }
@@ -412,7 +451,7 @@ fn temperature_shape(temperature: i32) -> ExpressiveShape {
     }
 }
 
-fn temperature_badge(temperature: Option<i32>, theme: ThemeColors) -> Rectangle {
+fn temperature_badge(temperature: Option<i32>, theme: ThemeColors, scale: f32) -> Rectangle {
     let (shape, label, foreground) = match temperature {
         Some(value) => (
             temperature_shape(value),
@@ -426,7 +465,7 @@ fn temperature_badge(temperature: Option<i32>, theme: ThemeColors) -> Rectangle 
     });
     let shape = TEMPERATURE_MORPH.with_borrow_mut(|morph| {
         morph.get_or_insert_with(|| ShapeMorph::new(shape)).canvas(
-            TEMPERATURE_BADGE,
+            TEMPERATURE_BADGE * scale,
             shape,
             background,
         )
@@ -439,21 +478,21 @@ fn temperature_badge(temperature: Option<i32>, theme: ThemeColors) -> Rectangle 
             Column::new(vec![
                 Box::new(material_icon(
                     material::icon::DEVICE_THERMOSTAT,
-                    material::component::ICON_COMPACT,
+                    material::component::ICON_COMPACT * scale,
                     foreground,
                 )),
                 Box::new(
                     Text::new(label)
-                        .size(material::type_size::TITLE_MEDIUM)
+                        .size(material::type_size::TITLE_MEDIUM * scale)
                         .color(foreground),
                 ),
             ])
-            .gap(material_space::XS)
+            .gap(material_space::XS * scale)
             .align(Center),
         );
     Rectangle::new()
-        .width(TEMPERATURE_BADGE)
-        .height(TEMPERATURE_BADGE)
+        .width(TEMPERATURE_BADGE * scale)
+        .height(TEMPERATURE_BADGE * scale)
         .child(
             Stack::new(vec![Box::new(shape), Box::new(reading)])
                 .width(Parent)
@@ -461,61 +500,77 @@ fn temperature_badge(temperature: Option<i32>, theme: ThemeColors) -> Rectangle 
         )
 }
 
-fn network_card(connection: &str, hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
+fn network_card(
+    connection: &str,
+    hardware: &HardwareStats,
+    theme: ThemeColors,
+    scale: f32,
+    graph_visible: bool,
+) -> Rectangle {
     const INNER_WIDTH: f32 = NETWORK_WIDTH - 2.0 * material_space::LG;
-    const GRAPH_HEIGHT: f32 = 88.0;
     let [download, upload] = hardware.traffic.back().copied().unwrap_or_default();
     let rate = |label, value, color| {
         Text::new(format!("{label} {}", format_rate(value)))
-            .size(material::type_size::BODY_MEDIUM)
+            .size(material::type_size::BODY_MEDIUM * scale)
             .color(color)
     };
     let header = Row::new(vec![
         Box::new(material_icon(
             material::icon::NETWORK,
-            material::component::ICON_COMPACT,
+            material::component::ICON_COMPACT * scale,
             theme.accent,
         )),
         Box::new(
             Text::new("Rede")
-                .size(material::type_size::TITLE_MEDIUM)
+                .size(material::type_size::TITLE_MEDIUM * scale)
                 .color(theme.text),
         ),
         Box::new(
             Text::new(connection)
-                .size(material::type_size::BODY_SMALL)
+                .size(material::type_size::BODY_SMALL * scale)
                 .color(theme.muted)
                 .elide(),
         ),
     ])
     .width(Parent)
-    .height(material::component::ICON)
-    .gap(material_space::SM)
+    .height(material::component::ICON * scale)
+    .gap(material_space::SM * scale)
     .align(Center);
     let rates = Row::new(vec![
         Box::new(rate("Download", download, theme.accent)),
         Box::new(rate("Upload", upload, theme.muted)),
     ])
     .width(Parent)
-    .height(material::component::ICON)
-    .gap(material_space::SM)
+    .height(material::component::ICON * scale)
+    .gap(material_space::SM * scale)
     .align(Center)
     .justify(amane::SpaceBetween);
-    let graph = traffic_graph(hardware, INNER_WIDTH, GRAPH_HEIGHT, theme);
+    let (graph_width, graph_height) = (INNER_WIDTH * scale, GRAPH_HEIGHT * scale);
+    let graph = if graph_visible {
+        traffic_graph(hardware, graph_width, graph_height, theme, scale)
+    } else {
+        Canvas::new().width(graph_width).height(graph_height)
+    };
     Rectangle::new()
-        .width(NETWORK_WIDTH)
-        .height(METRIC_HEIGHT)
-        .radius(material_shape::CARD)
+        .width(NETWORK_WIDTH * scale)
+        .height(METRIC_HEIGHT * scale)
+        .radius(material_shape::CARD * scale)
         .fill(super::card_surface(theme))
-        .padding(material_space::LG)
+        .padding(material_space::LG * scale)
         .child(
             Column::new(vec![Box::new(header), Box::new(rates), Box::new(graph)])
                 .width(Parent)
-                .gap(material_space::SM),
+                .gap(material_space::SM * scale),
         )
 }
 
-fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: ThemeColors) -> Canvas {
+fn traffic_graph(
+    hardware: &HardwareStats,
+    width: f32,
+    height: f32,
+    theme: ThemeColors,
+    scale: f32,
+) -> Canvas {
     let history = &hardware.traffic;
     let progress = hardware
         .traffic_updated_at
@@ -530,7 +585,8 @@ fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: Theme
             fraction * fraction * (3.0 - 2.0 * fraction)
         });
     let ceiling = traffic_ceiling(history, progress);
-    let baseline = height - material_space::XS;
+    let baseline = height - material_space::XS * scale;
+    let stroke = TRAFFIC_STROKE * scale;
     let step = width / (TRAFFIC_SAMPLES - 1) as f32;
     let right = width + step * (1.0 - progress);
     let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
@@ -542,7 +598,7 @@ fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: Theme
         });
         // Trim the line before rendering so the graph needs no GPU clip layer.
         // Leave half a stroke at either edge for the outline of the line.
-        let inset = TRAFFIC_STROKE * 0.5;
+        let inset = stroke * 0.5;
         let mut points = clip_traffic_points(points, inset..width - inset).into_iter();
         if let Some((x, y)) = points.next() {
             let mut line = ShapePath::new().move_to(x, y);
@@ -559,7 +615,7 @@ fn traffic_graph(hardware: &HardwareStats, width: f32, height: f32, theme: Theme
                 let fill = Color::rgba(color.red(), color.green(), color.blue(), 64);
                 shapes.push(Box::new(area.line_to(end, baseline).close().fill(fill)));
             }
-            shapes.push(Box::new(line.stroke(TRAFFIC_STROKE, color)));
+            shapes.push(Box::new(line.stroke(stroke, color)));
         }
     }
     Canvas::new().width(width).height(height).shapes(shapes)
@@ -609,7 +665,7 @@ fn traffic_ceiling(history: &VecDeque<[u64; 2]>, progress: f32) -> f32 {
     previous + (next - previous) * progress
 }
 
-fn disk_card(hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
+fn disk_card(hardware: &HardwareStats, theme: ThemeColors, scale: f32) -> Rectangle {
     let usage = hardware.disk_usage.as_ref();
     let label = if usage.is_some_and(|usage| !usage.whole_disk) {
         "Partição do sistema"
@@ -620,25 +676,25 @@ fn disk_card(hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
         Row::new(vec![
             Box::new(material_icon(
                 material::icon::STORAGE,
-                material::component::ICON_COMPACT,
+                material::component::ICON_COMPACT * scale,
                 theme.accent,
             )),
             Box::new(
                 Text::new(label)
-                    .size(material::type_size::TITLE_SMALL)
+                    .size(material::type_size::TITLE_SMALL * scale)
                     .color(theme.muted),
             ),
         ])
         .width(Parent)
-        .height(material::component::ICON)
-        .gap(material_space::SM)
+        .height(material::component::ICON * scale)
+        .gap(material_space::SM * scale)
         .align(Center)
         .justify(Start),
     )];
     if let Some(kind) = usage.and_then(|usage| usage.kind.as_deref()) {
         elements.push(Box::new(
             Text::new(kind)
-                .size(material::type_size::LABEL_LARGE)
+                .size(material::type_size::LABEL_LARGE * scale)
                 .color(theme.accent)
                 .elide(),
         ));
@@ -670,52 +726,58 @@ fn disk_card(hardware: &HardwareStats, theme: ThemeColors) -> Rectangle {
     );
     elements.push(Box::new(
         Text::new(total)
-            .size(material::type_size::HEADLINE_SMALL)
+            .size(material::type_size::HEADLINE_SMALL * scale)
             .color(theme.text)
             .elide(),
     ));
     elements.push(Box::new(
         Text::new(detail)
-            .size(material::type_size::BODY_SMALL)
+            .size(material::type_size::BODY_SMALL * scale)
             .color(theme.muted)
             .wrap()
             .max_lines(2),
     ));
     Rectangle::new()
-        .width(DISK_WIDTH)
-        .height(METRIC_HEIGHT)
-        .radius(material_shape::CARD)
+        .width(DISK_WIDTH * scale)
+        .height(METRIC_HEIGHT * scale)
+        .radius(material_shape::CARD * scale)
         .fill(super::card_surface(theme))
-        .padding(material_space::LG)
+        .padding(material_space::LG * scale)
         .child(
             Column::new(elements)
                 .width(Parent)
                 .height(Parent)
-                .gap(material_space::SM)
+                .gap(material_space::SM * scale)
                 .align(Start)
                 .justify(Center),
         )
 }
 
-fn progress_bar(progress: f32, width: f32, foreground: Color, background: Color) -> Stack {
+fn progress_bar(
+    progress: f32,
+    width: f32,
+    foreground: Color,
+    background: Color,
+    scale: f32,
+) -> Stack {
     Stack::new(vec![
         Box::new(
             Rectangle::new()
                 .width(Parent)
-                .height(material_space::SM)
-                .radius(material_shape::EXTRA_SMALL)
+                .height(material_space::SM * scale)
+                .radius(material_shape::EXTRA_SMALL * scale)
                 .fill(background),
         ),
         Box::new(
             Rectangle::new()
                 .width(width * progress.clamp(0.0, 1.0))
-                .height(material_space::SM)
-                .radius(material_shape::EXTRA_SMALL)
+                .height(material_space::SM * scale)
+                .radius(material_shape::EXTRA_SMALL * scale)
                 .fill(foreground),
         ),
     ])
     .width(width)
-    .height(material_space::SM)
+    .height(material_space::SM * scale)
 }
 
 fn battery_tank_card(
@@ -724,6 +786,7 @@ fn battery_tank_card(
     charging: bool,
     full: bool,
     theme: ThemeColors,
+    scale: f32,
 ) -> Rectangle {
     use amane::{Canvas, Cap, Path, Shape};
 
@@ -744,8 +807,8 @@ fn battery_tank_card(
     };
     let arc = |sweep, color| {
         Path::new()
-            .arc(CENTER, CENTER, RADIUS, START, sweep)
-            .stroke(material_space::SM, color)
+            .arc(CENTER * scale, CENTER * scale, RADIUS * scale, START, sweep)
+            .stroke(material_space::SM * scale, color)
             .cap(Cap::Round)
     };
     let mut arcs: Vec<Box<dyn Shape>> = vec![Box::new(arc(SWEEP, theme.divider))];
@@ -758,7 +821,12 @@ fn battery_tank_card(
         "—".into()
     };
     let dial = Stack::new(vec![
-        Box::new(Canvas::new().width(DIAMETER).height(DIAMETER).shapes(arcs)),
+        Box::new(
+            Canvas::new()
+                .width(DIAMETER * scale)
+                .height(DIAMETER * scale)
+                .shapes(arcs),
+        ),
         Box::new(
             Rectangle::new()
                 .width(Parent)
@@ -768,45 +836,45 @@ fn battery_tank_card(
                     Column::new(vec![
                         Box::new(material_icon(
                             glyph,
-                            material::component::ICON,
+                            material::component::ICON * scale,
                             theme.accent,
                         )),
                         Box::new(
                             Text::new(value)
-                                .size(material::type_size::HEADLINE_MEDIUM)
+                                .size(material::type_size::HEADLINE_MEDIUM * scale)
                                 .color(theme.text),
                         ),
                     ])
                     .align(Center)
-                    .gap(material_space::XS),
+                    .gap(material_space::XS * scale),
                 ),
         ),
     ])
-    .width(DIAMETER)
-    .height(DIAMETER);
+    .width(DIAMETER * scale)
+    .height(DIAMETER * scale);
     Rectangle::new()
-        .width(BATTERY_WIDTH)
-        .height(CONTENT_HEIGHT)
-        .radius(material_shape::CARD)
+        .width(BATTERY_WIDTH * scale)
+        .height(CONTENT_HEIGHT * scale)
+        .radius(material_shape::CARD * scale)
         .fill(super::card_surface(theme))
-        .padding(material_space::LG)
+        .padding(material_space::LG * scale)
         .align_child(Center, Center)
         .child(
             Column::new(vec![
                 Box::new(
                     Text::new("Bateria")
-                        .size(material::type_size::TITLE_MEDIUM)
+                        .size(material::type_size::TITLE_MEDIUM * scale)
                         .color(theme.text),
                 ),
                 Box::new(dial),
                 Box::new(
                     Text::new(status)
-                        .size(material::type_size::BODY_MEDIUM)
+                        .size(material::type_size::BODY_MEDIUM * scale)
                         .color(theme.muted),
                 ),
             ])
             .align(Center)
-            .gap(material_space::LG),
+            .gap(material_space::LG * scale),
         )
 }
 
@@ -1104,6 +1172,22 @@ fn format_rate(bytes_per_second: u64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_full_flat_traffic_history_waits_for_a_change_before_animating_again() {
+        let rates = [500, 30];
+        let mut stats = HardwareStats {
+            enabled: true,
+            traffic: VecDeque::from(vec![rates; TRAFFIC_SAMPLES]),
+            ..HardwareStats::default()
+        };
+        assert!(stats.traffic_needs_sample(rates));
+        stats.traffic.push_back(rates);
+        assert!(!stats.traffic_needs_sample(rates));
+        assert!(stats.traffic_needs_sample([750, 30]));
+        stats.traffic[0] = [750, 30];
+        assert!(stats.traffic_needs_sample(rates));
+    }
 
     #[test]
     fn traffic_uses_elapsed_time_without_counting_new_or_reset_interfaces() {

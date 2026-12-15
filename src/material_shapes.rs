@@ -380,7 +380,7 @@ pub fn compact_loading_indicator(fill: Color) -> Canvas {
     loading_indicator_at(crate::material::component::ICON, fill)
 }
 
-fn loading_indicator_at(bounds: f32, fill: Color) -> Canvas {
+pub(crate) fn loading_indicator_at(bounds: f32, fill: Color) -> Canvas {
     use std::{sync::OnceLock, time::Instant};
     const SHAPE_MS: u128 = 650;
     static EPOCH: OnceLock<Instant> = OnceLock::new();

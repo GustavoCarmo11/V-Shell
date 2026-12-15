@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 const BACKDROP_OPEN: Duration = Duration::from_millis(600);
-const BACKDROP_CLOSE: Duration = Duration::from_millis(420);
-const EXIT_DIM_HOLD: Duration = Duration::from_millis(120);
+const BACKDROP_CLOSE: Duration = Duration::from_millis(480);
+const EXIT_DIM_HOLD: Duration = Duration::from_millis(180);
 const CONTENT_DELAY: Duration = Duration::from_millis(130);
 const CONTENT_FADE: Duration = crate::material::motion::EFFECTS_DEFAULT;
 pub(super) const EXIT_DURATION: Duration = BACKDROP_CLOSE.saturating_add(EXIT_DIM_HOLD);

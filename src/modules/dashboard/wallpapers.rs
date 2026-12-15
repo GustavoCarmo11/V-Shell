@@ -209,7 +209,7 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
             .height(height)
             .radius(material_shape::CARD);
         let card = if let Some(preview) = preview {
-            card.fill(preview)
+            card.fill(preview.stable_sampling())
         } else {
             card.fill(Color::rgba(
                 caption_color.red(),

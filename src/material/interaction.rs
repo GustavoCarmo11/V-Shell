@@ -255,6 +255,7 @@ pub fn filled_button(
             theme.active_text,
             shape::FULL.into(),
             text_size,
+            1.0,
         ),
         component::BUTTON_HEIGHT,
         key.to_owned(),
@@ -272,6 +273,7 @@ pub fn filled_toggle_button(
     glyph: &'static str,
     selected: bool,
     theme: ThemeColors,
+    scale: f32,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
     let (color_progress, shape_progress) = update(key, |state| {
@@ -290,12 +292,12 @@ pub fn filled_toggle_button(
             ),
         )
     });
-    let radius = f32::blend(
+    let radius = (f32::blend(
         component::BUTTON_HEIGHT * 0.5,
         shape::MEDIUM,
         shape_progress,
-    )
-    .into();
+    ) * scale)
+        .into();
     let fill = Color::blend(theme.workspace_group_surface, theme.accent, color_progress);
     let foreground = Color::blend(theme.muted, theme.on_accent, color_progress);
     action(
@@ -306,8 +308,9 @@ pub fn filled_toggle_button(
             foreground,
             radius,
             type_size::LABEL_LARGE,
+            scale,
         ),
-        component::BUTTON_HEIGHT,
+        component::BUTTON_HEIGHT * scale,
         key.to_owned(),
         StateLayer {
             color: foreground,
@@ -324,20 +327,21 @@ fn button_content(
     foreground: Color,
     radius: Radius,
     text_size: f32,
+    scale: f32,
 ) -> Rectangle {
     Rectangle::new()
         .width(Parent)
-        .height(component::BUTTON_HEIGHT)
+        .height(component::BUTTON_HEIGHT * scale)
         .radius(radius)
         .fill(fill)
         .align_child(Center, Center)
         .child(
             Row::new(vec![
-                Box::new(icon(glyph, component::ICON, foreground)),
-                Box::new(Text::new(title).size(text_size).color(foreground)),
+                Box::new(icon(glyph, component::ICON * scale, foreground)),
+                Box::new(Text::new(title).size(text_size * scale).color(foreground)),
             ])
             .height(Parent)
-            .gap(space::SM)
+            .gap(space::SM * scale)
             .align(Center)
             .justify(Center),
         )

@@ -37,8 +37,8 @@ use drawer::DrawerState;
 use launcher::{LauncherState, PANEL_BOTTOM_GAP, PANEL_WIDTH as LAUNCHER_WIDTH};
 use material::{shape as material_shape, space as material_space};
 use modules::dashboard::{
-    dashboard_dimensions, dashboard_key, dashboard_panel, dashboard_size_sample,
-    set_dashboard_size_target,
+    dashboard_dimensions, dashboard_key, dashboard_panel, dashboard_screen_rows,
+    dashboard_size_sample, set_dashboard_size_target,
 };
 use motion::{Motion, PanelId};
 use rail_battery::RailBattery;
@@ -566,6 +566,13 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 panel_width,
                 panel_height,
                 dashboard_available_width,
+                dashboard_screen_rows(
+                    panel_top,
+                    panel_width,
+                    panel_height,
+                    monitor.height as f32,
+                    deformation,
+                ),
             )
             .opacity(motion.content_opacity)
             .transform_matrix(deformation)

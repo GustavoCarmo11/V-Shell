@@ -13,7 +13,7 @@ use std::{
 };
 
 use amane::{
-    Center, Color, Column, Key, Parent, Pointer, Rectangle, Row, Service, Stack, Widget,
+    Center, Color, Column, Key, Parent, Pointer, Rectangle, Row, Service, Stack, Transform, Widget,
     request_frame,
 };
 
@@ -274,6 +274,22 @@ fn page_top(offset: f32, travel: f32, viewport_height: f32, page_height: f32) ->
     (viewport_height - page_height) * 0.5 + offset * travel
 }
 
+pub fn dashboard_screen_rows(
+    panel_top: f32,
+    panel_width: f32,
+    panel_height: f32,
+    screen_height: f32,
+    deformation: Transform,
+) -> Range<f32> {
+    let half_height = panel_height * 0.5;
+    let center = panel_top + half_height + deformation.ty;
+    // Include either edge of the panel when a shear moves part of a row onscreen.
+    let shear = deformation.ky.abs() * panel_width * 0.5;
+    let first = half_height + (-center - shear) / deformation.sy;
+    let last = half_height + (screen_height - center + shear) / deformation.sy;
+    first..last
+}
+
 /// Dashboard pages with a compact, vertically centered session selector.
 pub fn dashboard_panel(
     theme: ThemeColors,
@@ -282,6 +298,7 @@ pub fn dashboard_panel(
     animated_panel_width: f32,
     animated_panel_height: f32,
     available_panel_width: f32,
+    screen_rows: Range<f32>,
 ) -> Rectangle {
     let selected = selected_tab();
     let content_width = available_content_width(animated_panel_width);
@@ -322,7 +339,14 @@ pub fn dashboard_panel(
         .filter_map(|(tab, offset)| {
             let (page_width, page_height) = tab.content_size(available_width);
             let top = page_top(offset, travel, content_height, page_height);
-            let visible_rows = (-top).max(0.0)..(content_height - top).min(page_height);
+            let viewport = if tab == DashboardTab::Performance {
+                (screen_rows.start - PANEL_PADDING).max(0.0)
+                    ..(screen_rows.end - PANEL_PADDING).min(content_height)
+            } else {
+                0.0..content_height
+            };
+            let visible_rows =
+                (viewport.start - top).max(0.0)..(viewport.end - top).min(page_height);
             if visible_rows.is_empty() {
                 return None;
             }
@@ -386,6 +410,14 @@ pub fn dashboard_panel(
                 .align(Center)
                 .justify(amane::Start),
         )
+}
+
+#[cfg(test)]
+#[test]
+fn dashboard_screen_rows_include_the_visible_corner_during_deformation() {
+    let deformation = Transform::from_row(1.0, 0.125, 0.0, 1.0, 0.0, 0.0);
+    let rows = dashboard_screen_rows(-100.0, 400.0, 200.0, 150.0, deformation);
+    assert_eq!(rows, 75.0..275.0);
 }
 
 #[cfg(test)]
