@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-const BACKDROP: Duration = Duration::from_millis(780);
+const BACKDROP: Duration = Duration::from_millis(600);
 const EXIT_DIM_HOLD: Duration = Duration::from_millis(120);
 const CONTENT_DELAY: Duration = Duration::from_millis(130);
 const CONTENT_FADE: Duration = crate::material::motion::EFFECTS_DEFAULT;

@@ -9,7 +9,7 @@ use crate::rail_clock::RailClock;
 use crate::theme::ThemeColors;
 
 const ACCOUNT_WIDTH: f32 = 320.0;
-const MAX_PORTRAIT: f32 = 168.0;
+const MAX_PORTRAIT: f32 = 272.0;
 const BODY_TOP: f32 = space::LG;
 const BOTTOM_INSET: f32 = space::LG;
 const POWER_GAP: f32 = space::LG;

@@ -299,7 +299,7 @@ impl Motion {
         let deformation_active = panel_state.deformer.update(velocity_x, velocity_y);
         let deformation_strength = match panel {
             PanelId::Launcher => 0.55,
-            PanelId::Dashboard => 0.84,
+            PanelId::Dashboard => 0.64,
             _ => 1.0,
         };
         let deformation = panel_state

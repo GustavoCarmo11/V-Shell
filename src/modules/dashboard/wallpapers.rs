@@ -14,14 +14,15 @@ use crate::wallpaper::{PreviewStatus, WallpaperService};
 
 const CONTENT_WIDTH: f32 = 976.0;
 const HEADER_HEIGHT: f32 = component::BUTTON_HEIGHT;
-const CAROUSEL_HEIGHT: f32 = 360.0;
-const CONTENT_HEIGHT: f32 = HEADER_HEIGHT + CAROUSEL_HEIGHT + material_space::SM;
 const SIDE_CARD_WIDTH: f32 = 220.0;
-const SIDE_CARD_HEIGHT: f32 = 196.0;
+const SIDE_CARD_HEIGHT: f32 = 228.0;
 const SELECTED_CARD_WIDTH: f32 = 480.0;
-const SELECTED_CARD_HEIGHT: f32 = 320.0;
+const SELECTED_CARD_HEIGHT: f32 = 368.0;
 const CARD_GAP: f32 = material_space::MD;
 const CAPTION_HEIGHT: f32 = 20.0;
+const CAROUSEL_HEIGHT: f32 =
+    SELECTED_CARD_HEIGHT + material_space::XS + CAPTION_HEIGHT + 2.0 * material_space::SM;
+const CONTENT_HEIGHT: f32 = HEADER_HEIGHT + CAROUSEL_HEIGHT + material_space::SM;
 
 #[derive(Default)]
 struct WallpaperPickerState {
