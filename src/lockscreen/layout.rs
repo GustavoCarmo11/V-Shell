@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use amane::{Center, Column, End, Image, Parent, Rectangle, Size, Stack, Text, Weight, Widget};
+use amane::{
+    Center, Column, End, Image, Padding, Parent, Rectangle, Size, Stack, Text, Weight, Widget,
+};
 
 use super::{FieldState, fit_line, password_form, power};
 use crate::image_preview;
@@ -13,6 +15,7 @@ const MAX_PORTRAIT: f32 = 272.0;
 const BODY_TOP: f32 = space::LG;
 const BOTTOM_INSET: f32 = space::LG;
 const POWER_GAP: f32 = space::LG;
+const PASSWORD_EXTRA_GAP: f32 = 2.0 * space::XL;
 
 pub(super) struct LockLayout {
     width: f32,
@@ -67,7 +70,7 @@ impl LockLayout {
                 Rectangle::new()
                     .width(Parent)
                     .height(Parent)
-                    .padding(amane::Padding {
+                    .padding(Padding {
                         bottom: BOTTOM_INSET,
                         ..Default::default()
                     })
@@ -87,26 +90,36 @@ pub(super) fn fixed_height(widget: &impl Widget) -> f32 {
     }
 }
 
-fn clock_display(clock: &RailClock, width: f32, size: f32, theme: ThemeColors) -> Column {
+fn clock_display(
+    clock: &RailClock,
+    width: f32,
+    time_size: f32,
+    date_size: f32,
+    theme: ThemeColors,
+) -> Column {
     let date = if clock.long_date.is_empty() {
         &clock.day_month
     } else {
         &clock.long_date
     };
+    let date = Text::new(date)
+        .size(date_size)
+        .weight(Weight::Medium)
+        .color(theme.text);
+    let date = match date.width() {
+        Size::Fixed(measured) if measured > width => {
+            date.size((date_size * width / measured).max(type_size::TITLE_MEDIUM))
+        }
+        _ => date,
+    };
     Column::new(vec![
         Box::new(fit_line(
             Text::new(&clock.time)
-                .size(size.min(width * 0.32))
+                .size(time_size.min(width * 0.32))
                 .color(theme.accent),
             width,
         )),
-        Box::new(fit_line(
-            Text::new(date)
-                .size(type_size::TITLE_MEDIUM)
-                .weight(Weight::Medium)
-                .color(theme.text),
-            width,
-        )),
+        Box::new(fit_line(date, width)),
     ])
     .width(width)
     .gap(space::SM)
@@ -123,6 +136,7 @@ fn account_view(
     theme: ThemeColors,
 ) -> Column {
     let form = password_form(width, theme, field);
+    let form_height = fixed_height(&form);
     let username = fit_line(
         Text::new(user)
             .size(type_size::TITLE_LARGE)
@@ -130,28 +144,38 @@ fn account_view(
             .color(theme.text),
         width,
     );
-    let clock_size = if height >= 450.0 {
-        type_size::DISPLAY_LARGE
+    let (time_size, date_size) = if height >= 450.0 {
+        (type_size::DISPLAY_LARGE + space::LG, type_size::TITLE_LARGE)
     } else {
-        type_size::DISPLAY_SMALL
+        (type_size::DISPLAY_SMALL, type_size::TITLE_MEDIUM)
     };
-    let clock = clock_display(clock, width, clock_size, theme);
+    let clock = clock_display(clock, width, time_size, date_size, theme);
     let remaining =
-        (height - fixed_height(&clock) - fixed_height(&form) - fixed_height(&username)).max(0.0);
+        (height - fixed_height(&clock) - form_height - fixed_height(&username)).max(0.0);
     let min_portrait = material::component::ICON_BUTTON;
     let portrait_gap = ((remaining - min_portrait) / 3.0).clamp(space::MD, space::XL);
-    let portrait_size = (remaining - 3.0 * portrait_gap)
-        .min(width)
-        .min(MAX_PORTRAIT);
+    let portrait_room = remaining - 3.0 * portrait_gap;
+    let portrait_size = portrait_room.min(width).min(MAX_PORTRAIT);
     let mut rows: Vec<Box<dyn Widget>> = vec![Box::new(clock)];
-    let gap = if portrait_size >= min_portrait {
+    let (gap, extra_room) = if portrait_size >= min_portrait {
         rows.push(Box::new(portrait_view(portrait, portrait_size, theme)));
-        portrait_gap
+        (portrait_gap, portrait_room - portrait_size)
     } else {
-        (remaining / 2.0).min(space::XL)
+        let gap = (remaining / 2.0).min(space::XL);
+        (gap, remaining - 2.0 * gap)
     };
+    let password_gap = extra_room.min(PASSWORD_EXTRA_GAP);
     rows.push(Box::new(username));
-    rows.push(Box::new(form));
+    rows.push(Box::new(
+        Rectangle::new()
+            .width(width)
+            .height(form_height + password_gap)
+            .padding(Padding {
+                top: password_gap,
+                ..Default::default()
+            })
+            .child(form),
+    ));
     Column::new(rows).width(width).gap(gap).align(Center)
 }
 
@@ -178,7 +202,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compact_account_and_clock_fit_above_the_power_buttons() {
+    fn account_and_clock_fit_above_the_power_buttons_at_different_sizes() {
         let clock = RailClock {
             day_month: "14 DEZ".to_owned(),
             long_date: "Segunda-feira, 14 de dezembro".to_owned(),
@@ -192,7 +216,14 @@ mod tests {
             verification: 0.0,
         };
         let theme = crate::theme::Theme::snapshot();
-        for (width, height) in [(360.0, 320.0), (480.0, 360.0), (800.0, 360.0)] {
+        for (width, height) in [
+            (360.0, 320.0),
+            (480.0, 360.0),
+            (800.0, 360.0),
+            (800.0, 600.0),
+            (1280.0, 720.0),
+            (1920.0, 1080.0),
+        ] {
             let layout = LockLayout::new(width, height);
             let body_height = layout.body_height();
             let body = account_view(
