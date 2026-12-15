@@ -15,6 +15,7 @@ use crate::material::{
     type_size as material_type,
 };
 use crate::motion::{Motion, PanelId, PanelMotionSample, Spring, SpringConfig};
+use crate::rail_popout::ExitFade;
 use crate::theme::{SurfaceLayer, ThemeColors};
 
 pub const PANEL_WIDTH: f32 = 640.0;
@@ -384,9 +385,10 @@ impl LauncherState {
         }
     }
 
-    pub fn panel(theme: ThemeColors, build_app_list: bool, height: f32) -> Rectangle {
+    pub fn panel(theme: ThemeColors, motion: PanelMotionSample, height: f32) -> Rectangle {
+        let content_opacity = EXIT_FADE.with_borrow_mut(|fade| fade.opacity(motion));
         let viewport_height = (height - PANEL_CHROME_HEIGHT).max(ROW_HEIGHT);
-        let app_list = if build_app_list {
+        let app_list = if motion.progress > 0.001 {
             Self::results(theme, viewport_height)
         } else {
             Rectangle::new().width(Parent).height(viewport_height)
@@ -410,7 +412,7 @@ impl LauncherState {
             .placeholder("Buscar aplicativos, jogos e programas...")
             .on_change(Self::set_query)
             .on_key(Self::handle_search_key);
-        let search = if Self::is_open() {
+        let search = if motion.is_open {
             search.focused()
         } else {
             search
@@ -440,6 +442,7 @@ impl LauncherState {
             .width(PANEL_WIDTH)
             .height(height)
             .radius(material_shape::PANEL)
+            .opacity(content_opacity)
             .clip()
             .on_click(|_| {})
             .padding(PANEL_PADDING)
@@ -564,6 +567,10 @@ fn list_height(count: usize) -> f32 {
 }
 
 thread_local! {
+    static EXIT_FADE: RefCell<ExitFade> = RefCell::new(ExitFade::new(
+        material::motion::PANEL_EXIT_FADE_DURATION,
+        material::motion::PANEL_EXIT_OPACITY,
+    ));
     static ICON_VARIANTS: RefCell<HashMap<PathBuf, PathBuf>> = RefCell::new(HashMap::new());
 }
 

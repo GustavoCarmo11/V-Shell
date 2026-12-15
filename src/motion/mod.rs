@@ -15,12 +15,10 @@ use self::presets::{
     LAUNCHER_CLOSE, LAUNCHER_OPEN, PANEL_CLOSE, PANEL_OPEN, POWER_MENU, STATUS_CLOSE,
 };
 
-/// Delay that bridges gaps between the rail trigger and a panel's hit region.
-/// The layer-shell surface may emit pointer-leave while the cursor crosses a
-/// non-interactive part of the screen. A short grace period avoids closing
-/// the panel before the pointer can enter it.
-pub const PANEL_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(180);
-pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(600);
+/// Brief delay so re-entering a panel cancels an accidental hover exit.
+pub const PANEL_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(80);
+/// Allows time to cross from a rail trigger into its panel's hit region.
+pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(140);
 
 /// Start the gap after the outgoing content has cleared and keep drawing until it expires.
 pub fn icon_gap_elapsed(deadline: &mut Option<Instant>, now: Instant, duration: Duration) -> bool {

@@ -14,10 +14,10 @@ use amane::{
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
-use crate::motion::{Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, Spring, SpringConfig};
-use crate::rail_popout::{
-    CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, TRIGGER_LEAVE_GRACE, smoothstep,
+use crate::motion::{
+    Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE,
 };
+use crate::rail_popout::{CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
 const PLATE_PAD: f32 = space::XS;
@@ -356,7 +356,7 @@ fn leave(output: &str, address: &Address, from_icon: bool) {
         Motion::schedule_close(
             PanelId::Tray,
             if from_icon {
-                TRIGGER_LEAVE_GRACE
+                TRIGGER_HOVER_LEAVE_GRACE
             } else {
                 PANEL_HOVER_LEAVE_GRACE
             },

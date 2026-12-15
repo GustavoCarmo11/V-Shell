@@ -13,11 +13,9 @@ use amane::{
 use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
 use crate::material::{component, type_size};
-use crate::motion::{Motion, PanelId, Spring, SpringConfig};
+use crate::motion::{Motion, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE};
 use crate::rail_battery::RailBattery;
-use crate::rail_popout::{
-    CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, TRIGGER_LEAVE_GRACE, smoothstep,
-};
+use crate::rail_popout::{CONTENT_FADE, ExitFade, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
 use crate::theme::ThemeColors;
 
 mod audio_devices;
@@ -224,7 +222,7 @@ pub fn status_trigger(section: StatusSection, widget: Rectangle) -> Rectangle {
             open_section(section);
         } else {
             STATUS_TRIGGER_HOVERED.store(false, Ordering::Relaxed);
-            Motion::schedule_close(PanelId::QuickSettings, TRIGGER_LEAVE_GRACE);
+            Motion::schedule_close(PanelId::QuickSettings, TRIGGER_HOVER_LEAVE_GRACE);
         }
     })
 }

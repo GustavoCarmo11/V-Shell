@@ -180,6 +180,8 @@ pub mod motion {
     pub const EFFECTS_MEDIUM: Duration = Duration::from_millis(250);
     pub const EFFECTS_DEFAULT: Duration = Duration::from_millis(300);
     pub const EFFECTS_SLOW: Duration = Duration::from_millis(700);
+    pub const PANEL_EXIT_FADE_DURATION: Duration = EFFECTS_SHORT;
+    pub const PANEL_EXIT_OPACITY: f32 = 0.85;
     pub const ICON_SWAP_GAP: Duration = Duration::from_micros(500);
     /// Small spatial controls such as switches use a brief spring response.
     pub const SPATIAL_FAST: Duration = Duration::from_millis(240);

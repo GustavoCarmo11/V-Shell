@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use amane::{Animation, End, InputArea, Parent, Rectangle, Start, Transform};
+use amane::{Animation, Easing, End, InputArea, Parent, Rectangle, Start, Transform};
 
 use crate::material::{motion, shape};
 use crate::motion::{PanelMotionSample, SpringConfig};
@@ -9,32 +9,43 @@ pub const RADIUS: f32 = shape::PANEL;
 pub const MERGE_RADIUS: f32 = 24.0;
 pub const TRAVEL: (f32, f32) = (182.0, 0.0);
 pub const CONTENT_FADE: Duration = motion::EFFECTS_MEDIUM;
-pub const TRIGGER_LEAVE_GRACE: Duration = Duration::from_millis(350);
 pub const SECTION_RESIZE: SpringConfig = SpringConfig {
     damping: 23.5,
     ..SpringConfig::panel_resize()
 };
 
-pub struct ExitFade(Animation<f32>);
+pub struct ExitFade {
+    animation: Animation<f32>,
+    duration: Duration,
+    closing_opacity: f32,
+}
 
 impl Default for ExitFade {
     fn default() -> Self {
-        Self(
-            Animation::new(1.0)
-                .duration(CONTENT_FADE)
-                .easing(amane::Easing::InOut),
-        )
+        Self::new(CONTENT_FADE, 0.0)
     }
 }
 
 impl ExitFade {
+    pub fn new(duration: Duration, closing_opacity: f32) -> Self {
+        Self {
+            animation: Animation::new(1.0).duration(duration).easing(Easing::InOut),
+            duration,
+            closing_opacity,
+        }
+    }
+
     pub fn opacity(&mut self, motion: PanelMotionSample) -> f32 {
         if !motion.is_open && motion.settled {
-            *self = Self::default();
+            *self = Self::new(self.duration, self.closing_opacity);
             return 0.0;
         }
-        self.0.to(if motion.is_open { 1.0 } else { 0.0 });
-        self.0.value()
+        self.animation.to(if motion.is_open {
+            1.0
+        } else {
+            self.closing_opacity
+        });
+        self.animation.value()
     }
 }
 
@@ -113,4 +124,39 @@ impl Geometry {
 pub fn smoothstep(value: f32) -> f32 {
     let t = value.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_fade_keeps_its_closing_opacity_after_reopening() {
+        let closing = PanelMotionSample {
+            progress: 0.5,
+            velocity: -1.0,
+            deformation: Transform::IDENTITY,
+            is_open: false,
+            settled: false,
+        };
+        let mut fade = ExitFade::new(Duration::ZERO, 0.85);
+        assert_eq!(fade.opacity(closing), 0.85);
+        assert_eq!(
+            fade.opacity(PanelMotionSample {
+                progress: 0.0,
+                velocity: 0.0,
+                settled: true,
+                ..closing
+            }),
+            0.0
+        );
+        assert_eq!(
+            fade.opacity(PanelMotionSample {
+                is_open: true,
+                ..closing
+            }),
+            1.0
+        );
+        assert_eq!(fade.opacity(closing), 0.85);
+    }
 }

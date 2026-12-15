@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use amane::Rectangle;
 
-use crate::motion::{Motion, PanelId, PanelMotionSample, TRIGGER_HOVER_LEAVE_GRACE};
+use crate::motion::{Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, PanelMotionSample};
 
 static KEYBOARD_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -34,7 +34,7 @@ impl DrawerState {
             if inside && !Motion::is_open(PanelId::PowerMenu) {
                 Self::begin(false);
             } else if !inside && !KEYBOARD_OPEN.load(Ordering::Relaxed) {
-                Motion::schedule_close(PanelId::Dashboard, TRIGGER_HOVER_LEAVE_GRACE);
+                Motion::schedule_close(PanelId::Dashboard, PANEL_HOVER_LEAVE_GRACE);
             }
         })
     }

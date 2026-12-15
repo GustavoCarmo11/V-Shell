@@ -310,10 +310,6 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let launcher_motion = LauncherState::sample(-launcher_travel);
     let launcher_progress = launcher_motion.progress.clamp(0.0, 1.0);
     let launcher_deformation = launcher_motion.deformation;
-    // Building every desktop-entry row on every animation frame is expensive.
-    // App scanning is prewarmed during startup and the list is virtualized, so
-    // its first visible rows can be built during the opening transition.
-    let render_launcher_apps = launcher_progress > 0.001;
     // The panel is bottom-aligned. When open, its lower edge meets the inner
     // edge of the bottom frame; when closed, it is fully below the monitor.
     let launcher_translate_y = launcher_height - launcher_travel * launcher_progress;
@@ -583,7 +579,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .height(Parent)
         .align_child(Center, End)
         .child(
-            LauncherState::panel(theme, render_launcher_apps, launcher_height)
+            LauncherState::panel(theme, launcher_motion, launcher_height)
                 .transform_matrix(launcher_deformation)
                 .translate(0.0, launcher_translate_y),
         );
