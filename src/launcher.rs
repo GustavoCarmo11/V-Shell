@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use amane::{
-    Animation, Blend, Center, Column, DesktopApp, Easing, Image, Key, Parent, Pointer, Rectangle,
-    Row, ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
+    Animation, Blend, Center, Color, Column, DesktopApp, Easing, Image, Key, Parent, Pointer,
+    Rectangle, Row, ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::material::{
@@ -51,6 +51,7 @@ const SCROLL_ID: &str = "v-shell-launcher-app-list";
 struct LauncherUiState {
     query: String,
     selected: usize,
+    pointer: Option<(String, (f32, f32))>,
     selection: Mutex<Option<SelectionMotion>>,
     height: Mutex<Option<Spring>>,
     previous_rows: Vec<VisibleResult>,
@@ -90,6 +91,43 @@ impl SelectionMotion {
 
 fn selection_offset(y: f32, offset: f32, viewport: f32) -> f32 {
     offset.clamp(y + ROW_HEIGHT - viewport, y)
+}
+
+fn result_hover_y(pointer: Option<(f32, f32)>, height: f32, viewport: f32) -> Option<f32> {
+    pointer
+        .filter(|(x, _)| x.abs() < PANEL_WIDTH * 0.5 - PANEL_PADDING)
+        .map(|(_, y)| height * 0.5 + y - PANEL_PADDING - SEARCH_HEIGHT - CONTENT_GAP)
+        .filter(|y| (0.0..viewport).contains(y))
+}
+
+#[cfg(test)]
+#[test]
+fn launcher_hover_is_confined_to_the_visible_results() {
+    let first_row = PANEL_PADDING + SEARCH_HEIGHT + CONTENT_GAP - PANEL_HEIGHT * 0.5;
+    assert_eq!(
+        result_hover_y(Some((0.0, first_row)), PANEL_HEIGHT, LIST_HEIGHT),
+        Some(0.0)
+    );
+    assert_eq!(
+        result_hover_y(Some((0.0, first_row - 1.0)), PANEL_HEIGHT, LIST_HEIGHT),
+        None
+    );
+    assert_eq!(
+        result_hover_y(
+            Some((0.0, first_row + LIST_HEIGHT)),
+            PANEL_HEIGHT,
+            LIST_HEIGHT
+        ),
+        None
+    );
+    assert_eq!(
+        result_hover_y(
+            Some((PANEL_WIDTH * 0.5, first_row)),
+            PANEL_HEIGHT,
+            LIST_HEIGHT
+        ),
+        None
+    );
 }
 
 #[cfg(test)]
@@ -232,6 +270,21 @@ impl LauncherState {
 
     pub fn is_open() -> bool {
         Motion::is_open(PanelId::Launcher)
+    }
+
+    pub fn pointer(output: &str) -> Option<(f32, f32)> {
+        LauncherUiState::read()
+            .pointer
+            .as_ref()
+            .filter(|(owner, _)| owner == output)
+            .map(|(_, position)| *position)
+    }
+
+    pub fn set_pointer(output: &str, position: Option<(f32, f32)>) {
+        if Self::pointer(output) != position {
+            LauncherUiState::write().pointer =
+                position.map(|position| (output.to_owned(), position));
+        }
     }
 
     /// The launcher travels upward from the bottom-center anchor.
@@ -384,10 +437,16 @@ impl LauncherState {
         }
     }
 
-    pub fn panel(theme: ThemeColors, motion: PanelMotionSample, height: f32) -> Rectangle {
+    pub fn panel(
+        theme: ThemeColors,
+        motion: PanelMotionSample,
+        height: f32,
+        pointer: Option<(f32, f32)>,
+    ) -> Rectangle {
         let viewport_height = (height - PANEL_CHROME_HEIGHT).max(ROW_HEIGHT);
+        let hover_y = result_hover_y(pointer, height, viewport_height);
         let app_list = if motion.progress > 0.001 {
-            Self::results(theme, viewport_height)
+            Self::results(theme, viewport_height, hover_y)
         } else {
             Rectangle::new().width(Parent).height(viewport_height)
         };
@@ -457,10 +516,10 @@ impl LauncherState {
                 .justify(Start),
             )
     }
-    fn results(theme: ThemeColors, viewport: f32) -> Rectangle {
+    fn results(theme: ThemeColors, viewport: f32, hover_y: Option<f32>) -> Rectangle {
         let state = LauncherUiState::read();
         search::with_results(&state.query, |matches| {
-            Self::render_results(theme, viewport, &state, matches)
+            Self::render_results(theme, viewport, &state, matches, hover_y)
         })
     }
 
@@ -469,6 +528,7 @@ impl LauncherState {
         viewport: f32,
         state: &LauncherUiState,
         matches: &[DesktopApp],
+        hover_y: Option<f32>,
     ) -> Rectangle {
         let count = matches.len();
         let content_height = (count as f32 * ROW_PITCH - ROW_GAP).max(viewport);
@@ -524,14 +584,30 @@ impl LauncherState {
                     ),
             ));
         }
-        for (index, app) in matches.iter().enumerate().skip(first).take(visible) {
+        let visible_apps = matches.iter().enumerate().skip(first).take(visible);
+        let hovered = hover_y.and_then(|pointer_y| {
+            visible_apps.clone().rev().find_map(|(index, app)| {
+                let (y, opacity) =
+                    state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
+                (opacity > 0.0 && (y..y + ROW_HEIGHT).contains(&pointer_y)).then_some(index)
+            })
+        });
+        let hover_fill = Color::rgba(
+            theme.accent.red(),
+            theme.accent.green(),
+            theme.accent.blue(),
+            (f32::from(theme.accent.alpha()) * material::opacity::HOVER_STATE_LAYER).round() as u8,
+        );
+        for (index, app) in visible_apps {
             let (y, opacity) =
                 state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
-            rows.push(Box::new(
-                app_row(app.clone(), theme, true)
-                    .translate(0.0, y + offset)
-                    .opacity(opacity),
-            ));
+            let row = app_row(app.clone(), theme, true);
+            let row = if hovered == Some(index) && index != selected {
+                row.fill(hover_fill)
+            } else {
+                row
+            };
+            rows.push(Box::new(row.translate(0.0, y + offset).opacity(opacity)));
         }
 
         let list = ScrollArea::new(

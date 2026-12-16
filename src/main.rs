@@ -582,12 +582,23 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     // The Launcher shares the fullscreen SDF with the rail and bottom frame.
     // Its bottom edge meets the inner edge of the bottom frame, so the bottom
     // perimeter visually connects the panel back to the left rail.
+    let launcher_pointer = if launcher_motion.is_open {
+        LauncherState::pointer(&monitor.name).and_then(|(x, y)| {
+            let inverse = launcher_deformation.invert()?;
+            Some(inverse.map(
+                x - monitor.width as f32 * 0.5,
+                y - launcher_panel_top - launcher_height * 0.5,
+            ))
+        })
+    } else {
+        None
+    };
     let launcher_layer = Rectangle::new()
         .width(Parent)
         .height(Parent)
         .align_child(Center, End)
         .child(
-            LauncherState::panel(theme, launcher_motion, launcher_height)
+            LauncherState::panel(theme, launcher_motion, launcher_height, launcher_pointer)
                 .transform_matrix(launcher_deformation)
                 .translate(0.0, launcher_translate_y),
         );
@@ -615,6 +626,21 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             }
         });
 
+    let root = Rectangle::new().width(Parent).height(Parent);
+    let root = if launcher_motion.is_open {
+        // Track the pointer in screen coordinates so scrolling and layout changes
+        // can resolve the hovered row even while the cursor is stationary.
+        let output = monitor.name.clone();
+        let leave_output = output.clone();
+        root.on_move(move |point| LauncherState::set_pointer(&output, Some((point.x, point.y))))
+            .on_hover(move |inside| {
+                if !inside {
+                    LauncherState::set_pointer(&leave_output, None);
+                }
+            })
+    } else {
+        root
+    };
     LayerWindow::new()
         .width(Full)
         .height(Full)
@@ -651,9 +677,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         })
         .input_region(input_areas)
         .child(
-            Rectangle::new()
-                .width(Parent)
-                .height(Parent)
+            root
                 // The full-screen input region is enabled only while the
                 // Launcher is open. A click not handled by a panel/control
                 // therefore dismisses it, even after the pointer left the panel.

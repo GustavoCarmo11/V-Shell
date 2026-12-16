@@ -7,7 +7,7 @@ use amane::{
     Stack, Text,
 };
 
-use super::{component, icon, motion, shape, space, type_size};
+use super::{component, icon, motion, opacity::HOVER_STATE_LAYER, shape, space, type_size};
 use crate::motion::{Spring, SpringConfig};
 use crate::theme::ThemeColors;
 
@@ -103,7 +103,9 @@ pub fn opacity(key: &str) -> f32 {
 }
 
 pub fn hover(key: &str, inside: bool) {
-    update(key, |state| state.hover.to(if inside { 0.08 } else { 0.0 }));
+    update(key, |state| {
+        state.hover.to(if inside { HOVER_STATE_LAYER } else { 0.0 })
+    });
 }
 
 pub fn clear_hover() {
