@@ -1,9 +1,9 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, OnceLock, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -44,7 +44,9 @@ struct Preview {
 }
 
 pub struct WallpaperService {
-    files: Vec<PathBuf>,
+    files: Arc<[PathBuf]>,
+    optimized: HashMap<PathBuf, PathBuf>,
+    video_sources: HashMap<PathBuf, video::ThumbnailSource>,
     current: Option<PathBuf>,
     displayed: Option<PathBuf>,
     previous: Option<PathBuf>,
@@ -65,6 +67,7 @@ impl Service for WallpaperService {
         // so category folders can be used without losing nested images.
         let mut files = collect_wallpapers(&directory);
         files.sort();
+        let (optimized, video_sources) = index_wallpapers(&files);
 
         println!("Wallpaper: {} arquivos encontrados", files.len());
 
@@ -73,13 +76,15 @@ impl Service for WallpaperService {
 
         // Atualiza a utilização do cache atual.
         if let Some(path) = current.as_ref() {
-            if cache_is_valid(path) {
+            if optimized.contains_key(path) {
                 mark_cache_used(path);
             }
         }
 
         Self {
-            files,
+            files: files.into(),
+            optimized,
+            video_sources,
             displayed: current.clone(),
             current,
             previous: None,
@@ -108,8 +113,11 @@ impl Service for WallpaperService {
 
         match prepare_palette(&path) {
             Ok(contents) => {
-                let service = Self::read();
+                let mut service = Self::write();
                 if service.current.as_ref() == Some(&path) {
+                    service
+                        .optimized
+                        .insert(path.clone(), optimized_wallpaper_path(&path));
                     Theme::refresh_applied_palette(contents);
                     if let Err(error) = persist_palette(&path) {
                         eprintln!("Wallpaper: erro salvando a paleta ativa: {error}");
@@ -131,11 +139,19 @@ impl WallpaperService {
     // --------------------------------------------------
 
     pub fn transition_snapshot() -> (Option<Image>, Option<Image>, f32) {
-        let (previous, displayed, progress, pending) = {
+        let (previous, displayed, previous_path, display_path, progress, pending) = {
             let service = Self::read();
             (
                 service.previous.clone(),
                 service.displayed.clone(),
+                service
+                    .previous
+                    .as_deref()
+                    .and_then(|path| service.display_path(path)),
+                service
+                    .displayed
+                    .as_deref()
+                    .and_then(|path| service.display_path(path)),
                 service.fade.value().clamp(0.0, 1.0),
                 service.transition_pending,
             )
@@ -144,11 +160,6 @@ impl WallpaperService {
             video::select(displayed.as_deref());
         }
         let frame = displayed.as_deref().and_then(video::frame);
-        let display_path = if frame.is_some() {
-            None
-        } else {
-            displayed.as_deref().and_then(display_wallpaper_path)
-        };
         if pending && (frame.is_some() || display_path.as_ref().is_some_and(Image::loaded)) {
             let mut service = Self::write();
             if service.displayed == displayed && service.transition_pending {
@@ -166,9 +177,10 @@ impl WallpaperService {
         }
 
         (
-            previous.as_deref().and_then(|path| {
-                video::frame(path).or_else(|| display_wallpaper_path(path).map(Image::cover))
-            }),
+            previous
+                .as_deref()
+                .and_then(video::frame)
+                .or_else(|| previous_path.map(Image::cover)),
             display,
             progress,
         )
@@ -206,7 +218,7 @@ impl WallpaperService {
     // --------------------------------------------------
 
     /// Returns the sorted wallpaper library used by the Dashboard picker.
-    pub fn wallpapers() -> Vec<PathBuf> {
+    pub fn wallpapers() -> Arc<[PathBuf]> {
         Self::read().files.clone()
     }
 
@@ -217,7 +229,11 @@ impl WallpaperService {
 
     /// Returns the applied image for display, independent of dashboard previews.
     pub fn applied_display_path() -> Option<PathBuf> {
-        Self::current().as_deref().and_then(display_wallpaper_path)
+        let service = Self::read();
+        service
+            .current
+            .as_deref()
+            .and_then(|path| service.display_path(path))
     }
 
     pub fn pause_video() {
@@ -225,11 +241,22 @@ impl WallpaperService {
     }
 
     pub fn thumbnail(path: &Path, width: f32, height: f32) -> Option<Image> {
-        if video::supported(path) && !cache_is_valid(path) {
-            return video::thumbnail(path);
+        let service = Self::read();
+        if let Some(path) = service.display_path(path) {
+            return Some(crate::image_preview::thumbnail(
+                Image::cover(path),
+                width,
+                height,
+            ));
         }
-        display_wallpaper_path(path)
-            .map(|path| crate::image_preview::thumbnail(Image::cover(path), width, height))
+        service.video_sources.get(path).and_then(video::thumbnail)
+    }
+
+    fn display_path(&self, source: &Path) -> Option<PathBuf> {
+        self.optimized
+            .get(source)
+            .cloned()
+            .or_else(|| (!video::supported(source)).then(|| source.to_owned()))
     }
 
     /// Returns the configured wallpaper directory.
@@ -244,7 +271,10 @@ impl WallpaperService {
         files.sort();
 
         let mut service = Self::write();
-        service.files = files;
+        let (optimized, video_sources) = index_wallpapers(&files);
+        service.files = files.into();
+        service.optimized = optimized;
+        service.video_sources = video_sources;
         service.files.len()
     }
 
@@ -349,6 +379,8 @@ impl WallpaperService {
                 preview.status = PreviewStatus::Ready;
                 let path = preview.path.clone();
                 let apply_when_ready = preview.apply_when_ready;
+                self.optimized
+                    .insert(path.clone(), optimized_wallpaper_path(&path));
                 Theme::show_wallpaper_preview(contents);
                 self.show(Some(path));
                 if apply_when_ready {
@@ -392,7 +424,14 @@ fn preview_worker() -> &'static mpsc::Sender<(u64, PathBuf)> {
                 .flatten()
                 .collect();
                 drop(service);
-                prune_wallpaper_cache(&protected);
+                let removed = prune_wallpaper_cache(&protected);
+                if !removed.is_empty() {
+                    WallpaperService::write().optimized.retain(|_, display| {
+                        display
+                            .parent()
+                            .is_none_or(|entry| !removed.contains(entry))
+                    });
+                }
             }
         });
         sender
@@ -554,15 +593,23 @@ fn cached_palette_path(original: &Path) -> PathBuf {
     wallpaper_cache_entry(original).join("palette.txt")
 }
 
-// Só utiliza a imagem otimizada quando o cache está válido.
-fn display_wallpaper_path(original: &Path) -> Option<PathBuf> {
-    if cache_is_valid(original) {
-        Some(optimized_wallpaper_path(original))
-    } else if video::supported(original) {
-        None
-    } else {
-        Some(original.to_path_buf())
+fn index_wallpapers(
+    files: &[PathBuf],
+) -> (
+    HashMap<PathBuf, PathBuf>,
+    HashMap<PathBuf, video::ThumbnailSource>,
+) {
+    let mut optimized = HashMap::new();
+    let mut video_sources = HashMap::new();
+    for path in files {
+        if cache_is_valid(path) {
+            optimized.insert(path.clone(), optimized_wallpaper_path(path));
+        }
+        if let Some(source) = video::ThumbnailSource::new(path) {
+            video_sources.insert(path.clone(), source);
+        }
     }
+    (optimized, video_sources)
 }
 
 // --------------------------------------------------
@@ -590,11 +637,11 @@ fn source_signature(original: &Path) -> Result<String, String> {
 fn cache_is_valid(original: &Path) -> bool {
     let entry = wallpaper_cache_entry(original);
 
-    let Ok(signature) = source_signature(original) else {
+    let Ok(saved_signature) = fs::read_to_string(entry.join("source.meta")) else {
         return false;
     };
 
-    let Ok(saved_signature) = fs::read_to_string(entry.join("source.meta")) else {
+    let Ok(signature) = source_signature(original) else {
         return false;
     };
 
@@ -629,12 +676,12 @@ fn mark_cache_used(original: &Path) {
 // LRU CACHE CLEANUP
 // --------------------------------------------------
 
-fn prune_wallpaper_cache(protected: &[PathBuf]) {
+fn prune_wallpaper_cache(protected: &[PathBuf]) -> HashSet<PathBuf> {
     let root = wallpaper_cache_root();
 
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
-        Err(_) => return,
+        Err(_) => return HashSet::new(),
     };
 
     let protected_dirs: HashSet<PathBuf> = protected
@@ -677,11 +724,13 @@ fn prune_wallpaper_cache(protected: &[PathBuf]) {
     }
 
     // Descarta os demais.
+    let mut removed = HashSet::new();
     for (path, _) in cached {
         if !keep.contains(&path) {
             match fs::remove_dir_all(&path) {
                 Ok(()) => {
                     println!("Wallpaper cache: removido {:?}", path.file_name());
+                    removed.insert(path);
                 }
 
                 Err(error) => {
@@ -690,6 +739,7 @@ fn prune_wallpaper_cache(protected: &[PathBuf]) {
             }
         }
     }
+    removed
 }
 
 // --------------------------------------------------
@@ -808,7 +858,9 @@ mod tests {
 
     fn with_wallpaper(path: &Path) -> WallpaperService {
         WallpaperService {
-            files: vec![path.to_owned()],
+            files: Arc::from([path.to_owned()]),
+            optimized: HashMap::new(),
+            video_sources: HashMap::new(),
             state_file: PathBuf::new(),
             current: Some(path.to_owned()),
             displayed: Some(path.to_owned()),
@@ -825,7 +877,7 @@ mod tests {
         let applied = Path::new("applied.png");
         let candidate = Path::new("candidate.png");
         let mut service = with_wallpaper(applied);
-        service.files.push(candidate.to_owned());
+        service.files = Arc::from([applied.to_owned(), candidate.to_owned()]);
         service.preview = Some(Preview {
             id: 2,
             path: candidate.to_owned(),

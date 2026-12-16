@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{OnceLock, mpsc};
@@ -11,7 +11,7 @@ use amane::{Image, Service};
 
 const FRAME_LIMIT: usize = 4 * 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
-const THUMBNAIL_LIMIT: usize = 24;
+const THUMBNAIL_LIMIT: usize = 8;
 const PNG_HEADER: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
 fn demuxer(path: &Path) -> Option<&'static str> {
@@ -69,12 +69,6 @@ fn decode(command: &mut Command, path: &Path, looping: bool, filter: &str) -> io
         "1",
         "-vf",
         filter,
-        "-c:v",
-        "png",
-        "-pix_fmt",
-        "rgb24",
-        "-compression_level",
-        "0",
         "-threads",
         "1",
     ]);
@@ -85,6 +79,21 @@ fn decode(command: &mut Command, path: &Path, looping: bool, filter: &str) -> io
     Ok(())
 }
 
+fn png_output(command: &mut Command) -> &mut Command {
+    command.args([
+        "-c:v",
+        "png",
+        "-pix_fmt",
+        "rgb24",
+        "-compression_level",
+        "0",
+    ])
+}
+
+fn pam_output(command: &mut Command) -> &mut Command {
+    command.args(["-c:v", "pam", "-pix_fmt", "rgb24", "-f", "image2pipe"])
+}
+
 const DISPLAY_FILTER: &str =
     "scale=w=min(iw\\,1280):h=min(ih\\,720):force_original_aspect_ratio=decrease,setsar=1";
 
@@ -92,7 +101,7 @@ pub(super) fn prepare_poster(path: &Path, output: &Path) -> io::Result<()> {
     let mut command = Command::new("timeout");
     command.args(["--kill-after=1s", "12s", "ffmpeg"]);
     decode(&mut command, path, false, DISPLAY_FILTER)?;
-    let status = command
+    let status = png_output(&mut command)
         .args(["-y", "-f", "image2", "-update", "1"])
         .arg(output)
         .stdout(Stdio::null())
@@ -135,6 +144,41 @@ fn read_frame(input: &mut impl Read, frame: &mut Vec<u8>) -> io::Result<Image> {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "quadro PNG inválido"));
         }
     }
+}
+
+fn read_rgb_frame(input: &mut impl BufRead, pixels: &mut Vec<u8>) -> io::Result<Image> {
+    fn invalid_header() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, "cabeçalho RGB inválido")
+    }
+
+    let (width, height) = {
+        // FFmpeg's PAM encoder emits this header before each tightly packed frame.
+        let mut header = input.by_ref().take(256).lines();
+        let mut line = || header.next().ok_or_else(invalid_header)?;
+        if line()? != "P7" {
+            return Err(invalid_header());
+        }
+        let width = line()?
+            .strip_prefix("WIDTH ")
+            .and_then(|n| n.parse::<u32>().ok());
+        let height = line()?
+            .strip_prefix("HEIGHT ")
+            .and_then(|n| n.parse::<u32>().ok());
+        let (Some(width @ 1..=1280), Some(height @ 1..=720)) = (width, height) else {
+            return Err(invalid_header());
+        };
+        if line()? != "DEPTH 3"
+            || line()? != "MAXVAL 255"
+            || line()? != "TUPLTYPE RGB"
+            || line()? != "ENDHDR"
+        {
+            return Err(invalid_header());
+        }
+        (width, height)
+    };
+    pixels.resize((width * height * 3) as usize, 0);
+    input.read_exact(pixels)?;
+    Image::cover_rgb(width, height, pixels).ok_or_else(invalid_header)
 }
 
 #[derive(Default)]
@@ -217,8 +261,8 @@ fn play(path: &Path, generation: u64) -> io::Result<()> {
     let mut command = Command::new("ffmpeg");
     let filter = format!("fps=24,{DISPLAY_FILTER}");
     decode(&mut command, path, true, &filter)?;
-    let mut child = command
-        .args(["-f", "image2pipe", "pipe:1"])
+    let mut child = pam_output(&mut command)
+        .arg("pipe:1")
         .stdout(Stdio::piped())
         .spawn()?;
     let mut stdout = io::BufReader::new(child.stdout.take().expect("FFmpeg stdout is piped"));
@@ -226,7 +270,7 @@ fn play(path: &Path, generation: u64) -> io::Result<()> {
     thread::scope(|scope| {
         scope.spawn(move || {
             let mut buffer = Vec::new();
-            while let Ok(frame) = read_frame(&mut stdout, &mut buffer) {
+            while let Ok(frame) = read_rgb_frame(&mut stdout, &mut buffer) {
                 if sender.send(frame).is_err() {
                     break;
                 }
@@ -258,10 +302,22 @@ fn play(path: &Path, generation: u64) -> io::Result<()> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct ThumbnailKey {
+pub(super) struct ThumbnailSource {
     path: PathBuf,
     modified: Option<SystemTime>,
     length: u64,
+}
+
+impl ThumbnailSource {
+    pub(super) fn new(path: &Path) -> Option<Self> {
+        supported(path).then_some(())?;
+        let metadata = fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_owned(),
+            modified: metadata.modified().ok(),
+            length: metadata.len(),
+        })
+    }
 }
 
 enum Thumbnail {
@@ -270,7 +326,7 @@ enum Thumbnail {
 }
 
 #[derive(Default)]
-struct Thumbnails(VecDeque<(ThumbnailKey, Thumbnail)>);
+struct Thumbnails(VecDeque<(ThumbnailSource, Thumbnail)>);
 
 impl Service for Thumbnails {
     fn new() -> Self {
@@ -279,14 +335,8 @@ impl Service for Thumbnails {
     fn listen() {}
 }
 
-pub(super) fn thumbnail(path: &Path) -> Option<Image> {
-    let metadata = fs::metadata(path).ok()?;
-    let key = ThumbnailKey {
-        path: path.to_owned(),
-        modified: metadata.modified().ok(),
-        length: metadata.len(),
-    };
-    if let Some((_, entry)) = Thumbnails::read().0.iter().find(|(saved, _)| saved == &key) {
+pub(super) fn thumbnail(key: &ThumbnailSource) -> Option<Image> {
+    if let Some((_, entry)) = Thumbnails::read().0.iter().find(|(saved, _)| saved == key) {
         return match entry {
             Thumbnail::Loading => None,
             Thumbnail::Ready(image) => image.clone(),
@@ -297,23 +347,33 @@ pub(super) fn thumbnail(path: &Path) -> Option<Image> {
         // The outstanding requests will wake the selector before it queues more work.
         return None;
     }
-    if state.0.len() >= THUMBNAIL_LIMIT {
-        state.0.pop_front();
-    }
-    state.0.push_back((key, Thumbnail::Loading));
+    state.0.push_back((key.clone(), Thumbnail::Loading));
     None
 }
 
-fn thumbnails_worker() -> &'static mpsc::SyncSender<ThumbnailKey> {
-    static WORK: OnceLock<mpsc::SyncSender<ThumbnailKey>> = OnceLock::new();
+fn thumbnails_worker() -> &'static mpsc::SyncSender<ThumbnailSource> {
+    static WORK: OnceLock<mpsc::SyncSender<ThumbnailSource>> = OnceLock::new();
     WORK.get_or_init(|| {
-        let (sender, jobs) = mpsc::sync_channel::<ThumbnailKey>(8);
+        let (sender, jobs) = mpsc::sync_channel::<ThumbnailSource>(8);
         thread::spawn(move || {
             while let Ok(key) = jobs.recv() {
                 let image = extract_thumbnail(&key.path);
                 let mut state = Thumbnails::write();
                 if let Some((_, entry)) = state.0.iter_mut().find(|(saved, _)| saved == &key) {
                     *entry = Thumbnail::Ready(image);
+                }
+                if state
+                    .0
+                    .iter()
+                    .filter(|(_, entry)| matches!(entry, Thumbnail::Ready(_)))
+                    .count()
+                    > THUMBNAIL_LIMIT
+                    && let Some(oldest) = state
+                        .0
+                        .iter()
+                        .position(|(_, entry)| matches!(entry, Thumbnail::Ready(_)))
+                {
+                    state.0.remove(oldest);
                 }
             }
         });
@@ -327,7 +387,7 @@ fn extract_thumbnail(path: &Path) -> Option<Image> {
     let filter =
         "scale=w=min(iw\\,680):h=min(ih\\,480):force_original_aspect_ratio=decrease,setsar=1";
     decode(&mut command, path, false, filter).ok()?;
-    let mut child = command
+    let mut child = png_output(&mut command)
         .args(["-f", "image2pipe", "pipe:1"])
         .stdout(Stdio::piped())
         .spawn()
@@ -347,6 +407,15 @@ fn oversized_png_chunks_are_rejected_before_reading_the_payload() {
         .err()
         .expect("oversized frame");
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_rgb_frames_are_rejected_before_reading_pixels() {
+    let mut frame = &b"P7\nWIDTH 1281\nHEIGHT 720\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n"[..];
+    let mut pixels = Vec::new();
+    assert!(read_rgb_frame(&mut frame, &mut pixels).is_err());
+    assert!(pixels.is_empty());
 }
 
 #[cfg(test)]
@@ -391,14 +460,14 @@ fn ffmpeg_generates_a_poster_and_loops_a_nested_video() {
         &format!("fps=24,{DISPLAY_FILTER}"),
     )
     .unwrap();
-    let mut child = command
-        .args(["-frames:v", "15", "-f", "image2pipe", "pipe:1"])
+    let mut child = pam_output(&mut command)
+        .args(["-frames:v", "15", "pipe:1"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stream = io::BufReader::new(child.stdout.take().unwrap());
     let frames = (0..15)
-        .map_while(|_| read_frame(&mut stream, &mut buffer).ok())
+        .map_while(|_| read_rgb_frame(&mut stream, &mut buffer).ok())
         .count();
     drop(stream);
     let status = child.wait().unwrap();
