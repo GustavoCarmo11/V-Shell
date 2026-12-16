@@ -33,6 +33,14 @@ const AUDIO_DEVICE_ROWS: usize = 4;
 const SLIDER_WIDTH: f32 = POPOUT_WIDTH - 2.0 * material_space::LG;
 const SLIDER_TRAVEL: f32 = SLIDER_WIDTH - component::SLIDER_HANDLE_WIDTH;
 const VOLUME_CONTROL: &str = "output-volume";
+const VOLUME_SLIDER_SPRING: SpringConfig = SpringConfig {
+    stiffness: 250.0,
+    damping: 32.0,
+    rest_delta: 0.0015,
+    rest_speed: 0.035,
+    max_duration: material::motion::EFFECTS_SLOW,
+    ..SpringConfig::component()
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusSection {
@@ -130,7 +138,20 @@ fn control_motion_value(key: &'static str, actual: f32) -> f32 {
         motion.animation.to(actual);
     }
 
-    motion.animation.value()
+    if key == VOLUME_CONTROL {
+        drop(motions);
+        control_motion_position(key, actual)
+    } else {
+        motion.animation.value()
+    }
+}
+
+fn control_spring_config(key: &'static str) -> SpringConfig {
+    if key == VOLUME_CONTROL {
+        VOLUME_SLIDER_SPRING
+    } else {
+        SpringConfig::component()
+    }
 }
 
 fn control_motion_position(key: &'static str, actual: f32) -> f32 {
@@ -146,11 +167,12 @@ fn control_motion_position(key: &'static str, actual: f32) -> f32 {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    let config = control_spring_config(key);
     let spring = springs
         .entry(key)
-        .or_insert_with(|| Spring::new(actual, SpringConfig::component()));
+        .or_insert_with(|| Spring::new(actual, config));
     if (requested - spring.target()).abs() > 0.005 {
-        spring.set_target_with_config(requested, SpringConfig::component());
+        spring.set_target_with_config(requested, config);
     }
     let sample = spring.sample();
     if !sample.settled {
@@ -179,10 +201,11 @@ fn request_control_value(key: &'static str, actual: f32, target: f32) {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    let config = control_spring_config(key);
     let spring = springs
         .entry(key)
-        .or_insert_with(|| Spring::new(actual, SpringConfig::component()));
-    spring.set_target_with_config(target, SpringConfig::component());
+        .or_insert_with(|| Spring::new(actual, config));
+    spring.set_target_with_config(target, config);
     request_frame();
 }
 
@@ -1012,7 +1035,7 @@ fn volume_slider(actual: f32, progress: f32, theme: ThemeColors) -> Rectangle {
         .height(component::SLIDER_STOP_SIZE)
         .radius(material_shape::FULL)
         .fill(theme.on_secondary_container)
-        .opacity(if inactive_width > outer { 1.0 } else { 0.0 })
+        .opacity(((inactive_width - outer) / outer).clamp(0.0, 1.0))
         .translate(
             SLIDER_WIDTH - outer,
             (component::SLIDER_CONTROL_HEIGHT - component::SLIDER_STOP_SIZE) * 0.5,

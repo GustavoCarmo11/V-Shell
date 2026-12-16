@@ -12,13 +12,14 @@ use crate::material::{
 use crate::theme::{ThemeColors, ThemeMode};
 use crate::wallpaper::{PreviewStatus, WallpaperService};
 
-const CONTENT_WIDTH: f32 = 976.0;
 const HEADER_HEIGHT: f32 = component::BUTTON_HEIGHT;
-const SIDE_CARD_WIDTH: f32 = 220.0;
+const SIDE_CARD_WIDTH: f32 = 275.0;
 const SIDE_CARD_HEIGHT: f32 = 228.0;
 const SELECTED_CARD_WIDTH: f32 = 480.0;
 const SELECTED_CARD_HEIGHT: f32 = 368.0;
 const CARD_GAP: f32 = material_space::MD;
+const CONTENT_WIDTH: f32 =
+    SELECTED_CARD_WIDTH + 2.0 * (SIDE_CARD_WIDTH + CARD_GAP + material_space::LG);
 const CAPTION_HEIGHT: f32 = 20.0;
 const CAROUSEL_HEIGHT: f32 =
     SELECTED_CARD_HEIGHT + material_space::XS + CAPTION_HEIGHT + 2.0 * material_space::SM;
