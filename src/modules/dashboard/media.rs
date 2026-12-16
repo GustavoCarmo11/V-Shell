@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use amane::{
     Argument, Blend, Bus, Canvas, Cap, Center, Color, Column, Image, Key, Media, Padding, Parent,
@@ -30,7 +30,7 @@ const COVER_DIAMETER: f32 = 192.0;
 const SPECTRUM_INNER_RADIUS: f32 = COVER_DIAMETER * 0.5 + material_space::XS;
 const SPECTRUM_BAR_WIDTH: f32 = 6.0;
 const SPECTRUM_OUTER_RADIUS: f32 = (COVER_SIZE - SPECTRUM_BAR_WIDTH - material_space::XS) * 0.5;
-const SPECTRUM_MIN_LENGTH: f32 = 1.0;
+const SPECTRUM_MIN_LENGTH: f32 = 0.5;
 const PLAYER_WIDTH: f32 = 452.0;
 const MIN_LYRICS_WIDTH: f32 = 480.0;
 const MAX_LYRICS_WIDTH: f32 = 626.0;
@@ -164,7 +164,6 @@ struct TrackExtras {
     enabled: bool,
     track_key: String,
     lyrics_key: String,
-    artwork: Option<PathBuf>,
     album: String,
     lyrics: String,
     lyrics_source: String,
@@ -201,7 +200,6 @@ impl Service for TrackExtras {
                     let mut state = Self::write();
                     state.track_key.clear();
                     state.lyrics_key.clear();
-                    state.artwork = None;
                     state.album.clear();
                     state.lyrics.clear();
                     state.lyrics_source.clear();
@@ -213,21 +211,56 @@ impl Service for TrackExtras {
             let key = format!("{player}\n{title}\n{artist}\n{art_url}");
             let current_key = Self::read().track_key.clone();
             if key != current_key {
-                // Resolve artwork and metadata before taking the service write lock.
-                let artwork = resolve_artwork(&art_url);
                 let (album, lyrics, lyrics_source) =
                     fetch_track_extras(&player, &title, &artist, duration);
 
                 let mut state = Self::write();
                 state.track_key = key;
                 state.lyrics_key = lyrics_key(&title, &artist);
-                state.artwork = artwork;
                 state.album = album;
                 state.lyrics = lyrics;
                 state.lyrics_source = lyrics_source;
             }
 
             thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
+#[derive(Default)]
+struct TrackArtwork {
+    source: String,
+    path: Option<PathBuf>,
+}
+
+impl Service for TrackArtwork {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {
+        const POLL_INTERVAL: Duration = Duration::from_millis(250);
+        const RETRY_INTERVAL: Duration = Duration::from_secs(3);
+        let mut retry_at = Instant::now();
+
+        loop {
+            if TrackExtras::read().enabled {
+                let source = Media::read().art_url().to_owned();
+                let (source_changed, artwork_missing) = {
+                    let state = Self::read();
+                    (source != state.source, state.path.is_none())
+                };
+                if source_changed
+                    || (artwork_missing && !source.is_empty() && Instant::now() >= retry_at)
+                {
+                    let path = resolve_artwork(&source);
+                    retry_at = Instant::now() + RETRY_INTERVAL;
+                    if (source_changed || path.is_some()) && source == Media::read().art_url() {
+                        *Self::write() = Self { source, path };
+                    }
+                }
+            }
+            thread::sleep(POLL_INTERVAL);
         }
     }
 }
@@ -251,6 +284,7 @@ struct PlayerSnapshot {
     title: String,
     artist: String,
     identity: String,
+    art_url: String,
     playing: bool,
     position: Duration,
     length: Duration,
@@ -285,6 +319,7 @@ pub(super) fn view(
             title: player.title().to_owned(),
             artist: player.artist().to_owned(),
             identity: player.identity().to_owned(),
+            art_url: player.art_url().to_owned(),
             playing: player.playing(),
             position: player.position(),
             length: player.length(),
@@ -316,9 +351,14 @@ pub(super) fn view(
     } else {
         extras.album.clone()
     };
-    let artwork_path = extras_match.then(|| extras.artwork.clone()).flatten();
     drop(extras);
 
+    let artwork_path = {
+        let artwork = TrackArtwork::read();
+        (artwork.source == player.art_url)
+            .then(|| artwork.path.clone())
+            .flatten()
+    };
     let spectrum = visualizer::snapshot();
     let art = artwork_view(theme, artwork_path, spectrum);
     let inner_details_width = PLAYER_WIDTH - 2.0 * material_space::LG;
@@ -1108,12 +1148,12 @@ fn resolve_artwork(source: &str) -> Option<PathBuf> {
             .unwrap_or(path);
         let decoded = percent_decode(path);
         let path = PathBuf::from(decoded);
-        return (path.is_absolute() && path.is_file()).then_some(path);
+        return (path.is_absolute() && artwork_file_exists(&path)).then_some(path);
     }
 
     if source.starts_with('/') {
         let path = PathBuf::from(source);
-        return path.is_file().then_some(path);
+        return artwork_file_exists(&path).then_some(path);
     }
 
     if !(source.starts_with("https://") || source.starts_with("http://")) {
@@ -1139,7 +1179,7 @@ fn resolve_artwork(source: &str) -> Option<PathBuf> {
         .unwrap_or("jpg");
     let destination = cache_dir.join(format!("{hash:016x}.{extension}"));
 
-    if destination.is_file() {
+    if artwork_file_exists(&destination) {
         return Some(destination);
     }
 
@@ -1178,6 +1218,10 @@ fn resolve_artwork(source: &str) -> Option<PathBuf> {
         let _ = fs::remove_file(temporary);
         None
     }
+}
+
+fn artwork_file_exists(path: &std::path::Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
 fn cache_dir() -> Option<PathBuf> {

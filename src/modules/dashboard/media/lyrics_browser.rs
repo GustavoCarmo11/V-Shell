@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use amane::{
     Align, Animation, Blend, Center, Color, Easing, Parent, Rectangle, ScrollArea, Size, Stack,
@@ -15,6 +16,7 @@ use crate::theme::ThemeColors;
 // Center the active verse in the full card, including the title above the viewport.
 const VERSE_CENTER: f32 = (LYRICS_VIEWPORT_HEIGHT - LYRICS_HEADER_HEIGHT - space::MD) / 2.0;
 const VERSE_GAP: f32 = space::SM;
+const CONTEXT_VERSES: usize = 3;
 
 #[derive(Default)]
 struct Browser {
@@ -28,6 +30,7 @@ struct Reader {
     active: usize,
     previous: usize,
     emphasis: Animation<f32>,
+    following: Animation<f32>,
     offset: Animation<f32>,
     target: f32,
 }
@@ -104,11 +107,14 @@ impl Reader {
             active,
             previous: active,
             emphasis: Animation::new(1.0)
-                .duration(motion::EFFECTS_FAST)
+                .duration(motion::EFFECTS_MEDIUM)
+                .easing(Easing::InOut),
+            following: Animation::new(1.0)
+                .duration(motion::SPATIAL_DEFAULT)
                 .easing(Easing::InOut),
             offset: Animation::new(target)
-                .duration(motion::SPATIAL_FAST)
-                .easing(Easing::Out),
+                .duration(motion::SPATIAL_DEFAULT)
+                .easing(Easing::InOut),
             target,
         }
     }
@@ -123,10 +129,11 @@ impl Reader {
             self.previous = self.active;
             self.active = active;
             self.emphasis = Animation::new(0.0)
-                .duration(motion::EFFECTS_FAST)
+                .duration(motion::EFFECTS_MEDIUM)
                 .easing(Easing::InOut);
             self.emphasis.to(1.0);
         }
+        self.following.to(if browsing { 0.0 } else { 1.0 });
         if !browsing {
             self.move_to(self.layout.centered_offset(active));
         }
@@ -178,6 +185,22 @@ impl Layout {
         let row = self.rows[index];
         (row.top + row.height / 2.0 - VERSE_CENTER).clamp(0.0, self.max_offset())
     }
+
+    fn focused_rows(&self, index: usize) -> Range<usize> {
+        let offset = self.centered_offset(index);
+        let last = self.rows.len() - 1;
+        let mut range = index..index + 1;
+        for distance in 1..=CONTEXT_VERSES {
+            let first = index.saturating_sub(distance);
+            let end = (index + distance).min(last);
+            let bottom = self.rows[end].top + self.rows[end].height;
+            if self.rows[first].top < offset || bottom > offset + LYRICS_VIEWPORT_HEIGHT {
+                break;
+            }
+            range = first..end + 1;
+        }
+        range
+    }
 }
 
 pub(super) fn view(
@@ -198,6 +221,9 @@ pub(super) fn view(
         reader.update_active(active, browsing);
         let offset = reader.offset.value();
         let emphasis = reader.emphasis.value();
+        let following = reader.following.value();
+        let focused_rows = reader.layout.focused_rows(reader.active);
+        let previous_rows = reader.layout.focused_rows(reader.previous);
         let first = reader
             .layout
             .rows
@@ -210,7 +236,16 @@ pub(super) fn view(
             .enumerate()
             .skip(first)
             .take_while(|(_, (row, _))| row.top < offset + LYRICS_VIEWPORT_HEIGHT)
-            .map(|(index, (row, line))| {
+            .filter_map(|(index, (row, line))| {
+                let context_opacity = f32::blend(
+                    f32::from(previous_rows.contains(&index)),
+                    f32::from(focused_rows.contains(&index)),
+                    emphasis,
+                );
+                let opacity = f32::blend(1.0, context_opacity, following);
+                if opacity <= 0.0 {
+                    return None;
+                }
                 let weight = if index == reader.active {
                     emphasis
                 } else if index == reader.previous {
@@ -257,7 +292,10 @@ pub(super) fn view(
                 } else {
                     content
                 };
-                Box::new(item.translate(0.0, row.top - offset)) as Box<dyn Widget>
+                Some(
+                    Box::new(item.translate(0.0, row.top - offset).opacity(opacity))
+                        as Box<dyn Widget>,
+                )
             })
             .collect();
         (rows, browsing)
@@ -338,5 +376,22 @@ mod tests {
         assert_eq!(reader.layout.rows[35].height, first_row.height);
         reader.update_active(38, false);
         assert_eq!(reader.target, reader.layout.centered_offset(38));
+    }
+
+    #[test]
+    fn focused_verse_has_at_most_three_neighbors_on_each_side() {
+        let lines = super::super::parse_lyrics(&"Uma frase da letra\n".repeat(15));
+        let layout = Layout::new(&lines, 550.0);
+        assert_eq!(layout.focused_rows(7), 4..11);
+        assert_eq!(layout.focused_rows(0), 0..4);
+        assert_eq!(layout.focused_rows(14), 11..15);
+    }
+
+    #[test]
+    fn wrapping_reduces_context_equally_on_both_sides() {
+        let mut lines = super::super::parse_lyrics(&"Uma frase da letra\n".repeat(15));
+        lines[4].text = "Verso mais longo. ".repeat(20);
+        let layout = Layout::new(&lines, 550.0);
+        assert_eq!(layout.focused_rows(7), 5..10);
     }
 }
