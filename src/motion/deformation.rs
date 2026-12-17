@@ -8,7 +8,9 @@ const DAMPING: f32 = 16.0;
 const DEFORM_SCALE: f32 = 0.00006;
 const MAX_STRETCH: f32 = 0.05;
 const MIN_SPEED: f32 = 10.0;
-const REST_EPSILON: f32 = 0.002;
+// A scale residual of 0.002 can still move a large panel edge by a pixel.
+const REST_DISTANCE: f32 = 0.00035;
+const REST_SPEED: f32 = 0.002;
 const MIN_FRAME_DELTA: f32 = 0.001;
 const MAX_FRAME_DELTA: f32 = 0.1;
 
@@ -80,19 +82,26 @@ impl BlobDeformer {
 
     /// Updates the deformation target from scene-space panel velocity in px/s.
     pub fn update(&mut self, velocity_x: f32, velocity_y: f32) -> bool {
-        let now = Instant::now();
+        self.update_at(Instant::now(), velocity_x, velocity_y)
+    }
+
+    fn update_at(&mut self, now: Instant, velocity_x: f32, velocity_y: f32) -> bool {
         let dt = now.duration_since(self.last_update).as_secs_f32();
+        // Multiple surface redraws can sample the same panel in quick succession.
+        // Keep the unconsumed time for the next integration step.
+        if dt < MIN_FRAME_DELTA {
+            return self.active;
+        }
         self.last_update = now;
 
         let velocity_x = finite_or_zero(velocity_x);
         let velocity_y = finite_or_zero(velocity_y);
         let speed = (velocity_x * velocity_x + velocity_y * velocity_y).sqrt();
 
-        // Match BlobRect: skip invalid frame intervals instead of clamping or
-        // subdividing them. A delayed frame must not inject extra spring energy.
-        if !(MIN_FRAME_DELTA..=MAX_FRAME_DELTA).contains(&dt) {
+        // Rebase after a pause so the first redraw doesn't inject spring energy.
+        if dt > MAX_FRAME_DELTA {
             if self.active {
-                self.snap_if_resting(0.0);
+                self.snap_if_resting(speed);
             }
             return self.active;
         }
@@ -123,12 +132,12 @@ impl BlobDeformer {
     }
 
     fn snap_if_resting(&mut self, speed: f32) {
-        let at_rest = (self.matrix.m00 - 1.0).abs() < REST_EPSILON
-            && self.matrix.m01.abs() < REST_EPSILON
-            && (self.matrix.m11 - 1.0).abs() < REST_EPSILON
-            && self.velocity.m00.abs() < REST_EPSILON
-            && self.velocity.m01.abs() < REST_EPSILON
-            && self.velocity.m11.abs() < REST_EPSILON
+        let at_rest = (self.matrix.m00 - 1.0).abs() < REST_DISTANCE
+            && self.matrix.m01.abs() < REST_DISTANCE
+            && (self.matrix.m11 - 1.0).abs() < REST_DISTANCE
+            && self.velocity.m00.abs() < REST_SPEED
+            && self.velocity.m01.abs() < REST_SPEED
+            && self.velocity.m11.abs() < REST_SPEED
             && speed < MIN_SPEED;
 
         if at_rest {
@@ -185,7 +194,34 @@ fn finite_or_zero(value: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    #[test]
+    fn closely_spaced_samples_accumulate_time_instead_of_stalling_deformation() {
+        let mut deformer = BlobDeformer::new();
+        let start = deformer.last_update;
+        let speed = 900.0;
+
+        assert!(!deformer.update_at(start + Duration::from_micros(600), speed, 0.0));
+        assert!(deformer.update_at(start + Duration::from_micros(1200), speed, 0.0));
+        assert!(deformer.matrix().m00 > 1.0);
+    }
+
+    #[test]
+    fn deformation_keeps_moving_until_the_edge_shift_is_small() {
+        let mut deformer = BlobDeformer::new();
+        deformer.active = true;
+        deformer.matrix.m11 += 0.0015;
+        deformer.snap_if_resting(0.0);
+        assert!(deformer.active);
+
+        deformer.matrix.m11 = 1.0 + REST_DISTANCE * 0.5;
+        deformer.snap_if_resting(0.0);
+        assert!(!deformer.active);
+        assert_eq!(deformer.matrix.m11, 1.0);
+    }
 
     #[test]
     fn vertical_motion_stretches_along_y_and_compresses_x() {

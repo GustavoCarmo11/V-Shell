@@ -17,10 +17,12 @@ use crate::material::{self, component, icon, interaction, shape, space, type_siz
 use crate::motion::{
     Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE,
 };
-use crate::rail_popout::{CONTENT_FADE, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
+use crate::rail_popout::{self, CONTENT_FADE, Geometry, SECTION_RESIZE, smoothstep};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
-const PLATE_PAD: f32 = space::XS;
+const ICON_GAP: f32 = space::XS;
+// The rows already include half the gap on either side of each icon.
+const PLATE_PAD: f32 = space::XS - ICON_GAP * 0.5;
 const ROW_HEIGHT: f32 = 28.0;
 const GLYPH_SIZE: f32 = 20.0;
 const PIXMAP_SIZE: usize = GLYPH_SIZE as usize;
@@ -64,7 +66,7 @@ pub struct Icon {
 
 impl Icon {
     fn height(&self) -> f32 {
-        ROW_HEIGHT * self.opacity
+        (ROW_HEIGHT + ICON_GAP) * self.opacity
     }
 }
 
@@ -475,7 +477,8 @@ pub fn popout(
     if menu.output != monitor.name {
         return None;
     }
-    let motion = Motion::sample(PanelId::Tray, TRAVEL);
+    let width = 320.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
+    let motion = rail_popout::sample(PanelId::Tray, width);
     if !motion.is_open && motion.settled {
         let mut state = MenuState::write();
         state.active = None;
@@ -490,7 +493,6 @@ pub fn popout(
         Motion::close(PanelId::Tray);
     }
     let interactive = motion.is_open && !blocked && item_present;
-    let width = 320.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
     let screen_height = monitor.height as f32;
     let incoming = menu_content(&menu, theme, interactive);
     let frame = crate::BORDER_SIZE;
@@ -729,8 +731,10 @@ fn tray_height_tracks_available_space_between_row_boundaries() {
         opacity: 1.0,
         present: true,
     };
+    let boundary = ROW_HEIGHT + 2.0 * space::XS;
+    assert_eq!(height(std::slice::from_ref(&icon), f32::MAX), boundary);
     let icons = [icon.clone(), icon];
-    let boundary = ROW_HEIGHT + 2.0 * PLATE_PAD;
+    assert_eq!(height(&icons, f32::MAX), boundary + ROW_HEIGHT + ICON_GAP);
     assert_eq!(height(&icons, boundary - 0.5), boundary - 0.5);
     assert_eq!(height(&icons, boundary + 0.5), boundary + 0.5);
 }

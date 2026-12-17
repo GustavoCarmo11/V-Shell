@@ -11,6 +11,7 @@ pub mod vectors;
 pub const ICON_FONT: &str = "Material Symbols Rounded";
 /// Material 3's default UI typeface. The host provides this system font.
 pub const FONT_BODY: &str = "Roboto";
+pub const FONT_CLOCK: &str = "Adwaita Sans";
 
 pub mod icon {
     pub const CHEVRON_LEFT: &str = "\u{e5cb}";

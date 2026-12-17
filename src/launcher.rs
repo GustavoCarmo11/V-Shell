@@ -24,6 +24,7 @@ const PANEL_HEIGHT: f32 = 516.0;
 pub const PANEL_BOTTOM_GAP: f32 = crate::BORDER_SIZE;
 
 const SEARCH_HEIGHT: f32 = material::component::BUTTON_HEIGHT + material_space::SM;
+const SEARCH_RADIUS: f32 = 18.0;
 const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
@@ -32,6 +33,7 @@ const ROW_HEIGHT: f32 = 64.0;
 const ICON_SIZE: f32 = material::component::ICON_BUTTON;
 const ROW_GAP: f32 = material_space::XS;
 const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
+const RESULT_RADIUS: f32 = material_shape::LARGE;
 const FILTER_SHRINK: SpringConfig = SpringConfig {
     stiffness: 248.0,
     damping: 26.0,
@@ -133,13 +135,13 @@ fn launcher_hover_is_confined_to_the_visible_results() {
 #[cfg(test)]
 #[test]
 fn the_launcher_indicator_stays_at_the_bottom_while_rows_scroll() {
-    let viewport = 3.0 * ROW_PITCH - ROW_GAP;
+    let viewport = list_height(7);
     let bottom = viewport - ROW_HEIGHT;
-    assert_eq!(selection_offset(bottom, 0.0, viewport), 0.0);
+    assert_eq!(selection_offset(5.0 * ROW_PITCH, 0.0, viewport), 0.0);
 
-    let next = bottom + ROW_PITCH;
+    let next = 6.0 * ROW_PITCH;
     let offset = selection_offset(next, 0.0, viewport);
-    assert_eq!(offset, ROW_PITCH);
+    assert!(offset > 0.0);
     assert_eq!(next - offset, bottom);
 
     let next = next + ROW_PITCH;
@@ -289,7 +291,7 @@ impl LauncherState {
 
     /// The launcher travels upward from the bottom-center anchor.
     pub fn sample(travel_y: f32) -> PanelMotionSample {
-        Motion::sample(PanelId::Launcher, (0.0, travel_y))
+        Motion::sample_bounded(PanelId::Launcher, (0.0, travel_y), travel_y.abs())
     }
 
     fn query_and_selected() -> (String, usize) {
@@ -455,7 +457,7 @@ impl LauncherState {
         let search_background = Rectangle::new()
             .width(Parent)
             .height(Parent)
-            .radius(material_shape::CONTROL)
+            .radius(SEARCH_RADIUS)
             .fill(theme.surface(SurfaceLayer::LauncherSearch));
 
         // Focus is requested as soon as the Launcher is shown. The text field
@@ -485,7 +487,7 @@ impl LauncherState {
         let search = Rectangle::new()
             .width(Parent)
             .height(SEARCH_HEIGHT)
-            .radius(material_shape::CONTROL)
+            .radius(SEARCH_RADIUS)
             .clip()
             .child(
                 Stack::new(vec![Box::new(search_background), Box::new(search_input)])
@@ -559,7 +561,7 @@ impl LauncherState {
                 Rectangle::new()
                     .width(Parent)
                     .height(ROW_HEIGHT)
-                    .radius(material_shape::MEDIUM)
+                    .radius(RESULT_RADIUS)
                     .fill(theme.accent)
                     .opacity(0.18 * opacity)
                     .translate(0.0, y + offset),
@@ -762,7 +764,7 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
     let row = Rectangle::new()
         .width(Parent)
         .height(ROW_HEIGHT)
-        .radius(material_shape::CONTROL)
+        .radius(RESULT_RADIUS)
         .child(content);
     if interactive {
         row.cursor(Pointer).on_click(move |_| {

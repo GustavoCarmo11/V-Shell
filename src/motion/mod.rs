@@ -22,6 +22,42 @@ pub const PANEL_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(80);
 /// Allows time to cross from a rail trigger into its panel's hit region.
 pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(140);
 
+const PANEL_LIMIT_APPROACH: f32 = 40.0;
+
+/// Returns the position and slope as a panel approaches its attachment limit.
+pub(crate) fn soft_panel_limit(position: f32, limit: f32) -> (f32, f32) {
+    let approach = (limit * 0.125).min(PANEL_LIMIT_APPROACH);
+    let remaining = (limit - position).max(0.0);
+    if remaining >= approach {
+        return (position, 1.0);
+    }
+
+    // Unit slope where the curve meets the free motion, zero at the limit.
+    let t = remaining / approach;
+    (limit - remaining * t * (2.0 - t), t * (4.0 - 3.0 * t))
+}
+
+#[cfg(test)]
+#[test]
+fn a_panel_arrives_at_its_attachment_limit_with_no_position_jump() {
+    let limit = 500.0;
+    let curve_start = limit - PANEL_LIMIT_APPROACH;
+    let step = 0.25;
+
+    assert_eq!(
+        soft_panel_limit(curve_start - step, limit),
+        (curve_start - step, 1.0)
+    );
+    let (position, slope) = soft_panel_limit(curve_start + step, limit);
+    assert!((position - curve_start - step).abs() < 0.01);
+    assert!((slope - 1.0).abs() < 0.02);
+    let (position, slope) = soft_panel_limit(limit - step, limit);
+    assert!(limit - position < 0.02);
+    assert!(slope < 0.03);
+    assert_eq!(soft_panel_limit(limit, limit), (limit, 0.0));
+    assert_eq!(soft_panel_limit(limit + step, limit), (limit, 0.0));
+}
+
 /// Start the gap after the outgoing content has cleared and keep drawing until it expires.
 pub fn icon_gap_elapsed(deadline: &mut Option<Instant>, now: Instant, duration: Duration) -> bool {
     let until = *deadline.get_or_insert(now + duration);
@@ -267,6 +303,23 @@ impl Motion {
     /// Samples a panel and updates its deformation from the panel's path.
     /// `travel_per_progress` is the scene-space displacement for progress 0 -> 1.
     pub fn sample(panel: PanelId, travel_per_progress: (f32, f32)) -> PanelMotionSample {
+        Self::sample_panel(panel, travel_per_progress, None)
+    }
+
+    /// Feed the deformer the velocity of the visible panel, including edge easing.
+    pub fn sample_bounded(
+        panel: PanelId,
+        travel_per_progress: (f32, f32),
+        edge_travel: f32,
+    ) -> PanelMotionSample {
+        Self::sample_panel(panel, travel_per_progress, Some(edge_travel))
+    }
+
+    fn sample_panel(
+        panel: PanelId,
+        travel_per_progress: (f32, f32),
+        edge_travel: Option<f32>,
+    ) -> PanelMotionSample {
         let state = MotionState::read();
         let mut inner = state
             .inner
@@ -294,12 +347,21 @@ impl Motion {
         }
 
         let movement = panel_state.motion.sample();
-        let velocity_x = movement.velocity * finite_or_zero(travel_per_progress.0);
-        let velocity_y = movement.velocity * finite_or_zero(travel_per_progress.1);
+        let (progress, velocity) = match edge_travel {
+            Some(_) if movement.position < 0.0 => (0.0, 0.0),
+            Some(travel) => {
+                let (position, slope) = soft_panel_limit(movement.position * travel, travel);
+                (position / travel, slope * movement.velocity)
+            }
+            None => (movement.position, movement.velocity),
+        };
+        let velocity_x = velocity * finite_or_zero(travel_per_progress.0);
+        let velocity_y = velocity * finite_or_zero(travel_per_progress.1);
         let deformation_active = panel_state.deformer.update(velocity_x, velocity_y);
         let deformation_strength = match panel {
             PanelId::Launcher => 0.55,
             PanelId::Dashboard => 0.64,
+            PanelId::PowerMenu => 0.24,
             _ => 1.0,
         };
         let deformation = panel_state
@@ -321,8 +383,8 @@ impl Motion {
         }
 
         PanelMotionSample {
-            progress: movement.position,
-            velocity: movement.velocity,
+            progress,
+            velocity,
             deformation,
             is_open: target_is_open,
             settled,

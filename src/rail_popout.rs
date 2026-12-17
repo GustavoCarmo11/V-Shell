@@ -2,17 +2,23 @@ use std::time::Duration;
 
 use amane::{End, InputArea, Parent, Rectangle, Start, Transform};
 
-use crate::material::{motion, shape};
-use crate::motion::{PanelMotionSample, SpringConfig};
+use crate::material::{motion, shape, space};
+use crate::motion::{Motion, PanelId, PanelMotionSample, SpringConfig};
 
 pub const RADIUS: f32 = shape::PANEL;
 pub const MERGE_RADIUS: f32 = 24.0;
-pub const TRAVEL: (f32, f32) = (182.0, 0.0);
+const TRAVEL: (f32, f32) = (182.0, 0.0);
+const ANCHOR: f32 = crate::RAIL_WIDTH - space::SM;
+const CLOSED_WIDTH: f32 = 40.0;
 pub const CONTENT_FADE: Duration = motion::EFFECTS_MEDIUM;
 pub const SECTION_RESIZE: SpringConfig = SpringConfig {
     damping: 23.5,
     ..SpringConfig::panel_resize()
 };
+
+pub fn sample(panel: PanelId, width: f32) -> PanelMotionSample {
+    Motion::sample_bounded(panel, TRAVEL, ANCHOR + width - CLOSED_WIDTH)
+}
 
 #[derive(Clone, Copy)]
 pub struct Geometry {
@@ -23,12 +29,12 @@ pub struct Geometry {
 
 impl Geometry {
     pub fn new(motion: PanelMotionSample, width: f32, height: f32, top: f32) -> Self {
-        let progress = motion.progress.clamp(0.0, 1.0);
+        let progress = motion.progress;
         Self {
             bounds: [
-                52.0 * progress,
+                ANCHOR * progress,
                 top,
-                40.0 + (width - 40.0) * progress,
+                CLOSED_WIDTH + (width - CLOSED_WIDTH) * progress,
                 height,
             ],
             progress,

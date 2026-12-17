@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use amane::{
     Animation, Center, Color, Column, Easing, Image, Key, Parent, Rectangle, Row, Service, Stack,
-    Start, Text, Widget,
+    Start, Text, Weight, Widget,
 };
 
 use crate::material::{
@@ -16,13 +16,13 @@ use crate::material::{
 use crate::motion::{Spring, SpringConfig};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
-const CONTENT_HEIGHT: f32 = 448.0;
-const LEFT_COLUMN_WIDTH: f32 = 276.0;
-const CALENDAR_WIDTH: f32 = 520.0;
+const CONTENT_HEIGHT: f32 = 464.0;
+const LEFT_COLUMN_WIDTH: f32 = 284.0;
+const CALENDAR_WIDTH: f32 = 536.0;
 const CARD_GAP: f32 = material_space::LG;
 const CONTENT_WIDTH: f32 = LEFT_COLUMN_WIDTH + CARD_GAP + CALENDAR_WIDTH;
 const AVATAR_SIZE: f32 = 112.0;
-const PROFILE_HEIGHT: f32 = 160.0;
+const PROFILE_HEIGHT: f32 = 168.0;
 const CLOCK_HEIGHT: f32 = CONTENT_HEIGHT - PROFILE_HEIGHT - CARD_GAP;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -352,6 +352,8 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
             Column::new(vec![
                 Box::new(
                     Text::new(clock.time.clone())
+                        .font(material::FONT_CLOCK)
+                        .weight(Weight::SemiBold)
                         .size(material_type::DISPLAY_LARGE)
                         .color(theme.accent),
                 ),
@@ -406,7 +408,7 @@ fn calendar_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
     const GRID_GAP: f32 = material_space::XS;
     const WEEKDAY_HEIGHT: f32 = 24.0;
     const CELL_WIDTH: f32 = (CALENDAR_WIDTH - 2.0 * material_space::LG - 6.0 * GRID_GAP) / 7.0;
-    const CELL_HEIGHT: f32 = 48.0;
+    const CELL_HEIGHT: f32 = 50.0;
     const DAYS_HEIGHT: f32 = 6.0 * CELL_HEIGHT + 5.0 * GRID_GAP;
     const GRID_HEIGHT: f32 = WEEKDAY_HEIGHT + GRID_GAP + DAYS_HEIGHT;
 

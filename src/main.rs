@@ -51,7 +51,7 @@ use theme::{SurfaceLayer, Theme, ThemeColors, ThemeMode};
 use wallpaper::WallpaperService;
 use workspace_motion::WorkspaceMotion;
 
-const RAIL_WIDTH: f32 = 60.0;
+const RAIL_WIDTH: f32 = 64.0;
 const WINDOW_TITLE_MAX_CHARS: usize = 48;
 const UI_FONT: &str = material::FONT_BODY;
 const WORKSPACE_INDICATOR_SIZE: f32 = 44.0;
@@ -260,7 +260,9 @@ fn anchored_dashboard_top(
     let free_top = -height + (height + DASHBOARD_TOP) * progress;
     // Keep the entire transformed upper edge inside the frame during the opening spring.
     let lowest_corner = (1.0 - deformation.sy) * height * 0.5 + deformation.ky.abs() * width * 0.5;
-    free_top.min(DASHBOARD_TOP - lowest_corner)
+    // The limit is a coordinate near the screen edge. Work in displacement
+    // from the fully hidden position to keep the approach based on travel.
+    motion::soft_panel_limit(free_top + height, DASHBOARD_TOP - lowest_corner + height).0 - height
 }
 
 #[cfg(test)]
@@ -308,13 +310,14 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let launcher_height = LauncherState::height();
     let launcher_travel = launcher_height + PANEL_BOTTOM_GAP;
     let launcher_motion = LauncherState::sample(-launcher_travel);
-    let launcher_progress = launcher_motion.progress.clamp(0.0, 1.0);
+    let launcher_progress = launcher_motion.progress;
+    let launcher_offset = launcher_travel * launcher_progress;
     let launcher_deformation = launcher_motion.deformation;
     // The panel is bottom-aligned. When open, its lower edge meets the inner
     // edge of the bottom frame; when closed, it is fully below the monitor.
-    let launcher_translate_y = launcher_height - launcher_travel * launcher_progress;
+    let launcher_panel_top = monitor.height as f32 - launcher_offset;
+    let launcher_translate_y = launcher_height - launcher_offset;
     let launcher_panel_left = ((monitor.width as f32 - LAUNCHER_WIDTH) / 2.0).max(0.0);
-    let launcher_panel_top = monitor.height as f32 - launcher_travel * launcher_progress;
 
     let status_panel = status_popout(
         theme,
@@ -524,7 +527,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         [
             power_panel.progress,
             controls_panel.progress,
-            material_shape::PANEL,
+            power_panel.stretch,
             material_shape::CONTROL,
         ],
         tray_geometry.map_or([0.0; 4], |geometry| geometry.bounds),

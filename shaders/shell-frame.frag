@@ -14,7 +14,7 @@
 // values[9] = shared left pop-out radius, status progress, merge radius, tray progress
 // values[10] = Status pop-out affine deformation matrix: m00, m01, m10, m11
 // values[11..12] = Power and right-side controls x, y, width, height
-// values[13] = right panel progress and shared outer/seam radii
+// values[13] = right panel progress, power horizontal stretch, right seam radius
 // values[14..15] = tray bounds and affine deformation
 
 float sdRoundedBoxPerCorner(
@@ -142,8 +142,7 @@ void main() {
             0.0
         );
 
-        float launcherMerge = values[6].z * smoothstep(0.0, 0.0, launcherProgress);
-        shapeDistance = smoothMin(shapeDistance, launcherDistance, launcherMerge);
+        shapeDistance = smoothMin(shapeDistance, launcherDistance, values[6].z);
     }
 
     // Status and tray pop-outs share the rail connection and exposed corner
@@ -192,9 +191,11 @@ void main() {
         }
         vec4 rightPanel = values[11 + i];
         vec2 halfSize = rightPanel.zw * 0.5;
-        float radius = values[13].z;
+        float stretch = i == 0 ? values[13].z : 1.0;
+        vec2 local = (p - rightPanel.xy - halfSize) * vec2(1.0 / stretch, stretch);
+        float radius = values[6].x;
         float rightDistance = sdRoundedBoxPerCorner(
-            p - rightPanel.xy - halfSize,
+            local,
             halfSize,
             radius, 0.0, 0.0, radius
         );
@@ -209,7 +210,7 @@ void main() {
         float notificationDistance = sdRoundedBoxPerCorner(
             p - notificationCenter,
             notificationHalf,
-            0.0, 0.0, 0.0, values[13].z
+            0.0, 0.0, 0.0, values[6].x
         );
         shapeDistance = smoothMin(shapeDistance, notificationDistance, values[13].w);
     }

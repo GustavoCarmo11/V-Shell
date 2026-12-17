@@ -129,6 +129,8 @@ fn clock_display(
     Column::new(vec![
         Box::new(fit_line(
             Text::new(&clock.time)
+                .font(material::FONT_CLOCK)
+                .weight(Weight::Bold)
                 .size(time_size.min(width * 0.32))
                 .color(theme.accent),
             width,

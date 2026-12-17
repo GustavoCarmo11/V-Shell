@@ -15,7 +15,7 @@ use crate::material::{self, shape as material_shape, space as material_space};
 use crate::material::{component, type_size};
 use crate::motion::{Motion, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE};
 use crate::rail_battery::RailBattery;
-use crate::rail_popout::{CONTENT_FADE, Geometry, SECTION_RESIZE, TRAVEL, smoothstep};
+use crate::rail_popout::{self, CONTENT_FADE, Geometry, SECTION_RESIZE, smoothstep};
 use crate::theme::ThemeColors;
 
 mod audio_devices;
@@ -278,7 +278,7 @@ pub fn status_popout(
     height: f32,
     bottom_frame: f32,
 ) -> StatusPopout {
-    let motion = Motion::sample(PanelId::QuickSettings, TRAVEL);
+    let motion = rail_popout::sample(PanelId::QuickSettings, POPOUT_WIDTH);
     if motion.settled && !motion.is_open {
         return StatusPopout {
             widget: Rectangle::new().width(width).height(height),

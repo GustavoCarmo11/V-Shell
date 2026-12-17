@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Audio, Blend, Center, Color, Column, Easing, InputArea, Key, Monitor, Padding,
-    Parent, Pointer, Rectangle, Service, Stack, Text, Widget, request_frame,
+    Parent, Pointer, Rectangle, Service, Stack, Text, Transform, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
 use crate::motion::{Motion, PanelId, icon_gap_elapsed};
 use crate::theme::ThemeColors;
 
-const POWER_BUTTON_SIZE: f32 = 60.0;
+const POWER_BUTTON_SIZE: f32 = 57.0;
 const POWER_GAP: f32 = space::MD;
 const POWER_PADDING: Padding = Padding {
     top: space::LG,
@@ -448,15 +448,20 @@ pub struct RightPanel {
     pub widget: Rectangle,
     pub bounds: [f32; 4],
     pub progress: f32,
+    pub stretch: f32,
 }
 
 impl RightPanel {
     pub fn input_area(&self, monitor: &Monitor) -> Option<InputArea> {
         let [x, y, width, height] = self.bounds;
-        let left = x.max(0.0).floor();
-        let right = (x + width).min(monitor.width as f32).ceil();
-        let top = y.max(0.0).floor();
-        let bottom = (y + height).min(monitor.height as f32).ceil();
+        let center_x = x + width * 0.5;
+        let center_y = y + height * 0.5;
+        let half_width = width * 0.5 * self.stretch;
+        let half_height = height * 0.5 / self.stretch;
+        let left = (center_x - half_width).max(0.0).floor();
+        let right = (center_x + half_width).min(monitor.width as f32).ceil();
+        let top = (center_y - half_height).max(0.0).floor();
+        let bottom = (center_y + half_height).min(monitor.height as f32).ceil();
         (self.progress > 0.001 && left < right && top < bottom).then_some(InputArea {
             x: left as i32,
             y: top as i32,
@@ -471,6 +476,7 @@ fn panel(
     width: f32,
     height: f32,
     progress: f32,
+    stretch: f32,
     content: Rectangle,
 ) -> RightPanel {
     let x = monitor.width as f32 - width * progress;
@@ -485,6 +491,7 @@ fn panel(
                 .height(height)
                 .clip()
                 .on_click(|_| {})
+                .transform_matrix(Transform::from_scale(stretch, stretch.recip()))
                 .translate(x, y)
                 .child(content),
         )
@@ -495,6 +502,7 @@ fn panel(
         widget,
         bounds: [x, y, width, height],
         progress,
+        stretch,
     }
 }
 
@@ -512,20 +520,21 @@ pub fn power_key(key: Key) {
 }
 
 pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
-    let motion = Motion::sample(PanelId::PowerMenu, (0.0, 0.0));
-    let progress = motion.progress.clamp(0.0, 1.0);
     let available_height = (monitor.height as f32 - 2.0 * crate::BORDER_SIZE).max(1.0);
     let scale = POWER_SCALE
         .min(available_height / POWER_HEIGHT)
         .min((monitor.width as f32).max(1.0) / POWER_WIDTH);
     let (width, height) = (POWER_WIDTH * scale, POWER_HEIGHT * scale);
+    let motion = Motion::sample_bounded(PanelId::PowerMenu, (-width, 0.0), width);
+    let progress = motion.progress;
+    let stretch = motion.deformation.sx;
     let content = Rectangle::new()
         .width(Parent)
         .height(Parent)
         .opacity(motion.content_opacity)
         .align_child(Center, Center);
     if progress <= 0.001 {
-        return panel(monitor, width, height, progress, content);
+        return panel(monitor, width, height, progress, stretch, content);
     }
     let focused = POWER_FOCUS.load(Ordering::Relaxed);
     let buttons = POWER_ACTIONS
@@ -576,7 +585,14 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
                 .align(Center)
                 .justify(Center),
         );
-    panel(monitor, width, height, progress, content.child(menu))
+    panel(
+        monitor,
+        width,
+        height,
+        progress,
+        stretch,
+        content.child(menu),
+    )
 }
 
 pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool) -> RightPanel {
@@ -642,7 +658,14 @@ pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool
                 .align(Center)
                 .justify(Center),
         );
-    panel(monitor, CONTROLS_WIDTH, CONTROLS_HEIGHT, progress, content)
+    panel(
+        monitor,
+        CONTROLS_WIDTH,
+        CONTROLS_HEIGHT,
+        progress,
+        1.0,
+        content,
+    )
 }
 
 pub fn controls_hover_area(
@@ -776,7 +799,14 @@ mod tests {
         };
         let hover_input = |progress, blocked| {
             let content = Rectangle::new().width(Parent).height(Parent);
-            let controls = panel(&monitor, CONTROLS_WIDTH, CONTROLS_HEIGHT, progress, content);
+            let controls = panel(
+                &monitor,
+                CONTROLS_WIDTH,
+                CONTROLS_HEIGHT,
+                progress,
+                1.0,
+                content,
+            );
             controls_hover_area(&monitor, 14.0, &controls, blocked).1
         };
 
@@ -794,6 +824,20 @@ mod tests {
             CONTROLS_WIDTH as i32
         );
         assert!(hover_input(1.0, true).is_none());
+    }
+
+    #[test]
+    fn power_input_follows_the_stretched_panel() {
+        let monitor = Monitor {
+            name: "test".into(),
+            width: 1280,
+            height: 720,
+        };
+        let content = Rectangle::new().width(Parent).height(Parent);
+        let panel = panel(&monitor, 160.0, 300.0, 0.75, 1.01, content);
+        let area = panel.input_area(&monitor).unwrap();
+        assert_eq!((area.x, area.y), (1159, 211));
+        assert_eq!((area.width, area.height), (121, 298));
     }
 
     #[test]
