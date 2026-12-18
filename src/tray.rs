@@ -2,11 +2,11 @@ mod protocol;
 pub use protocol::items;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Pointer,
@@ -29,6 +29,7 @@ const PIXMAP_SIZE: usize = GLYPH_SIZE as usize;
 const TRAY_SCROLL: &str = "v-shell-tray-icons";
 const MENU_SCROLL: &str = "v-shell-tray-menu";
 const MENU_ACTION_HEIGHT: f32 = component::ICON_COMPACT + 2.0 * space::XS;
+const MENU_READY_GRACE: Duration = Duration::from_millis(80);
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Address {
@@ -118,7 +119,8 @@ pub fn height(icons: &[Icon], space_available: f32) -> f32 {
 
 fn tray_icon(item: &TrayItem, theme: ThemeColors) -> Box<dyn Widget> {
     if !item.icon_pixels.is_empty() {
-        let mut paths: HashMap<[u8; 4], Path> = HashMap::new();
+        // Stable paint order lets Amane reuse the icon's rendered scene.
+        let mut paths: BTreeMap<[u8; 4], Path> = BTreeMap::new();
         for (i, color) in item
             .icon_pixels
             .iter()
@@ -243,9 +245,16 @@ struct OpenMenu {
     item: TrayItem,
     anchor: f32,
     page: Vec<i32>,
-    entries: Option<Vec<MenuEntry>>,
+    entries: Option<Arc<[MenuEntry]>>,
+    open_deadline: Option<Instant>,
     generation: u64,
     trigger_hovered: bool,
+}
+
+impl OpenMenu {
+    fn waiting_to_open(&self, now: Instant) -> bool {
+        self.entries.is_none() && self.open_deadline.is_some_and(|deadline| now < deadline)
+    }
 }
 
 #[derive(Default)]
@@ -291,7 +300,7 @@ fn send(job: Job) {
                             .as_mut()
                             .filter(|menu| menu.generation == generation)
                         {
-                            menu.entries = Some(entries);
+                            menu.entries = Some(entries.into());
                         }
                     }
                     Job::Click(item, id) => protocol::click(bus, &item, id),
@@ -314,12 +323,20 @@ fn open(output: &str, item: &TrayItem, anchor: f32) {
     }) {
         menu.trigger_hovered = true;
         menu.anchor = anchor;
+        let opening_deferred = menu.open_deadline.is_some();
         drop(state);
-        Motion::open(PanelId::Tray);
+        if !opening_deferred {
+            Motion::open(PanelId::Tray);
+        }
         return;
     }
     state.next_generation = state.next_generation.wrapping_add(1);
     let generation = state.next_generation;
+    let opening_deferred = item.menu.is_some()
+        && state
+            .active
+            .as_ref()
+            .is_none_or(|menu| menu.output != output || menu.open_deadline.is_some());
     state.previous = state
         .active
         .take()
@@ -330,12 +347,15 @@ fn open(output: &str, item: &TrayItem, anchor: f32) {
         item: item.clone(),
         anchor,
         page: Vec::new(),
-        entries: item.menu.is_none().then(Vec::new),
+        entries: item.menu.is_none().then(Arc::default),
+        open_deadline: opening_deferred.then(|| Instant::now() + MENU_READY_GRACE),
         generation,
         trigger_hovered: true,
     });
     drop(state);
-    Motion::open(PanelId::Tray);
+    if !opening_deferred {
+        Motion::open(PanelId::Tray);
+    }
     ScrollArea::set_offset(MENU_SCROLL, 0.0);
     if item.menu.is_some() {
         send(Job::Load(item.clone(), 0, generation));
@@ -477,18 +497,29 @@ pub fn popout(
     if menu.output != monitor.name {
         return None;
     }
-    let width = 320.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
-    let motion = rail_popout::sample(PanelId::Tray, width);
-    if !motion.is_open && motion.settled {
-        let mut state = MenuState::write();
-        state.active = None;
-        state.previous = None;
-        MENU_SIZE.with_borrow_mut(|size| *size = None);
-        return None;
-    }
     let item_present = items
         .iter()
         .any(|item| item.address == menu.item.address && item.owner == menu.item.owner);
+    if menu.open_deadline.is_some() {
+        if blocked || !item_present || !menu.trigger_hovered {
+            clear_menu();
+            return None;
+        }
+        if menu.waiting_to_open(Instant::now()) {
+            request_frame();
+            return None;
+        }
+        if let Some(active) = MenuState::write().active.as_mut() {
+            active.open_deadline = None;
+        }
+        Motion::open(PanelId::Tray);
+    }
+    let width = 320.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
+    let motion = rail_popout::sample(PanelId::Tray, width);
+    if !motion.is_open && motion.settled {
+        clear_menu();
+        return None;
+    }
     if motion.is_open && (blocked || !item_present) {
         Motion::close(PanelId::Tray);
     }
@@ -497,7 +528,11 @@ pub fn popout(
     let incoming = menu_content(&menu, theme, interactive);
     let frame = crate::BORDER_SIZE;
     let maximum_height = (screen_height - 2.0 * frame).max(1.0);
-    let (height, center_y) = menu_size(incoming.height().min(maximum_height), menu.anchor);
+    let (height, center_y) = menu_size(
+        incoming.height().min(maximum_height),
+        menu.anchor,
+        menu.entries.is_none(),
+    );
     let stretch = motion.deformation.sy.abs().max(1.0);
     let skew = motion.deformation.ky.abs() * width;
     let panel_height = height.min(((maximum_height - skew) / stretch).max(1.0));
@@ -542,6 +577,13 @@ pub fn popout(
     Some((Geometry::clip_to_rail(widget), geometry))
 }
 
+fn clear_menu() {
+    let mut state = MenuState::write();
+    state.active = None;
+    state.previous = None;
+    MENU_SIZE.with_borrow_mut(|size| *size = None);
+}
+
 fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuContent {
     let key = |id| format!("tray-{}-{}-{id}", menu.item.address.key(), menu.generation);
     let mut rows: Vec<Box<dyn Widget>> = Vec::new();
@@ -557,7 +599,7 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
             move || page(generation, None),
         )));
     }
-    for entry in menu.entries.iter().flatten() {
+    for entry in menu.entries.as_deref().unwrap_or_default() {
         if entry.separator {
             rows.push(Box::new(
                 Rectangle::new()
@@ -607,7 +649,7 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
             },
         )));
     }
-    if menu.entries.as_ref().is_none_or(Vec::is_empty) {
+    if menu.entries.as_deref().unwrap_or_default().is_empty() {
         let item = menu.item.clone();
         if item.menu.is_none() {
             let y = menu.anchor as i32;
@@ -714,20 +756,54 @@ impl MenuContent {
 }
 
 #[cfg(test)]
+fn test_item() -> TrayItem {
+    TrayItem {
+        address: Address {
+            bus: String::new(),
+            path: String::new(),
+        },
+        owner: String::new(),
+        menu: None,
+        menu_only: false,
+        icon_file: None,
+        icon_pixels: Arc::default(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tray_opens_when_the_menu_arrives_or_the_short_wait_expires() {
+    let now = Instant::now();
+    let deadline = now + MENU_READY_GRACE;
+    let mut menu = OpenMenu {
+        output: String::new(),
+        item: test_item(),
+        anchor: 400.0,
+        page: Vec::new(),
+        entries: None,
+        open_deadline: Some(deadline),
+        generation: 1,
+        trigger_hovered: true,
+    };
+
+    assert!(menu.waiting_to_open(now));
+    assert!(!menu.waiting_to_open(deadline));
+    menu.entries = Some(Arc::default());
+    assert!(!menu.waiting_to_open(now));
+}
+
+#[cfg(test)]
+#[test]
+fn tray_loading_does_not_shrink_an_open_menu() {
+    assert_eq!(menu_size(320.0, 400.0, false), (320.0, 400.0));
+    assert_eq!(menu_size(44.0, 400.0, true), (320.0, 400.0));
+}
+
+#[cfg(test)]
 #[test]
 fn tray_height_tracks_available_space_between_row_boundaries() {
     let icon = Icon {
-        item: TrayItem {
-            address: Address {
-                bus: String::new(),
-                path: String::new(),
-            },
-            owner: String::new(),
-            menu: None,
-            menu_only: false,
-            icon_file: None,
-            icon_pixels: Arc::default(),
-        },
+        item: test_item(),
         opacity: 1.0,
         present: true,
     };
@@ -765,7 +841,7 @@ thread_local! {
     static MENU_SIZE: RefCell<Option<(Spring, Spring)>> = const { RefCell::new(None) };
 }
 
-fn menu_size(height: f32, anchor: f32) -> (f32, f32) {
+fn menu_size(height: f32, anchor: f32, loading: bool) -> (f32, f32) {
     MENU_SIZE.with_borrow_mut(|size| {
         let (height_spring, anchor_spring) = size.get_or_insert_with(|| {
             (
@@ -773,7 +849,10 @@ fn menu_size(height: f32, anchor: f32) -> (f32, f32) {
                 Spring::new(anchor, SpringConfig::panel_resize()),
             )
         });
-        height_spring.set_target(height);
+        // A loading label must not shrink the already-visible menu.
+        if !loading {
+            height_spring.set_target(height);
+        }
         anchor_spring.set_target(anchor);
         let height = height_spring.sample();
         let anchor = anchor_spring.sample();

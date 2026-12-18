@@ -102,6 +102,19 @@ fn result_hover_y(pointer: Option<(f32, f32)>, height: f32, viewport: f32) -> Op
         .filter(|y| (0.0..viewport).contains(y))
 }
 
+fn row_is_visible(top: f32, viewport: f32) -> bool {
+    top < viewport && top + ROW_HEIGHT > 0.0
+}
+
+fn accent_layer(accent: Color, opacity: f32) -> Color {
+    Color::rgba(
+        accent.red(),
+        accent.green(),
+        accent.blue(),
+        (f32::from(accent.alpha()) * opacity).round() as u8,
+    )
+}
+
 #[cfg(test)]
 #[test]
 fn launcher_hover_is_confined_to_the_visible_results() {
@@ -453,13 +466,6 @@ impl LauncherState {
             Rectangle::new().width(Parent).height(viewport_height)
         };
 
-        // Stack keeps the search background translucent without fading the text.
-        let search_background = Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .radius(SEARCH_RADIUS)
-            .fill(theme.surface(SurfaceLayer::LauncherSearch));
-
         // Focus is requested as soon as the Launcher is shown. The text field
         // also handles the launcher's navigation keys while preserving normal
         // character entry, Left/Right caret movement and Backspace editing.
@@ -477,32 +483,22 @@ impl LauncherState {
             search
         };
 
-        let search_input = Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .padding(material_space::MD)
-            .align_child(Start, Center)
-            .child(search);
-
         let search = Rectangle::new()
             .width(Parent)
             .height(SEARCH_HEIGHT)
             .radius(SEARCH_RADIUS)
-            .clip()
-            .child(
-                Stack::new(vec![Box::new(search_background), Box::new(search_input)])
-                    .width(Parent)
-                    .height(Parent),
-            );
+            .fill(theme.surface(SurfaceLayer::LauncherSearch))
+            .padding(material_space::MD)
+            .align_child(Start, Center)
+            .child(search);
 
         // The shared fullscreen SDF paints this surface and connects its lower
-        // edge to the bottom frame. This Rectangle only clips and arranges UI.
+        // edge to the bottom frame. Each field and list clips to its own bounds.
         Rectangle::new()
             .width(PANEL_WIDTH)
             .height(height)
             .radius(material_shape::PANEL)
             .opacity(motion.content_opacity)
-            .clip()
             .on_click(|_| {})
             .padding(PANEL_PADDING)
             .align_child(Start, Start)
@@ -557,15 +553,16 @@ impl LauncherState {
         if count > 0 {
             let y = selection_y.clamp(0.0, last_row);
             let (y, opacity) = state.result_appearance(&matches[selected], y - offset, progress);
-            rows.push(Box::new(
-                Rectangle::new()
-                    .width(Parent)
-                    .height(ROW_HEIGHT)
-                    .radius(RESULT_RADIUS)
-                    .fill(theme.accent)
-                    .opacity(0.18 * opacity)
-                    .translate(0.0, y + offset),
-            ));
+            if opacity > 0.0 && row_is_visible(y, viewport) {
+                rows.push(Box::new(
+                    Rectangle::new()
+                        .width(Parent)
+                        .height(ROW_HEIGHT)
+                        .radius(RESULT_RADIUS)
+                        .fill(accent_layer(theme.accent, 0.18 * opacity))
+                        .translate(0.0, y + offset),
+                ));
+            }
         }
         if count == 0 {
             let message = if state.query.trim().is_empty() {
@@ -594,15 +591,13 @@ impl LauncherState {
                 (opacity > 0.0 && (y..y + ROW_HEIGHT).contains(&pointer_y)).then_some(index)
             })
         });
-        let hover_fill = Color::rgba(
-            theme.accent.red(),
-            theme.accent.green(),
-            theme.accent.blue(),
-            (f32::from(theme.accent.alpha()) * material::opacity::HOVER_STATE_LAYER).round() as u8,
-        );
+        let hover_fill = accent_layer(theme.accent, material::opacity::HOVER_STATE_LAYER);
         for (index, app) in visible_apps {
             let (y, opacity) =
                 state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
+            if opacity <= 0.0 || !row_is_visible(y, viewport) {
+                continue;
+            }
             let row = app_row(app.clone(), theme, true);
             let row = if hovered == Some(index) && index != selected {
                 row.fill(hover_fill)
@@ -618,21 +613,22 @@ impl LauncherState {
         )
         .width(Parent)
         .height(viewport);
+        let viewport_shell = Rectangle::new().width(Parent).height(viewport);
+        if progress.fade >= 1.0 || state.previous_rows.is_empty() {
+            return viewport_shell.child(list);
+        }
+
         let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(list)];
-        if progress.fade < 1.0 {
-            for row in &state.previous_rows {
-                if !matches.contains(&row.app) {
-                    layers.push(Box::new(
-                        app_row(row.app.clone(), theme, false)
-                            .translate(0.0, row.y)
-                            .opacity(row.opacity * (1.0 - progress.fade)),
-                    ));
-                }
+        for row in &state.previous_rows {
+            if row_is_visible(row.y, viewport) && !matches.contains(&row.app) {
+                layers.push(Box::new(
+                    app_row(row.app.clone(), theme, false)
+                        .translate(0.0, row.y)
+                        .opacity(row.opacity * (1.0 - progress.fade)),
+                ));
             }
         }
-        Rectangle::new()
-            .width(Parent)
-            .height(viewport)
+        viewport_shell
             .clip()
             .child(Stack::new(layers).width(Parent).height(Parent))
     }
