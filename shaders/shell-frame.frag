@@ -2,6 +2,9 @@
 // The Dashboard's own widget matrix is mirrored here by inverse-transforming
 // the SDF query point. This keeps the panel fill and panel contents in lockstep.
 //
+// Wobbling panels encode a negative contact depth in their progress slot
+// while retracting into the frame. Other progress values retain their meaning.
+//
 // values[0] = rail width, frame thickness, inner-left radius, inner-right radius
 // values[1] = shared surface RGBA, with a negative alpha disabling its shadow
 // values[2] = Dashboard x, y, width, height (undeformed layout rectangle)
@@ -45,6 +48,36 @@ float smoothMin(float a, float b, float radius) {
     return mix(b, a, h) - k * h * (1.0 - h);
 }
 
+// Spread the bend around the transformed footprint's ends. The quintic
+// taper matches both the slope and curvature of the flat sections.
+float wallSink(float signal, float along, float intoDesktop, float halfSpan, float radius) {
+    float inset = min(0.5 * radius, halfSpan);
+    float t = clamp((abs(along) - halfSpan + inset) / (2.0 * radius + inset), 0.0, 1.0);
+    // Evaluate the complementary quintic directly to retain small values
+    // as the taper meets the undeformed border.
+    float u = 1.0 - t;
+    float edgeWeight = u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+    return max(-signal, 0.0) * edgeWeight
+         * (1.0 - smoothstep(0.0, radius, intoDesktop));
+}
+
+float mergePanel(float frame, float panel, float radius, float signal) {
+    float ordinary = smoothMin(frame, panel, radius);
+    if (signal >= 0.0) {
+        return ordinary;
+    }
+    // Caelestia narrows the SDF blend on the face entering the wall and
+    // joins it with a circular fillet. Ease into that junction at contact.
+    float facing = panel * 4.0;
+    float fillet = max(radius, min(frame, facing))
+                 - length(max(vec2(radius) - vec2(frame, facing), vec2(0.0)));
+    return mix(ordinary, fillet, smoothstep(0.0, 3.0, -signal));
+}
+
+bool panelVisible(float signal) {
+    return signal < 0.0 || signal > 0.001;
+}
+
 void main() {
     vec2 p = uv * size;
 
@@ -56,7 +89,7 @@ void main() {
     vec4 surface = values[1];
     vec4 panel = values[2];
     float panelRadius = values[3].x;
-    float progress = clamp(values[3].y, 0.0, 1.0);
+    float progress = values[3].y;
     float mergeRadius = values[3].z;
 
     // The frame is the complement of its rounded inner opening. The viewport
@@ -74,10 +107,33 @@ void main() {
         innerRightRadius,
         innerLeftRadius
     );
-    float frameDistance = -innerDistance;
+    float sink = 0.0;
+    if (progress < 0.0) {
+        float halfSpan = dot(abs(values[4].xy), panel.zw) * 0.5;
+        sink = wallSink(progress, p.x - panel.x - panel.z * 0.5, p.y - innerMin.y, halfSpan, mergeRadius);
+    }
+    vec4 launcher = values[5];
+    float launcherProgress = values[6].y;
+    if (launcherProgress < 0.0) {
+        float halfSpan = dot(abs(values[7].xy), launcher.zw) * 0.5;
+        sink = max(sink, wallSink(launcherProgress, p.x - launcher.x - launcher.z * 0.5,
+                                  innerMax.y - p.y, halfSpan, values[6].z));
+    }
+    vec4 statusStyle = values[9];
+    for (int i = 0; i < 2; ++i) {
+        float signal = i == 0 ? statusStyle.y : statusStyle.w;
+        if (signal < 0.0) {
+            vec4 rect = i == 0 ? values[8] : values[14];
+            vec4 matrix = i == 0 ? values[10] : values[15];
+            float halfSpan = dot(abs(matrix.zw), rect.zw) * 0.5;
+            sink = max(sink, wallSink(signal, p.y - rect.y - rect.w * 0.5,
+                                      p.x - innerMin.x, halfSpan, statusStyle.z));
+        }
+    }
+    float frameDistance = -innerDistance + sink;
     float shapeDistance = frameDistance;
 
-    if (progress > 0.001) {
+    if (panelVisible(progress)) {
         vec2 panelSize = panel.zw;
         vec2 panelCenter = panel.xy + panelSize * 0.5;
         vec2 screenDelta = p - panelCenter;
@@ -105,15 +161,13 @@ void main() {
             panelRadius
         );
 
-        shapeDistance = smoothMin(frameDistance, panelDistance, mergeRadius);
+        shapeDistance = mergePanel(frameDistance, panelDistance, mergeRadius, progress);
     }
 
     // The Launcher joins the same surface at the bottom perimeter. Its lower
     // edge is aligned with the inner edge of the bottom frame; square lower
     // corners allow the SDF union to form a continuous bridge back to the rail.
-    vec4 launcher = values[5];
-    float launcherProgress = clamp(values[6].y, 0.0, 1.0);
-    if (launcherProgress > 0.001) {
+    if (panelVisible(launcherProgress)) {
         vec2 launcherSize = launcher.zw;
         vec2 launcherCenter = launcher.xy + launcherSize * 0.5;
         vec2 launcherDelta = p - launcherCenter;
@@ -142,15 +196,14 @@ void main() {
             0.0
         );
 
-        shapeDistance = smoothMin(shapeDistance, launcherDistance, values[6].z);
+        shapeDistance = mergePanel(shapeDistance, launcherDistance, values[6].z, launcherProgress);
     }
 
     // Status and tray pop-outs share the rail connection and exposed corner
     // radius. The status panel also joins the frame along its bottom edge.
-    vec4 statusStyle = values[9];
     for (int i = 0; i < 2; ++i) {
         float progress = i == 0 ? statusStyle.y : statusStyle.w;
-        if (progress <= 0.001) {
+        if (!panelVisible(progress)) {
             continue;
         }
         vec4 statusPanel = i == 0 ? values[8] : values[14];
@@ -182,7 +235,7 @@ void main() {
             i == 0 ? 0.0 : statusRadius,
             0.0
         );
-        shapeDistance = smoothMin(shapeDistance, statusDistance, statusStyle.z);
+        shapeDistance = mergePanel(shapeDistance, statusDistance, statusStyle.z, progress);
     }
 
     for (int i = 0; i < 2; ++i) {
@@ -215,10 +268,10 @@ void main() {
         shapeDistance = smoothMin(shapeDistance, notificationDistance, values[13].w);
     }
 
-    // Antialias the surface, then let a soft shadow follow the exposed contour.
-    vec2 gradient = vec2(dFdx(shapeDistance), dFdy(shapeDistance));
-    float halfPixel = max(0.5 * length(gradient), 0.0001);
-    float coverage = 1.0 - smoothstep(0.0, halfPixel, shapeDistance);
+    // Estimate coverage across a full framebuffer pixel, centered on the
+    // contour so shallow slopes receive fractional coverage on both sides.
+    float pixelWidth = max(fwidth(shapeDistance), 0.0001);
+    float coverage = clamp(0.5 - shapeDistance / pixelWidth, 0.0, 1.0);
     float shadowAlpha = 0.0;
     if (surface.a > 0.0) {
         // Approximate the edge profile of Caelestia's MultiEffect at blurMax 15.

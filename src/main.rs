@@ -73,17 +73,23 @@ const INNER_RIGHT_RADIUS: f32 = material_shape::PANEL;
 const DASHBOARD_TOP: f32 = BORDER_SIZE;
 const DASHBOARD_MERGE_RADIUS: f32 = material_shape::CARD;
 
-fn shell_frame_shader() -> &'static Path {
-    static SHADER: OnceLock<PathBuf> = OnceLock::new();
-    SHADER.get_or_init(|| {
-        // Amane's generated manifest lives in its cache and points to this
-        // source file. A direct Cargo build can pass a relative source path.
-        let main = Path::new(env!("CARGO_MANIFEST_DIR")).join(file!());
-        main.parent()
+fn project_dir() -> &'static Path {
+    static PROJECT: OnceLock<PathBuf> = OnceLock::new();
+    PROJECT.get_or_init(|| {
+        // Amane builds from a generated manifest, so resolve relative to the
+        // entry point, which Cargo reports relative to the manifest or absolute.
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(file!())
+            .parent()
             .and_then(Path::parent)
             .expect("src/main.rs must be inside the V-Shell project")
-            .join("shaders/shell-frame.frag")
+            .to_path_buf()
     })
+}
+
+fn shell_frame_shader() -> &'static Path {
+    static SHADER: OnceLock<PathBuf> = OnceLock::new();
+    SHADER.get_or_init(|| project_dir().join("shaders/shell-frame.frag"))
 }
 
 // Hover targets are placed on the monitor edges where each panel emerges.
@@ -299,7 +305,6 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let motion = DrawerState::sample(travel_y);
 
     let motion_progress = motion.progress;
-    let shape_progress = motion_progress.clamp(0.0, 1.0);
     let deformation = motion.deformation;
 
     let panel_left = ((monitor.width as f32 - panel_width) / 2.0).max(0.0);
@@ -450,6 +455,14 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
 
     let surface = theme.surface(SurfaceLayer::Shell);
 
+    let dashboard_bottom = panel_top
+        + (panel_height + deformation.sy.abs() * panel_height + deformation.ky.abs() * panel_width)
+            * 0.5;
+    let launcher_top = launcher_panel_top
+        + (launcher_height
+            - launcher_deformation.sy.abs() * launcher_height
+            - launcher_deformation.ky.abs() * LAUNCHER_WIDTH)
+            * 0.5;
     let shader_values = vec![
         // Rail width, frame thickness, inner-left radius, inner-right radius.
         [
@@ -474,7 +487,11 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         // Dashboard style and notification width.
         [
             BORDER_RADIUS,
-            shape_progress,
+            motion.surface_signal(
+                BORDER_SIZE - dashboard_bottom,
+                BORDER_SIZE,
+                DASHBOARD_MERGE_RADIUS,
+            ),
             DASHBOARD_MERGE_RADIUS,
             notification.as_ref().map_or(0.0, |panel| panel.width),
         ],
@@ -495,7 +512,11 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         // Launcher style and visible notification height.
         [
             material_shape::PANEL,
-            launcher_progress,
+            launcher_motion.surface_signal(
+                launcher_top - (monitor.height as f32 - BORDER_SIZE),
+                BORDER_SIZE,
+                material_shape::CARD,
+            ),
             material_shape::CARD,
             notification
                 .as_ref()
@@ -515,9 +536,9 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             rail_popout::RADIUS,
             status_panel
                 .geometry
-                .map_or(0.0, |geometry| geometry.progress),
+                .map_or(0.0, |geometry| geometry.surface_signal),
             rail_popout::MERGE_RADIUS,
-            tray_geometry.map_or(0.0, |geometry| geometry.progress),
+            tray_geometry.map_or(0.0, |geometry| geometry.surface_signal),
         ],
         status_panel
             .geometry

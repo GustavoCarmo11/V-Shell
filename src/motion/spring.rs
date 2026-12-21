@@ -171,16 +171,20 @@ impl Spring {
     /// direction. Position and velocity are sampled before the profile change,
     /// so the transition remains continuous when opening is reversed to closing.
     pub fn set_target_with_config(&mut self, target: f32, config: SpringConfig) {
+        self.retarget_at(Instant::now(), target, config);
+    }
+
+    pub(crate) fn retarget_at(&mut self, now: Instant, target: f32, config: SpringConfig) {
         if !target.is_finite() || (target - self.target).abs() <= f32::EPSILON {
             return;
         }
 
-        let current = self.sample();
+        let current = self.sample_at(now);
         self.start = current.position;
         self.initial_velocity = current.velocity;
         self.target = target;
         self.config = config.sanitized();
-        self.started = Instant::now();
+        self.started = now;
     }
 
     pub fn target(&self) -> f32 {
@@ -188,7 +192,11 @@ impl Spring {
     }
 
     pub fn sample(&self) -> SpringSample {
-        let elapsed = self.started.elapsed().as_secs_f32();
+        self.sample_at(Instant::now())
+    }
+
+    pub(crate) fn sample_at(&self, now: Instant) -> SpringSample {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
         let sample = evaluate(
             self.start,
             self.target,

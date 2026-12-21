@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use amane::{
     Animation, Blend, Center, Color, Column, DesktopApp, Easing, Image, Key, Parent, Pointer,
@@ -39,6 +40,11 @@ const FILTER_SHRINK: SpringConfig = SpringConfig {
     damping: 26.0,
     ..SpringConfig::panel_resize()
 };
+const FILTER_GROW: SpringConfig = SpringConfig {
+    damping: 22.0,
+    ..SpringConfig::panel_resize()
+};
+const FILTER_GROW_OVERSHOOT: f32 = 6.0;
 const SELECTION_MOTION: SpringConfig = SpringConfig {
     damping: 41.0,
     rest_delta: 0.1,
@@ -320,22 +326,12 @@ impl LauncherState {
             .height
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let spring =
-            height.get_or_insert_with(|| Spring::new(target, SpringConfig::panel_resize()));
-        let config = if target < spring.target() {
-            FILTER_SHRINK
-        } else {
-            SpringConfig::panel_resize()
-        };
-        spring.set_target_with_config(target, config);
-        let sample = spring.sample();
-        if !sample.settled {
+        let spring = height.get_or_insert_with(|| Spring::new(target, FILTER_GROW));
+        let (position, settled) = filter_height(spring, target, Instant::now());
+        if !settled {
             amane::request_frame();
         }
-        sample.position.clamp(
-            PANEL_CHROME_HEIGHT + ROW_HEIGHT - material_space::XS,
-            PANEL_HEIGHT,
-        )
+        position
     }
 
     fn set_query(query: String) {
@@ -458,7 +454,7 @@ impl LauncherState {
         height: f32,
         pointer: Option<(f32, f32)>,
     ) -> Rectangle {
-        let viewport_height = (height - PANEL_CHROME_HEIGHT).max(ROW_HEIGHT);
+        let viewport_height = (height - PANEL_CHROME_HEIGHT).clamp(ROW_HEIGHT, LIST_HEIGHT);
         let hover_y = result_hover_y(pointer, height, viewport_height);
         let app_list = if motion.progress > 0.001 {
             Self::results(theme, viewport_height, hover_y)
@@ -636,6 +632,43 @@ impl LauncherState {
 
 fn list_height(count: usize) -> f32 {
     (count as f32 * ROW_PITCH - ROW_GAP).clamp(ROW_HEIGHT, LIST_HEIGHT)
+}
+
+fn filter_height(spring: &mut Spring, target: f32, now: Instant) -> (f32, bool) {
+    let config = if target < spring.target() {
+        FILTER_SHRINK
+    } else {
+        FILTER_GROW
+    };
+    spring.retarget_at(now, target, config);
+    let sample = spring.sample_at(now);
+    let position = sample.position.clamp(
+        PANEL_CHROME_HEIGHT + ROW_HEIGHT - material_space::XS,
+        PANEL_HEIGHT + FILTER_GROW_OVERSHOOT,
+    );
+    (position, sample.settled)
+}
+
+#[cfg(test)]
+#[test]
+fn growing_the_results_overshoots_even_at_the_full_height() {
+    use std::time::Duration;
+
+    let start = Instant::now();
+    for (old_count, new_count) in [(1, 2), (1, 10)] {
+        let initial = list_height(old_count) + PANEL_CHROME_HEIGHT;
+        let target = list_height(new_count) + PANEL_CHROME_HEIGHT;
+        let mut spring = Spring::new(initial, FILTER_GROW);
+        let peak = (0..500)
+            .step_by(4)
+            .map(|ms| filter_height(&mut spring, target, start + Duration::from_millis(ms)).0)
+            .fold(initial, f32::max);
+        assert!(peak > target + 0.5 && peak <= target + FILTER_GROW_OVERSHOOT);
+        assert_eq!(
+            filter_height(&mut spring, target, start + Duration::from_secs(1)),
+            (target, true)
+        );
+    }
 }
 
 thread_local! {

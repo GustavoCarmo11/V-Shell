@@ -38,14 +38,11 @@ O V-Shell publica o modo claro ou escuro e a paleta ativa em
 `${XDG_STATE_HOME:-$HOME/.local/state}/v-shell/scheme.json`. A paleta muda
 quando um wallpaper é confirmado ou o modo é alternado na barra.
 
-```bash
-install -Dm755 -t ~/.local/bin scripts/v-shell-{apply-scheme,scheme-watch}
-```
-
-O V-Shell inicia o monitor instalado e o encerra ao sair. O monitor requer
+O V-Shell inicia `scripts/v-shell-scheme-watch` a partir do diretório do projeto
+e o encerra ao sair. O monitor requer
 Python 3, `inotifywait` e `flock`. Ele aplica o esquema ao iniciar e sempre
-que o V-Shell o atualiza. Para aplicar uma vez, use
-`~/.local/bin/v-shell-apply-scheme`. A integração atualiza as bordas e
+que o V-Shell o atualiza. Na raiz do projeto, use
+`./scripts/v-shell-apply-scheme` para aplicar a paleta uma vez. A integração atualiza as bordas e
 cores das sombras do Hyprland, o cursor Bibata, a paleta `caelestia` do
 Starship e o arquivo `kitty/caelestia-colors.conf` já usado pelo Kitty.
 Execute apenas o monitor do shell ativo, pois os dois usam os mesmos destinos.

@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use super::{ThemeColors, ThemeMode, palette_color, palette_entry};
 
 pub(crate) fn watch() -> Option<ChildStdin> {
-    let program = PathBuf::from(env::var_os("HOME")?).join(".local/bin/v-shell-scheme-watch");
+    let program = crate::project_dir().join("scripts/v-shell-scheme-watch");
     if !program.is_file() {
         return None;
     }

@@ -23,20 +23,25 @@ pub fn sample(panel: PanelId, width: f32) -> PanelMotionSample {
 #[derive(Clone, Copy)]
 pub struct Geometry {
     pub bounds: [f32; 4],
-    pub progress: f32,
+    progress: f32,
+    pub surface_signal: f32,
     deformation: Transform,
 }
 
 impl Geometry {
     pub fn new(motion: PanelMotionSample, width: f32, height: f32, top: f32) -> Self {
         let progress = motion.progress;
+        let x = ANCHOR * progress;
+        let width = CLOSED_WIDTH + (width - CLOSED_WIDTH) * progress;
+        let t = motion.deformation;
+        let right = x + (width + t.sx.abs() * width + t.kx.abs() * height) * 0.5;
         Self {
-            bounds: [
-                ANCHOR * progress,
-                top,
-                CLOSED_WIDTH + (width - CLOSED_WIDTH) * progress,
-                height,
-            ],
+            bounds: [x, top, width, height],
+            surface_signal: motion.surface_signal(
+                crate::RAIL_WIDTH - right,
+                crate::RAIL_WIDTH,
+                MERGE_RADIUS,
+            ),
             progress,
             deformation: motion.deformation,
         }

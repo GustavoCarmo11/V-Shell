@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use amane::Transform;
 
@@ -7,12 +7,15 @@ const STIFFNESS: f32 = 200.0;
 const DAMPING: f32 = 16.0;
 const DEFORM_SCALE: f32 = 0.00006;
 const MAX_STRETCH: f32 = 0.05;
-const MIN_SPEED: f32 = 10.0;
-// A scale residual of 0.002 can still move a large panel edge by a pixel.
-const REST_DISTANCE: f32 = 0.00035;
-const REST_SPEED: f32 = 0.002;
-const MIN_FRAME_DELTA: f32 = 0.001;
-const MAX_FRAME_DELTA: f32 = 0.1;
+
+// Less than 0.05 logical pixels at a panel edge 1000 pixels from its center.
+const REST_DISTANCE: f32 = 0.00005;
+const REST_SPEED: f32 = 0.0005;
+// Relax the contact area more slowly than the panel decelerates.
+const CONTACT_RELEASE_SECONDS: f32 = 0.112;
+const STEP: Duration = Duration::from_millis(4);
+// After two seconds the free oscillator's envelope is down to exp(-16).
+const HISTORY: Duration = Duration::from_secs(2);
 
 /// Symmetric 2D deformation used by the widget transform and the SDF.
 /// The matrix is applied around the widget's center.
@@ -55,112 +58,100 @@ impl DeformationMatrix {
     }
 }
 
-/// BlobRect-compatible velocity-driven deformation.
-///
-/// Uses the same defaults, stretch target and implicit damping integration as
-/// Caelestia.Blobs::BlobRect::updatePhysics().
-pub struct BlobDeformer {
-    matrix: DeformationMatrix,
-    velocity: DeformationMatrix,
-    last_update: Instant,
-    active: bool,
+pub(super) struct PanelVelocity {
+    pub scene: (f32, f32),
+    pub progress: f32,
 }
 
-impl BlobDeformer {
-    pub fn new() -> Self {
-        Self {
-            matrix: DeformationMatrix::IDENTITY,
-            velocity: DeformationMatrix {
-                m00: 0.0,
-                m01: 0.0,
-                m11: 0.0,
-            },
-            last_update: Instant::now(),
-            active: false,
-        }
-    }
+#[derive(Clone, Copy)]
+pub(super) struct BlobState {
+    pub matrix: DeformationMatrix,
+    pub contact_pressure: f32,
+    velocity: DeformationMatrix,
+}
 
-    /// Updates the deformation target from scene-space panel velocity in px/s.
-    pub fn update(&mut self, velocity_x: f32, velocity_y: f32) -> bool {
-        self.update_at(Instant::now(), velocity_x, velocity_y)
-    }
+impl BlobState {
+    pub(super) const REST: Self = Self {
+        matrix: DeformationMatrix::IDENTITY,
+        contact_pressure: 0.0,
+        velocity: DeformationMatrix {
+            m00: 0.0,
+            m01: 0.0,
+            m11: 0.0,
+        },
+    };
 
-    fn update_at(&mut self, now: Instant, velocity_x: f32, velocity_y: f32) -> bool {
-        let dt = now.duration_since(self.last_update).as_secs_f32();
-        // Multiple surface redraws can sample the same panel in quick succession.
-        // Keep the unconsumed time for the next integration step.
-        if dt < MIN_FRAME_DELTA {
-            return self.active;
-        }
-        self.last_update = now;
-
-        let velocity_x = finite_or_zero(velocity_x);
-        let velocity_y = finite_or_zero(velocity_y);
-        let speed = (velocity_x * velocity_x + velocity_y * velocity_y).sqrt();
-
-        // Rebase after a pause so the first redraw doesn't inject spring energy.
-        if dt > MAX_FRAME_DELTA {
-            if self.active {
-                self.snap_if_resting(speed);
-            }
-            return self.active;
-        }
-
-        if !self.active {
-            if speed < MIN_SPEED {
-                return false;
-            }
-            self.active = true;
-        }
-
-        let target = target_from_velocity(velocity_x, velocity_y);
-
-        integrate_component(&mut self.matrix.m00, &mut self.velocity.m00, target.m00, dt);
-        integrate_component(&mut self.matrix.m01, &mut self.velocity.m01, target.m01, dt);
-        integrate_component(&mut self.matrix.m11, &mut self.velocity.m11, target.m11, dt);
-
-        self.snap_if_resting(speed);
-        self.active
-    }
-
-    pub fn matrix(&self) -> DeformationMatrix {
-        self.matrix
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
-    fn snap_if_resting(&mut self, speed: f32) {
-        let at_rest = (self.matrix.m00 - 1.0).abs() < REST_DISTANCE
+    pub fn at_rest(self) -> bool {
+        (self.matrix.m00 - 1.0).abs() < REST_DISTANCE
             && self.matrix.m01.abs() < REST_DISTANCE
             && (self.matrix.m11 - 1.0).abs() < REST_DISTANCE
             && self.velocity.m00.abs() < REST_SPEED
             && self.velocity.m01.abs() < REST_SPEED
             && self.velocity.m11.abs() < REST_SPEED
-            && speed < MIN_SPEED;
+            && self.contact_pressure < 0.001
+    }
 
-        if at_rest {
-            self.matrix = DeformationMatrix::IDENTITY;
-            self.velocity = DeformationMatrix {
-                m00: 0.0,
-                m01: 0.0,
-                m11: 0.0,
-            };
-            self.active = false;
+    fn step(&mut self, dt: Duration, velocity: PanelVelocity) {
+        let target = target_from_velocity(velocity.scene.0, velocity.scene.1);
+        let dt = dt.as_secs_f32();
+        let speed = (-velocity.progress).clamp(0.0, 1.0);
+        let pressure = speed * speed * (3.0 - 2.0 * speed);
+        if pressure >= self.contact_pressure {
+            self.contact_pressure = pressure;
+        } else {
+            self.contact_pressure = pressure
+                + (self.contact_pressure - pressure) * (-dt / CONTACT_RELEASE_SECONDS).exp();
         }
+        integrate_component(&mut self.matrix.m00, &mut self.velocity.m00, target.m00, dt);
+        integrate_component(&mut self.matrix.m01, &mut self.velocity.m01, target.m01, dt);
+        integrate_component(&mut self.matrix.m11, &mut self.velocity.m11, target.m11, dt);
     }
 }
 
-impl Default for BlobDeformer {
-    fn default() -> Self {
-        Self::new()
+/// Only complete physics ticks advance the stored state. A redraw between ticks
+/// gets its own fractional step, so additional draws cannot change the trajectory.
+pub struct BlobDeformer {
+    state: BlobState,
+    tick: Instant,
+}
+
+impl BlobDeformer {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            state: BlobState::REST,
+            tick: now,
+        }
+    }
+
+    pub fn rebase(&mut self, now: Instant, state: BlobState) {
+        self.tick = now;
+        self.state = state;
+    }
+
+    pub fn sample(
+        &mut self,
+        now: Instant,
+        velocity_at: impl Fn(Instant) -> PanelVelocity,
+    ) -> BlobState {
+        if now.saturating_duration_since(self.tick) > HISTORY {
+            self.rebase(now - HISTORY, BlobState::REST);
+        }
+        while now.saturating_duration_since(self.tick) >= STEP {
+            self.state.step(STEP, velocity_at(self.tick + STEP / 2));
+            self.tick += STEP;
+        }
+        let remainder = now.saturating_duration_since(self.tick);
+        let mut sample = self.state;
+        if !remainder.is_zero() {
+            sample.step(remainder, velocity_at(self.tick + remainder / 2));
+        }
+        sample
     }
 }
 
 fn target_from_velocity(velocity_x: f32, velocity_y: f32) -> DeformationMatrix {
     let speed = (velocity_x * velocity_x + velocity_y * velocity_y).sqrt();
-    if !speed.is_finite() || speed <= MIN_SPEED {
+    if !speed.is_finite() || speed == 0.0 {
         return DeformationMatrix::IDENTITY;
     }
 
@@ -188,39 +179,63 @@ fn integrate_component(value: &mut f32, velocity: &mut f32, target: f32, dt: f32
     *value += *velocity * dt;
 }
 
-fn finite_or_zero(value: f32) -> f32 {
-    if value.is_finite() { value } else { 0.0 }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
-    fn closely_spaced_samples_accumulate_time_instead_of_stalling_deformation() {
-        let mut deformer = BlobDeformer::new();
-        let start = deformer.last_update;
-        let speed = 900.0;
-
-        assert!(!deformer.update_at(start + Duration::from_micros(600), speed, 0.0));
-        assert!(deformer.update_at(start + Duration::from_micros(1200), speed, 0.0));
-        assert!(deformer.matrix().m00 > 1.0);
+    fn sub_tick_redraws_show_motion_without_advancing_the_tick() {
+        let start = Instant::now();
+        let mut blob = BlobDeformer::new(start);
+        let at = start + Duration::from_micros(900);
+        let drive = |_| PanelVelocity {
+            scene: (900.0, 0.0),
+            progress: 1.0,
+        };
+        let sample = blob.sample(at, drive);
+        assert!(sample.matrix.m00 > 1.0);
+        assert_eq!(blob.tick, start);
+        assert_eq!(blob.sample(at, drive).matrix.m00, sample.matrix.m00);
     }
 
     #[test]
-    fn deformation_keeps_moving_until_the_edge_shift_is_small() {
-        let mut deformer = BlobDeformer::new();
-        deformer.active = true;
-        deformer.matrix.m11 += 0.0015;
-        deformer.snap_if_resting(0.0);
-        assert!(deformer.active);
+    fn frame_contact_stays_deeper_during_deceleration_and_then_relaxes() {
+        let mut blob = BlobState::REST;
+        let step = |blob: &mut BlobState, progress| {
+            blob.step(
+                STEP,
+                PanelVelocity {
+                    scene: (0.0, 0.0),
+                    progress,
+                },
+            );
+        };
+        step(&mut blob, -1.0);
+        step(&mut blob, -0.5);
+        // Instantaneous pressure at half speed would already be 0.5.
+        assert!(blob.contact_pressure > 0.9);
+        let peak = blob.contact_pressure;
+        for _ in 0..28 {
+            let previous = blob.contact_pressure;
+            step(&mut blob, 0.0);
+            assert!(blob.contact_pressure < previous);
+        }
+        assert!((blob.contact_pressure / peak - (-1.0_f32).exp()).abs() < 0.0001);
+        assert!(!blob.at_rest());
+        for _ in 0..224 {
+            step(&mut blob, 0.0);
+        }
+        assert!(blob.at_rest());
+    }
 
-        deformer.matrix.m11 = 1.0 + REST_DISTANCE * 0.5;
-        deformer.snap_if_resting(0.0);
-        assert!(!deformer.active);
-        assert_eq!(deformer.matrix.m11, 1.0);
+    #[test]
+    fn low_speed_stretch_and_the_last_fraction_of_a_pixel_are_preserved() {
+        assert!(target_from_velocity(5.0, 0.0).m00 > 1.0);
+        let mut blob = BlobState::REST;
+        blob.matrix.m11 += 0.0003;
+        assert!(!blob.at_rest());
+        blob.matrix.m11 = 1.0 + REST_DISTANCE * 0.5;
+        assert!(blob.at_rest());
     }
 
     #[test]
@@ -279,7 +294,6 @@ mod tests {
         assert_eq!(DAMPING, 16.0);
         assert_eq!(DEFORM_SCALE, 0.00006);
         assert_eq!(MAX_STRETCH, 0.05);
-        assert_eq!(MIN_SPEED, 10.0);
     }
     #[test]
     fn reduced_profile_caps_vertical_stretch_at_five_percent() {
