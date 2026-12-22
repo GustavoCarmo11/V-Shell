@@ -1,21 +1,21 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Audio, Blend, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle,
-    ScrollArea, Service, Stack, Text, TextInput, Widget, request_frame,
+    ScrollArea, Service, Stack, TextInput, Widget, request_frame,
 };
 
 use crate::material::interaction::{self, StateLayer};
 use crate::material::{self, shape as material_shape, space as material_space};
 use crate::material::{component, type_size};
-use crate::motion::{Motion, PanelId, Spring, SpringConfig, TRIGGER_HOVER_LEAVE_GRACE};
+use crate::motion::{Motion, PANEL_HOVER_LEAVE_GRACE, PanelId, Spring, SpringConfig};
 use crate::rail_battery::RailBattery;
-use crate::rail_popout::{self, CONTENT_FADE, Geometry, SECTION_RESIZE, smoothstep};
+use crate::rail_popout::{self, CONTENT_FADE, Geometry, SECTION_RESIZE, label, smoothstep};
 use crate::theme::ThemeColors;
 
 mod audio_devices;
@@ -73,9 +73,12 @@ impl Default for SelectionState {
 
 static SELECTION: OnceLock<Mutex<SelectionState>> = OnceLock::new();
 static WIFI_SELECTION: OnceLock<Mutex<String>> = OnceLock::new();
-static STATUS_TRIGGER_HOVERED: AtomicBool = AtomicBool::new(false);
 static CONTROL_MOTIONS: OnceLock<Mutex<HashMap<&'static str, ControlMotion>>> = OnceLock::new();
 static CONTROL_SPRINGS: OnceLock<Mutex<HashMap<&'static str, Spring>>> = OnceLock::new();
+
+thread_local! {
+    static HOVERED_TRIGGER: Cell<Option<StatusSection>> = const { Cell::new(None) };
+}
 
 struct ControlMotion {
     animation: Animation<f32>,
@@ -237,15 +240,27 @@ fn flip_control_value(key: &'static str, actual: f32) -> bool {
 }
 
 pub fn status_trigger(section: StatusSection, widget: Rectangle) -> Rectangle {
-    widget.on_hover(move |inside| {
-        if inside && !crate::right_panels::power_is_open() {
-            STATUS_TRIGGER_HOVERED.store(true, Ordering::Relaxed);
-            open_section(section);
-        } else {
-            STATUS_TRIGGER_HOVERED.store(false, Ordering::Relaxed);
-            Motion::schedule_close(PanelId::QuickSettings, TRIGGER_HOVER_LEAVE_GRACE);
+    widget.on_move(move |_| {
+        if !crate::right_panels::power_is_open() {
+            let entered = HOVERED_TRIGGER.replace(Some(section)) != Some(section);
+            if Motion::is_open(PanelId::QuickSettings) && active_section() == section {
+                Motion::cancel_scheduled_close(PanelId::QuickSettings);
+            } else if entered {
+                open_section(section);
+            }
         }
     })
+}
+
+pub fn update_pointer(inside_panel: bool) {
+    HOVERED_TRIGGER.set(None);
+    if Motion::is_open(PanelId::QuickSettings) {
+        if inside_panel {
+            Motion::cancel_scheduled_close(PanelId::QuickSettings);
+        } else {
+            Motion::schedule_close(PanelId::QuickSettings, PANEL_HOVER_LEAVE_GRACE);
+        }
+    }
 }
 
 fn open_section(section: StatusSection) {
@@ -393,20 +408,6 @@ pub fn status_popout(
     let surface_y = (height - panel_height - bottom_frame).max(16.0);
     let geometry = Geometry::new(motion, POPOUT_WIDTH, panel_height, surface_y);
     let panel_viewport = geometry.viewport(panel);
-    let panel_viewport = if motion.progress <= 0.001 || crate::right_panels::power_is_open() {
-        panel_viewport
-    } else {
-        Motion::panel_hover_with_exit(PanelId::QuickSettings, panel_viewport, || {
-            // The expanding panel can move its hit bounds away from a pointer
-            // that is still on the rail icon. Keep it open until both regions
-            // have actually been left.
-            if STATUS_TRIGGER_HOVERED.load(Ordering::Relaxed) {
-                Motion::open(PanelId::QuickSettings);
-            } else {
-                interaction::clear_hover();
-            }
-        })
-    };
     StatusPopout {
         widget: Geometry::clip_to_rail(panel_viewport),
         geometry: Some(geometry),
@@ -432,12 +433,12 @@ fn section_height(
             }));
             let children = 4 + networks + empty_message + password_prompt;
             let rows_height = networks as f32 * material::component::LIST_ITEM_COMPACT;
-            let empty_height = empty_message as f32 * 16.0;
+            let empty_height = empty_message as f32 * 19.0;
             let password_height = password_prompt as f32 * 44.0;
             (32.0
-                + 22.0
+                + 28.0
                 + 42.0
-                + 14.0
+                + 18.0
                 + rows_height
                 + empty_height
                 + password_height
@@ -1366,10 +1367,4 @@ fn card_content_with_justify(
                 .align(amane::Start)
                 .justify(justification),
         )
-}
-
-fn label(title: impl Into<String>, color: Color, size: f32) -> Text {
-    Text::new(title)
-        .size(size + type_size::POPOUT_INCREMENT)
-        .color(color)
 }

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use amane::{Rectangle, Service, Transform, request_frame};
+use amane::{Service, Transform, request_frame};
 
 use self::deformation::{BlobDeformer, BlobState, PanelVelocity};
 use self::presets::{
@@ -93,12 +93,13 @@ impl PanelId {
     ];
 
     fn surface_deformation(self, wobble: BlobState) -> (Transform, f32) {
-        // Stretch affects the panel itself. Contact scales the depth of its footprint.
+        // A wider rail and taller panels can penetrate further during a return.
+        // Tune their contact depth separately from the stretch of the widget.
         let (stretch, contact) = match self {
             Self::Launcher => (0.72, 1.45),
-            Self::Dashboard => (0.48, 0.65),
-            Self::QuickSettings | Self::Tray => (0.70, 0.62),
-            Self::PowerMenu => (0.40, 0.0),
+            Self::Dashboard => (0.52, 0.44),
+            Self::QuickSettings | Self::Tray => (0.75, 0.35),
+            Self::PowerMenu => (0.45, 0.33),
             Self::Media => (1.0, 1.0),
         };
         (
@@ -192,20 +193,21 @@ impl PanelState {
     }
 
     fn wobble_at(&mut self, now: Instant, movement: SpringSample) -> BlobState {
-        if self.id == PanelId::PowerMenu && self.motion.target() == 0.0 {
-            self.settled = movement.settled;
-            return BlobState::REST;
-        }
         if self.settled {
             return BlobState::REST;
         }
         let path = self.path;
         let motion = &self.motion;
+        let rigid_return = self.id == PanelId::PowerMenu && motion.target() == 0.0;
         let state = self.deformer.sample(now, |time| {
             let movement = motion.sample_at(time);
             let (_, speed) = path.position_velocity(movement);
             PanelVelocity {
-                scene: (speed * path.travel.0, speed * path.travel.1),
+                scene: if rigid_return {
+                    (0.0, 0.0)
+                } else {
+                    (speed * path.travel.0, speed * path.travel.1)
+                },
                 progress: movement.velocity,
             }
         });
@@ -217,6 +219,11 @@ impl PanelState {
         // Finish the old trajectory up to the actual input event, including
         // the fractional tick, before changing direction.
         let state = self.wobble_at(now, self.motion.sample_at(now));
+        let state = if self.id == PanelId::PowerMenu && !open {
+            BlobState::REST
+        } else {
+            state
+        };
         self.deformer.rebase(now, state);
         self.settled = false;
         let config = SpringConfig {
@@ -257,21 +264,16 @@ impl Service for MotionState {
 pub struct Motion;
 
 impl Motion {
-    /// Binds panel hover and runs cleanup when the pointer leaves.
-    /// The close is delayed so the cursor can cross a gap into another target.
-    pub fn panel_hover_with_exit(
-        panel: PanelId,
-        widget: Rectangle,
-        on_exit: impl Fn() + 'static,
-    ) -> Rectangle {
-        widget.on_hover(move |inside| {
-            if inside {
-                Self::open(panel);
-            } else {
-                Self::schedule_close(panel, PANEL_HOVER_LEAVE_GRACE);
-                on_exit();
-            }
-        })
+    /// Keep an active panel visible while its pointer is inside.
+    pub fn cancel_scheduled_close(panel: PanelId) {
+        let state = MotionState::read();
+        let mut inner = state
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(panel_state) = inner.get_mut(&panel) {
+            panel_state.close_deadline = None;
+        }
     }
 
     pub fn open(panel: PanelId) {
@@ -524,7 +526,7 @@ mod panel_tests {
     }
 
     #[test]
-    fn power_menu_stretches_only_on_open_even_if_reversed_midway() {
+    fn power_menu_can_press_the_frame_on_close_while_the_panel_stays_rigid() {
         let mut panel = PanelState::new(PanelId::PowerMenu);
         panel.path = PanelPath {
             travel: (-120.0, 0.0),
@@ -536,12 +538,30 @@ mod panel_tests {
         let sample = panel.wobble_at(reversed, panel.motion.sample_at(reversed));
         assert!(panel.id.surface_deformation(sample).0.sx > 1.001);
         panel.retarget(false, reversed);
-        for ms in [0, 16, 80, 180, 320, 720] {
+        let mut peak = 0.0_f32;
+        for ms in (0..=720).step_by(16) {
             let now = reversed + Duration::from_millis(ms);
-            let sample = panel.wobble_at(now, panel.motion.sample_at(now));
-            let (matrix, pressure) = panel.id.surface_deformation(sample);
-            assert_eq!((matrix.sx, matrix.sy, pressure), (1.0, 1.0, 0.0));
+            let movement = panel.motion.sample_at(now);
+            let sample = panel.wobble_at(now, movement);
+            let (deformation, contact_pressure) = panel.id.surface_deformation(sample);
+            assert_eq!((deformation.sx, deformation.sy), (1.0, 1.0));
+            let (progress, _) = panel.path.position_velocity(movement);
+            let sample = PanelMotionSample {
+                progress,
+                deformation,
+                contact_pressure,
+                is_open: false,
+                settled: panel.settled,
+                content_opacity: 0.0,
+            };
+            let frame = crate::BORDER_SIZE;
+            peak = peak.max(-sample.surface_signal(
+                frame - 120.0 * progress,
+                frame,
+                crate::material::shape::CONTROL,
+            ));
         }
+        assert!((1.0..4.0).contains(&peak), "contact depth: {peak}");
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use amane::{End, InputArea, Parent, Rectangle, Start, Transform};
+use amane::{Color, End, InputArea, Parent, Point, Rectangle, Start, Text, Transform};
 
-use crate::material::{motion, shape, space};
+use crate::material::{FONT_BODY, motion, shape, space, type_size};
 use crate::motion::{Motion, PanelId, PanelMotionSample, SpringConfig};
 
 pub const RADIUS: f32 = shape::PANEL;
@@ -18,6 +18,13 @@ pub const SECTION_RESIZE: SpringConfig = SpringConfig {
 
 pub fn sample(panel: PanelId, width: f32) -> PanelMotionSample {
     Motion::sample_bounded(panel, TRAVEL, ANCHOR + width - CLOSED_WIDTH)
+}
+
+pub fn label(text: impl Into<String>, color: Color, size: f32) -> Text {
+    Text::new(text)
+        .font(FONT_BODY)
+        .size(size + type_size::POPOUT_INCREMENT)
+        .color(color)
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +81,19 @@ impl Geometry {
         [t.sx, t.kx, t.ky, t.sy]
     }
 
+    pub fn contains(self, point: Point) -> bool {
+        if point.x < crate::RAIL_WIDTH || self.progress <= 0.001 {
+            return false;
+        }
+        let [x, y, width, height] = self.bounds;
+        let half_width = width * 0.5;
+        let half_height = height * 0.5;
+        self.deformation.invert().is_some_and(|inverse| {
+            let (x, y) = inverse.map(point.x - x - half_width, point.y - y - half_height);
+            x.abs() <= half_width && y.abs() <= half_height
+        })
+    }
+
     pub fn input(self, screen_width: f32, screen_height: f32) -> Option<InputArea> {
         if self.progress <= 0.001 {
             return None;
@@ -100,4 +120,27 @@ impl Geometry {
 pub fn smoothstep(value: f32) -> f32 {
     let t = value.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+#[test]
+fn the_popout_hit_region_excludes_the_rail_and_tracks_its_deformation() {
+    let panel = Geometry {
+        bounds: [crate::RAIL_WIDTH - 8.0, 120.0, 300.0, 200.0],
+        progress: 1.0,
+        surface_signal: 1.0,
+        deformation: Transform::from_scale(1.02, 0.98),
+    };
+    assert!(panel.contains(Point {
+        x: crate::RAIL_WIDTH,
+        y: 220.0
+    }));
+    assert!(!panel.contains(Point {
+        x: crate::RAIL_WIDTH - 1.0,
+        y: 220.0
+    }));
+    assert!(!panel.contains(Point {
+        x: crate::RAIL_WIDTH + 1.0,
+        y: 121.0
+    }));
 }

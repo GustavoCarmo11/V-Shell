@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use amane::{
     Animation, Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Pointer,
-    Rectangle, Row, ScrollArea, Service, Shape, Text, Widget, request_frame,
+    Rectangle, Row, ScrollArea, Service, Shape, Widget, request_frame,
 };
 
 use crate::material::{self, component, icon, interaction, shape, space, type_size};
@@ -435,10 +435,12 @@ fn action_row(
     let height = MENU_ACTION_HEIGHT;
     let foreground = if enabled { theme.text } else { theme.muted };
     let mut row: Vec<Box<dyn Widget>> = vec![Box::new(
-        Text::new(label.replace(['\n', '\r'], " "))
-            .size(type_size::BODY_MEDIUM + type_size::POPOUT_INCREMENT)
-            .color(foreground)
-            .elide(),
+        rail_popout::label(
+            label.replace(['\n', '\r'], " "),
+            foreground,
+            type_size::BODY_MEDIUM,
+        )
+        .elide(),
     )];
     if let Some(glyph) = glyph {
         row.push(Box::new(
@@ -566,7 +568,7 @@ pub fn popout(
     let widget = if interactive {
         viewport.on_hover(move |inside| {
             if inside && Motion::is_open(PanelId::Tray) {
-                Motion::open(PanelId::Tray);
+                Motion::cancel_scheduled_close(PanelId::Tray);
             } else if !inside {
                 leave(&output, &address, false);
             }
@@ -699,7 +701,7 @@ struct MenuContent {
 }
 
 impl MenuContent {
-    const VERTICAL_PADDING: f32 = 2.0 * space::SM;
+    const EDGE_PADDING: f32 = space::LG;
 
     fn new(rows: Vec<Box<dyn Widget>>) -> Self {
         let rows_height = rows
@@ -713,12 +715,12 @@ impl MenuContent {
     }
 
     fn height(&self) -> f32 {
-        self.rows_height + Self::VERTICAL_PADDING
+        self.rows_height + 2.0 * Self::EDGE_PADDING
     }
 
     fn viewport_height(&self, height: f32) -> f32 {
         self.rows_height
-            .min((height - Self::VERTICAL_PADDING).max(0.0))
+            .min((height - 2.0 * Self::EDGE_PADDING).max(0.0))
     }
 
     fn view(self, width: f32, height: f32, interactive: bool, scroll_offset: f32) -> Rectangle {
@@ -729,7 +731,12 @@ impl MenuContent {
         let panel = Rectangle::new()
             .width(width)
             .height(height)
-            .padding(space::SM);
+            .padding(amane::Padding {
+                top: Self::EDGE_PADDING,
+                bottom: Self::EDGE_PADDING,
+                left: space::SM,
+                right: space::SM,
+            });
         if interactive {
             panel.child(
                 ScrollArea::new(MENU_SCROLL, rows)
@@ -827,7 +834,7 @@ fn tray_includes_the_last_action_when_the_full_menu_fits() {
         .collect();
     let menu = MenuContent::new(rows);
     let rows_height = 10.0 * MENU_ACTION_HEIGHT + 2.0 * space::XS;
-    assert_eq!(menu.height(), rows_height + MenuContent::VERTICAL_PADDING);
+    assert_eq!(menu.height(), rows_height + 2.0 * space::LG);
     assert_eq!(menu.viewport_height(menu.height()), rows_height);
     let short_height = menu.height() - MENU_ACTION_HEIGHT;
     assert_eq!(

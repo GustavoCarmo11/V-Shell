@@ -112,7 +112,7 @@ pub(crate) fn logind_power(method: &'static str, interactive: bool) -> bool {
 }
 
 const SLIDER_WIDTH: f32 = 30.0;
-const SLIDER_HEIGHT: f32 = 148.0;
+const SLIDER_HEIGHT: f32 = 150.0;
 const SLIDER_TRAVEL: f32 = SLIDER_HEIGHT - SLIDER_WIDTH;
 const CONTROLS_WIDTH: f32 = SLIDER_WIDTH + 2.0 * space::LG;
 const CONTROLS_HEIGHT: f32 = 2.0 * (SLIDER_HEIGHT + space::LG) + space::MD;
@@ -449,6 +449,7 @@ pub struct RightPanel {
     pub bounds: [f32; 4],
     pub progress: f32,
     pub stretch: f32,
+    pub surface_signal: f32,
 }
 
 impl RightPanel {
@@ -503,6 +504,7 @@ fn panel(
         bounds: [x, y, width, height],
         progress,
         stretch,
+        surface_signal: progress,
     }
 }
 
@@ -528,13 +530,23 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
     let motion = Motion::sample_bounded(PanelId::PowerMenu, (-width, 0.0), width);
     let progress = motion.progress;
     let stretch = motion.deformation.sx;
+    let place = |content| {
+        let mut panel = panel(monitor, width, height, progress, stretch, content);
+        let left = panel.bounds[0] + width * (1.0 - stretch) * 0.5;
+        panel.surface_signal = motion.surface_signal(
+            left - (monitor.width as f32 - crate::BORDER_SIZE),
+            crate::BORDER_SIZE,
+            shape::CONTROL,
+        );
+        panel
+    };
     let content = Rectangle::new()
         .width(Parent)
         .height(Parent)
         .opacity(motion.content_opacity)
         .align_child(Center, Center);
     if progress <= 0.001 {
-        return panel(monitor, width, height, progress, stretch, content);
+        return place(content);
     }
     let focused = POWER_FOCUS.load(Ordering::Relaxed);
     let buttons = POWER_ACTIONS
@@ -585,14 +597,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
                 .align(Center)
                 .justify(Center),
         );
-    panel(
-        monitor,
-        width,
-        height,
-        progress,
-        stretch,
-        content.child(menu),
-    )
+    place(content.child(menu))
 }
 
 pub fn controls_panel(theme: ThemeColors, monitor: &Monitor, power_visible: bool) -> RightPanel {
@@ -734,14 +739,33 @@ fn filled_slider(
         )),
         Box::new(indicator(
             Text::new(format!("{:.0}%", slider.position))
-                .size(type_size::LABEL_SMALL)
+                .size(type_size::LABEL_MEDIUM)
+                .tight()
                 .color(theme.bar_surface),
             slider.percentage,
         )),
     ])
     .width(Parent)
     .height(Parent);
-
+    let layers: Vec<Box<dyn Widget>> = vec![
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(SLIDER_HEIGHT - handle_y)
+                .translate(0.0, handle_y)
+                .radius(shape::FULL)
+                .fill(Color::blend(theme.active_surface, theme.accent, 0.55)),
+        ),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(SLIDER_WIDTH)
+                .translate(0.0, handle_y)
+                .radius(shape::FULL)
+                .fill(theme.text)
+                .child(contents),
+        ),
+    ];
     Rectangle::new()
         .width(SLIDER_WIDTH)
         .height(SLIDER_HEIGHT)
@@ -760,30 +784,7 @@ fn filled_slider(
                 update(SliderInput::Step(step));
             }
         })
-        .child(
-            Stack::new(vec![
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(SLIDER_HEIGHT - handle_y)
-                        .translate(0.0, handle_y)
-                        .radius(shape::FULL)
-                        .fill(Color::blend(theme.active_surface, theme.accent, 0.55)),
-                ),
-                Box::new(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(SLIDER_WIDTH)
-                        .translate(0.0, handle_y)
-                        .radius(shape::FULL)
-                        .fill(theme.text)
-                        .clip()
-                        .child(contents),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent),
-        )
+        .child(Stack::new(layers).width(Parent).height(Parent))
 }
 
 #[cfg(test)]

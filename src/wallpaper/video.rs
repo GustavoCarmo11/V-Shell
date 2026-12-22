@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 use amane::{Image, Service};
 
 const FRAME_LIMIT: usize = 4 * 1024 * 1024;
+const PLAYBACK_WIDTH: u32 = 1920;
+const PLAYBACK_HEIGHT: u32 = 1200;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const THUMBNAIL_LIMIT: usize = 8;
 const PNG_HEADER: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
@@ -94,13 +96,19 @@ fn pam_output(command: &mut Command) -> &mut Command {
     command.args(["-c:v", "pam", "-pix_fmt", "rgb24", "-f", "image2pipe"])
 }
 
-const DISPLAY_FILTER: &str =
+const POSTER_FILTER: &str =
     "scale=w=min(iw\\,1280):h=min(ih\\,720):force_original_aspect_ratio=decrease,setsar=1";
+
+fn playback_filter() -> String {
+    format!(
+        "fps=24,scale=w=min(iw\\,{PLAYBACK_WIDTH}):h=min(ih\\,{PLAYBACK_HEIGHT}):force_original_aspect_ratio=decrease:flags=lanczos,setsar=1"
+    )
+}
 
 pub(super) fn prepare_poster(path: &Path, output: &Path) -> io::Result<()> {
     let mut command = Command::new("timeout");
     command.args(["--kill-after=1s", "12s", "ffmpeg"]);
-    decode(&mut command, path, false, DISPLAY_FILTER)?;
+    decode(&mut command, path, false, POSTER_FILTER)?;
     let status = png_output(&mut command)
         .args(["-y", "-f", "image2", "-update", "1"])
         .arg(output)
@@ -164,7 +172,9 @@ fn read_rgb_frame(input: &mut impl BufRead, pixels: &mut Vec<u8>) -> io::Result<
         let height = line()?
             .strip_prefix("HEIGHT ")
             .and_then(|n| n.parse::<u32>().ok());
-        let (Some(width @ 1..=1280), Some(height @ 1..=720)) = (width, height) else {
+        let (Some(width @ 1..=PLAYBACK_WIDTH), Some(height @ 1..=PLAYBACK_HEIGHT)) =
+            (width, height)
+        else {
             return Err(invalid_header());
         };
         if line()? != "DEPTH 3"
@@ -259,8 +269,7 @@ fn playback_worker() -> &'static mpsc::SyncSender<()> {
 
 fn play(path: &Path, generation: u64) -> io::Result<()> {
     let mut command = Command::new("ffmpeg");
-    let filter = format!("fps=24,{DISPLAY_FILTER}");
-    decode(&mut command, path, true, &filter)?;
+    decode(&mut command, path, true, &playback_filter())?;
     let mut child = pam_output(&mut command)
         .arg("pipe:1")
         .stdout(Stdio::piped())
@@ -412,7 +421,8 @@ fn oversized_png_chunks_are_rejected_before_reading_the_payload() {
 #[cfg(test)]
 #[test]
 fn oversized_rgb_frames_are_rejected_before_reading_pixels() {
-    let mut frame = &b"P7\nWIDTH 1281\nHEIGHT 720\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n"[..];
+    let mut frame =
+        &b"P7\nWIDTH 1921\nHEIGHT 1200\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n"[..];
     let mut pixels = Vec::new();
     assert!(read_rgb_frame(&mut frame, &mut pixels).is_err());
     assert!(pixels.is_empty());
@@ -453,13 +463,7 @@ fn ffmpeg_generates_a_poster_and_loops_a_nested_video() {
 
     let mut command = Command::new("timeout");
     command.args(["--kill-after=1s", "5s", "ffmpeg"]);
-    decode(
-        &mut command,
-        &source,
-        true,
-        &format!("fps=24,{DISPLAY_FILTER}"),
-    )
-    .unwrap();
+    decode(&mut command, &source, true, &playback_filter()).unwrap();
     let mut child = pam_output(&mut command)
         .args(["-frames:v", "15", "pipe:1"])
         .stdout(Stdio::piped())

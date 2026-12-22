@@ -17,7 +17,7 @@
 // values[9] = shared left pop-out radius, status progress, merge radius, tray progress
 // values[10] = Status pop-out affine deformation matrix: m00, m01, m10, m11
 // values[11..12] = Power and right-side controls x, y, width, height
-// values[13] = right panel progress, power horizontal stretch, right seam radius
+// values[13] = power signal, controls progress, power horizontal stretch, right seam radius
 // values[14..15] = tray bounds and affine deformation
 
 float sdRoundedBoxPerCorner(
@@ -130,6 +130,12 @@ void main() {
                                       p.x - innerMin.x, halfSpan, statusStyle.z));
         }
     }
+    float powerSignal = values[13].x;
+    if (powerSignal < 0.0) {
+        vec4 power = values[11];
+        sink = max(sink, wallSink(powerSignal, p.y - power.y - power.w * 0.5,
+                                  innerMax.x - p.x, power.w * 0.5 / values[13].z, values[13].w));
+    }
     float frameDistance = -innerDistance + sink;
     float shapeDistance = frameDistance;
 
@@ -239,7 +245,8 @@ void main() {
     }
 
     for (int i = 0; i < 2; ++i) {
-        if (values[13][i] <= 0.001) {
+        float signal = values[13][i];
+        if (!panelVisible(signal)) {
             continue;
         }
         vec4 rightPanel = values[11 + i];
@@ -252,7 +259,7 @@ void main() {
             halfSize,
             radius, 0.0, 0.0, radius
         );
-        shapeDistance = smoothMin(shapeDistance, rightDistance, values[13].w);
+        shapeDistance = mergePanel(shapeDistance, rightDistance, values[13].w, signal);
     }
 
     // The notification extends down from the top and stays joined to the right frame.

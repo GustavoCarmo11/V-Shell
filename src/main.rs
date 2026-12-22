@@ -546,7 +546,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         power_panel.bounds,
         controls_panel.bounds,
         [
-            power_panel.progress,
+            power_panel.surface_signal,
             controls_panel.progress,
             power_panel.stretch,
             material_shape::CONTROL,
@@ -650,21 +650,28 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             }
         });
 
-    let root = Rectangle::new().width(Parent).height(Parent);
-    let root = if launcher_motion.is_open {
-        // Track the pointer in screen coordinates so scrolling and layout changes
-        // can resolve the hovered row even while the cursor is stationary.
-        let output = monitor.name.clone();
-        let leave_output = output.clone();
-        root.on_move(move |point| LauncherState::set_pointer(&output, Some((point.x, point.y))))
-            .on_hover(move |inside| {
-                if !inside {
-                    LauncherState::set_pointer(&leave_output, None);
-                }
-            })
-    } else {
-        root
-    };
+    let status_geometry = status_panel.geometry;
+    let output = monitor.name.clone();
+    let leave_output = output.clone();
+    let root = Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .on_move(move |point| {
+            // Status icons handle their own motion events. The remaining
+            // coordinates either belong to the popout itself or start its close.
+            status_popouts::update_pointer(
+                status_geometry.is_some_and(|panel| panel.contains(point)),
+            );
+            if launcher_motion.is_open {
+                LauncherState::set_pointer(&output, Some((point.x, point.y)));
+            }
+        })
+        .on_hover(move |inside| {
+            if !inside {
+                status_popouts::update_pointer(false);
+                LauncherState::set_pointer(&leave_output, None);
+            }
+        });
     LayerWindow::new()
         .width(Full)
         .height(Full)
