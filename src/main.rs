@@ -38,8 +38,8 @@ use drawer::DrawerState;
 use launcher::{LauncherState, PANEL_BOTTOM_GAP, PANEL_WIDTH as LAUNCHER_WIDTH};
 use material::{shape as material_shape, space as material_space};
 use modules::dashboard::{
-    dashboard_dimensions, dashboard_key, dashboard_panel, dashboard_screen_rows,
-    dashboard_size_sample, set_dashboard_size_target,
+    dashboard_dimensions, dashboard_key, dashboard_panel, dashboard_size_sample,
+    set_dashboard_size_target,
 };
 use motion::{Motion, PanelId};
 use rail_battery::RailBattery;
@@ -299,12 +299,21 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .layer(Layer::Top)
         .space(Zone::Ignore)
         .namespace("caelestia-rs-bar");
-    if fullscreen::Fullscreen::on(&monitor.name) {
+    let (rail_reveal, fullscreen) = fullscreen::Fullscreen::rail_visibility(&monitor.name);
+    if fullscreen && rail_reveal == 0.0 {
         return window
             .visible(false)
             .click_through()
             .child(Rectangle::new().width(Parent).height(Parent));
     }
+    // Keep the closing animation visible when Hyprland has already lowered
+    // top-layer surfaces behind the fullscreen window.
+    let window = if fullscreen {
+        window.layer(Layer::Overlay)
+    } else {
+        window
+    };
+    let retract = 1.0 - rail_reveal;
     let game_mode = game_mode::GameMode::status().enabled;
     let theme = Theme::snapshot();
 
@@ -472,6 +481,39 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
 
     let surface = theme.surface(SurfaceLayer::Shell);
 
+    // Slide the rail and any open panels toward the edges they emerge from.
+    // The frame itself contracts toward those edges with its normal fill.
+    let rail_x = -RAIL_WIDTH * retract;
+    let dashboard_y = -travel_y * retract;
+    let launcher_y = launcher_travel * retract;
+    let left_slide = |geometry: Option<rail_popout::Geometry>| {
+        geometry.map_or(0.0, |geometry| {
+            -((geometry.bounds[0] + geometry.bounds[2]) * retract)
+        })
+    };
+    let status_x = left_slide(status_panel.geometry);
+    let tray_x = left_slide(tray_geometry);
+    let power_x = (monitor.width as f32 - power_panel.bounds[0]) * retract;
+    let controls_x = (monitor.width as f32 - controls_panel.bounds[0]) * retract;
+    let notification_height = notification
+        .as_ref()
+        .map_or(0.0, |panel| panel.visible_height);
+    let slide_bounds = |mut bounds: [f32; 4], slide: f32| {
+        bounds[0] += slide;
+        bounds
+    };
+    let slide_widget = |widget, x, y| {
+        if x == 0.0 && y == 0.0 {
+            widget
+        } else {
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .translate(x, y)
+                .child(widget)
+        }
+    };
+
     let dashboard_bottom = panel_top
         + (panel_height + deformation.sy.abs() * panel_height + deformation.ky.abs() * panel_width)
             * 0.5;
@@ -483,10 +525,10 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let shader_values = vec![
         // Rail width, frame thickness, inner-left radius, inner-right radius.
         [
-            RAIL_WIDTH,
-            BORDER_SIZE,
-            INNER_LEFT_RADIUS,
-            INNER_RIGHT_RADIUS,
+            RAIL_WIDTH * rail_reveal,
+            BORDER_SIZE * rail_reveal,
+            INNER_LEFT_RADIUS * rail_reveal,
+            INNER_RIGHT_RADIUS * rail_reveal,
         ],
         // Shared surface RGBA. A negative alpha disables the contour shadow.
         [
@@ -500,7 +542,12 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             },
         ],
         // Dashboard geometry in full-window coordinates.
-        [panel_left, panel_top, panel_width, panel_height],
+        [
+            panel_left,
+            panel_top + dashboard_y,
+            panel_width,
+            panel_height,
+        ],
         // Dashboard style and notification width.
         [
             BORDER_RADIUS,
@@ -522,7 +569,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         // Launcher geometry in full-window coordinates.
         [
             launcher_panel_left,
-            launcher_panel_top,
+            launcher_panel_top + launcher_y,
             LAUNCHER_WIDTH,
             launcher_height,
         ],
@@ -535,9 +582,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 material_shape::CARD,
             ),
             material_shape::CARD,
-            notification
-                .as_ref()
-                .map_or(0.0, |panel| panel.visible_height),
+            notification_height * rail_reveal,
         ],
         // Same centered 2D deformation matrix used by the Launcher clip.
         [
@@ -548,7 +593,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         ],
         status_panel
             .geometry
-            .map_or([0.0; 4], |geometry| geometry.bounds),
+            .map_or([0.0; 4], |geometry| slide_bounds(geometry.bounds, status_x)),
         [
             rail_popout::RADIUS,
             status_panel
@@ -560,15 +605,15 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         status_panel
             .geometry
             .map_or([0.0; 4], rail_popout::Geometry::matrix),
-        power_panel.bounds,
-        controls_panel.bounds,
+        slide_bounds(power_panel.bounds, power_x),
+        slide_bounds(controls_panel.bounds, controls_x),
         [
             power_panel.surface_signal,
             controls_panel.progress,
             power_panel.stretch,
             material_shape::CONTROL,
         ],
-        tray_geometry.map_or([0.0; 4], |geometry| geometry.bounds),
+        tray_geometry.map_or([0.0; 4], |geometry| slide_bounds(geometry.bounds, tray_x)),
         tray_geometry.map_or([0.0; 4], rail_popout::Geometry::matrix),
     ];
 
@@ -583,6 +628,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     let rail_layer = Rectangle::new()
         .width(Parent)
         .height(Parent)
+        .translate(rail_x, 0.0)
         .align_child(Start, Start)
         .child(rail(
             theme,
@@ -607,8 +653,8 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 panel_width,
                 panel_height,
                 dashboard_available_width,
-                dashboard_screen_rows(
-                    panel_top,
+                motion::panel_screen_rows(
+                    panel_top + dashboard_y,
                     panel_width,
                     panel_height,
                     monitor.height as f32,
@@ -617,7 +663,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
             )
             .opacity(motion.content_opacity)
             .transform_matrix(deformation)
-            .translate(0.0, panel_top),
+            .translate(0.0, panel_top + dashboard_y),
         );
 
     // The Launcher shares the fullscreen SDF with the rail and bottom frame.
@@ -634,14 +680,28 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
     } else {
         None
     };
+    let launcher_screen_bottom = motion::panel_screen_rows(
+        launcher_panel_top + launcher_y,
+        LAUNCHER_WIDTH,
+        launcher_height,
+        monitor.height as f32,
+        launcher_deformation,
+    )
+    .end;
     let launcher_layer = Rectangle::new()
         .width(Parent)
         .height(Parent)
         .align_child(Center, End)
         .child(
-            LauncherState::panel(theme, launcher_motion, launcher_height, launcher_pointer)
-                .transform_matrix(launcher_deformation)
-                .translate(0.0, launcher_translate_y),
+            LauncherState::panel(
+                theme,
+                launcher_motion,
+                launcher_height,
+                launcher_screen_bottom,
+                launcher_pointer,
+            )
+            .transform_matrix(launcher_deformation)
+            .translate(0.0, launcher_translate_y + launcher_y),
         );
 
     // Hover is detected at each module's origin in the perimeter, not on rail icons.
@@ -689,14 +749,16 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 LauncherState::set_pointer(&leave_output, None);
             }
         });
+    let accepts_input = rail_reveal == 1.0 && !fullscreen;
     window
         // Exclusive gives the open panel keyboard focus without a click.
         .keyboard(
-            if power_open
-                || LauncherState::is_open()
-                || DrawerState::is_open()
-                || (Motion::is_open(PanelId::QuickSettings)
-                    && active_section() == StatusSection::Wifi)
+            if accepts_input
+                && (power_open
+                    || LauncherState::is_open()
+                    || DrawerState::is_open()
+                    || (Motion::is_open(PanelId::QuickSettings)
+                        && active_section() == StatusSection::Wifi))
             {
                 Keyboard::Exclusive
             } else {
@@ -718,7 +780,11 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 }
             }
         })
-        .input_region(input_areas)
+        .input_region(if accepts_input {
+            input_areas
+        } else {
+            Vec::new()
+        })
         .child(
             root
                 // The full-screen input region is enabled only while the
@@ -739,15 +805,21 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                         Box::new(rail_layer),
                         Box::new(dashboard_layer),
                         Box::new(launcher_layer),
-                        Box::new(
+                        Box::new(slide_widget(
                             tray_widget.unwrap_or_else(|| Rectangle::new().width(0.0).height(0.0)),
-                        ),
-                        Box::new(status_panel.widget),
-                        Box::new(controls_panel.widget),
-                        Box::new(power_panel.widget),
-                        Box::new(notification.map_or_else(
-                            || Rectangle::new().width(0.0).height(0.0),
-                            |panel| panel.widget,
+                            tray_x,
+                            0.0,
+                        )),
+                        Box::new(slide_widget(status_panel.widget, status_x, 0.0)),
+                        Box::new(controls_panel.widget.translate(controls_x, 0.0)),
+                        Box::new(power_panel.widget.translate(power_x, 0.0)),
+                        Box::new(slide_widget(
+                            notification.map_or_else(
+                                || Rectangle::new().width(0.0).height(0.0),
+                                |panel| panel.widget,
+                            ),
+                            0.0,
+                            -notification_height * retract,
                         )),
                     ])
                     .width(Parent)

@@ -28,6 +28,7 @@ const SEARCH_HEIGHT: f32 = material::component::BUTTON_HEIGHT + material_space::
 const SEARCH_RADIUS: f32 = 18.0;
 const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
+const RESULTS_TOP: f32 = PANEL_PADDING + SEARCH_HEIGHT + CONTENT_GAP;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
 const LIST_HEIGHT: f32 = PANEL_HEIGHT - PANEL_CHROME_HEIGHT;
 const ROW_HEIGHT: f32 = 64.0;
@@ -104,12 +105,17 @@ fn selection_offset(y: f32, offset: f32, viewport: f32) -> f32 {
 fn result_hover_y(pointer: Option<(f32, f32)>, height: f32, viewport: f32) -> Option<f32> {
     pointer
         .filter(|(x, _)| x.abs() < PANEL_WIDTH * 0.5 - PANEL_PADDING)
-        .map(|(_, y)| height * 0.5 + y - PANEL_PADDING - SEARCH_HEIGHT - CONTENT_GAP)
+        .map(|(_, y)| height * 0.5 + y - RESULTS_TOP)
         .filter(|y| (0.0..viewport).contains(y))
 }
 
 fn row_is_visible(top: f32, viewport: f32) -> bool {
     top < viewport && top + ROW_HEIGHT > 0.0
+}
+
+fn result_render_height(screen_bottom: f32, viewport: f32) -> f32 {
+    // Prepare one row ahead so its image can start decoding before it enters.
+    (screen_bottom - RESULTS_TOP + ROW_PITCH).clamp(0.0, viewport)
 }
 
 fn accent_layer(accent: Color, opacity: f32) -> Color {
@@ -119,6 +125,23 @@ fn accent_layer(accent: Color, opacity: f32) -> Color {
         accent.blue(),
         (f32::from(accent.alpha()) * opacity).round() as u8,
     )
+}
+
+#[cfg(test)]
+#[test]
+fn the_opening_launcher_prepares_results_one_row_ahead_of_the_screen() {
+    let rows_to_build = |screen_bottom| {
+        let render_height = result_render_height(screen_bottom, LIST_HEIGHT);
+        (0..8)
+            .filter(|index| row_is_visible(*index as f32 * ROW_PITCH, render_height))
+            .count()
+    };
+
+    assert_eq!(rows_to_build(0.0), 0);
+    assert_eq!(rows_to_build(RESULTS_TOP - 1.0), 1);
+    assert_eq!(rows_to_build(RESULTS_TOP + 1.0), 2);
+    assert_eq!(rows_to_build(RESULTS_TOP + ROW_PITCH + 1.0), 3);
+    assert_eq!(rows_to_build(PANEL_HEIGHT), 6);
 }
 
 #[cfg(test)]
@@ -452,12 +475,14 @@ impl LauncherState {
         theme: ThemeColors,
         motion: PanelMotionSample,
         height: f32,
+        screen_bottom: f32,
         pointer: Option<(f32, f32)>,
     ) -> Rectangle {
         let viewport_height = (height - PANEL_CHROME_HEIGHT).clamp(ROW_HEIGHT, LIST_HEIGHT);
         let hover_y = result_hover_y(pointer, height, viewport_height);
-        let app_list = if motion.progress > 0.001 {
-            Self::results(theme, viewport_height, hover_y)
+        let render_height = result_render_height(screen_bottom, viewport_height);
+        let app_list = if motion.progress > 0.001 && render_height > 0.0 {
+            Self::results(theme, viewport_height, render_height, hover_y)
         } else {
             Rectangle::new().width(Parent).height(viewport_height)
         };
@@ -510,16 +535,22 @@ impl LauncherState {
                 .justify(Start),
             )
     }
-    fn results(theme: ThemeColors, viewport: f32, hover_y: Option<f32>) -> Rectangle {
+    fn results(
+        theme: ThemeColors,
+        viewport: f32,
+        render_height: f32,
+        hover_y: Option<f32>,
+    ) -> Rectangle {
         let state = LauncherUiState::read();
         search::with_results(&state.query, |matches| {
-            Self::render_results(theme, viewport, &state, matches, hover_y)
+            Self::render_results(theme, viewport, render_height, &state, matches, hover_y)
         })
     }
 
     fn render_results(
         theme: ThemeColors,
         viewport: f32,
+        render_height: f32,
         state: &LauncherUiState,
         matches: &[DesktopApp],
         hover_y: Option<f32>,
@@ -549,7 +580,7 @@ impl LauncherState {
         if count > 0 {
             let y = selection_y.clamp(0.0, last_row);
             let (y, opacity) = state.result_appearance(&matches[selected], y - offset, progress);
-            if opacity > 0.0 && row_is_visible(y, viewport) {
+            if opacity > 0.0 && row_is_visible(y, render_height) {
                 rows.push(Box::new(
                     Rectangle::new()
                         .width(Parent)
@@ -591,7 +622,7 @@ impl LauncherState {
         for (index, app) in visible_apps {
             let (y, opacity) =
                 state.result_appearance(app, index as f32 * ROW_PITCH - offset, progress);
-            if opacity <= 0.0 || !row_is_visible(y, viewport) {
+            if opacity <= 0.0 || !row_is_visible(y, render_height) {
                 continue;
             }
             let row = app_row(app.clone(), theme, true);
@@ -616,7 +647,7 @@ impl LauncherState {
 
         let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(list)];
         for row in &state.previous_rows {
-            if row_is_visible(row.y, viewport) && !matches.contains(&row.app) {
+            if row_is_visible(row.y, render_height) && !matches.contains(&row.app) {
                 layers.push(Box::new(
                     app_row(row.app.clone(), theme, false)
                         .translate(0.0, row.y)

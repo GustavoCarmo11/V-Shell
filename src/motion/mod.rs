@@ -7,6 +7,7 @@ pub use exit_fade::ExitFade;
 pub use spring::{Spring, SpringConfig};
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,23 @@ pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(140);
 
 const PANEL_LIMIT_APPROACH: f32 = 40.0;
 const CONTACT_DEPTH_GAIN: f32 = 1.25;
+
+/// Vertical screen bounds in a panel's layout coordinates.
+pub(crate) fn panel_screen_rows(
+    panel_top: f32,
+    panel_width: f32,
+    panel_height: f32,
+    screen_height: f32,
+    deformation: Transform,
+) -> Range<f32> {
+    let half_height = panel_height * 0.5;
+    let center = panel_top + half_height + deformation.ty;
+    // Include both corners so a sheared row starts drawing as soon as either enters.
+    let shear = deformation.ky.abs() * panel_width * 0.5;
+    let first = half_height + (-center - shear) / deformation.sy;
+    let last = half_height + (screen_height - center + shear) / deformation.sy;
+    first..last
+}
 
 /// Returns the position and slope as a panel approaches its attachment limit.
 pub(crate) fn soft_panel_limit(position: f32, limit: f32) -> (f32, f32) {

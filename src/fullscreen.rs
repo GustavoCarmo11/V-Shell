@@ -1,11 +1,12 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, thread};
 
-use amane::Service;
+use amane::{Animation, Easing, Service};
 use serde_json::Value;
 
 const IPC_TIMEOUT: Duration = Duration::from_millis(150);
@@ -22,6 +23,25 @@ impl Fullscreen {
             .outputs
             .as_ref()
             .is_none_or(|outputs| outputs.contains(output))
+    }
+
+    pub fn rail_visibility(output: &str) -> (f32, bool) {
+        thread_local! {
+            static REVEALS: RefCell<HashMap<String, Animation<f32>>> = RefCell::default();
+        }
+        let fullscreen = Self::on(output);
+        let target = if fullscreen { 0.0 } else { 1.0 };
+        let progress = REVEALS.with_borrow_mut(|reveals| {
+            let animation = reveals.entry(output.to_owned()).or_insert_with(|| {
+                // A shell starting in fullscreen must never show a closing frame.
+                Animation::new(target)
+                    .duration(crate::material::motion::EFFECTS_MEDIUM)
+                    .easing(Easing::InOut)
+            });
+            animation.to(target);
+            animation.value()
+        });
+        (progress, fullscreen)
     }
 
     fn refresh(socket: &Path) -> bool {
