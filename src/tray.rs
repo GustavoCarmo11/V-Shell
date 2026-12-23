@@ -55,19 +55,25 @@ pub struct TrayItem {
 
 struct IconFade {
     item: TrayItem,
-    opacity: Animation<f32>,
+    reveal: Animation<f32>,
 }
 
 #[derive(Clone)]
 pub struct Icon {
     item: TrayItem,
-    opacity: f32,
+    reveal: f32,
     present: bool,
 }
 
 impl Icon {
     fn height(&self) -> f32 {
-        (ROW_HEIGHT + ICON_GAP) * self.opacity
+        (ROW_HEIGHT + ICON_GAP) * smoothstep(self.reveal * 2.0)
+    }
+
+    fn opacity(&self) -> f32 {
+        // The row already fits the whole glyph when it starts fading in,
+        // and the reverse transition fades it out before clipping can occur.
+        smoothstep((self.reveal - 0.4) / 0.6)
     }
 }
 
@@ -83,32 +89,32 @@ pub fn icons(items: &[TrayItem]) -> Vec<Icon> {
             } else {
                 fades.push(IconFade {
                     item: item.clone(),
-                    opacity: Animation::new(0.0)
-                        .duration(material::motion::EFFECTS_FAST)
-                        .easing(amane::Easing::InOut),
+                    reveal: Animation::new(0.0)
+                        .duration(material::motion::EFFECTS_MEDIUM)
+                        .easing(amane::Easing::Linear),
                 });
             }
         }
         let mut icons = Vec::with_capacity(fades.len());
         fades.retain_mut(|fade| {
             let present = items.iter().any(|item| same(&fade.item, item));
-            fade.opacity.to(if present { 1.0 } else { 0.0 });
-            let opacity = fade.opacity.value();
-            if opacity > 0.0 {
+            fade.reveal.to(if present { 1.0 } else { 0.0 });
+            let reveal = fade.reveal.value();
+            if reveal > 0.0 {
                 icons.push(Icon {
                     item: fade.item.clone(),
-                    opacity,
+                    reveal,
                     present,
                 });
             }
-            present || opacity > 0.0
+            present || reveal > 0.0
         });
         icons
     })
 }
 
 pub fn visibility(icons: &[Icon]) -> f32 {
-    icons.iter().map(|icon| icon.opacity).fold(0.0, f32::max)
+    icons.iter().map(|icon| icon.reveal).fold(0.0, f32::max)
 }
 
 pub fn height(icons: &[Icon], space_available: f32) -> f32 {
@@ -161,6 +167,7 @@ fn tray_icon(item: &TrayItem, theme: ThemeColors) -> Box<dyn Widget> {
 
 pub fn rail(icons: &[Icon], output: &str, top: f32, height: f32, theme: ThemeColors) -> Rectangle {
     let edge = visibility(icons);
+    let fill = theme.surface(SurfaceLayer::TrayIcons);
     let pad = (PLATE_PAD * edge).min(height * 0.5);
     let viewport = height - 2.0 * pad;
     let content_height = icons.iter().map(Icon::height).sum::<f32>();
@@ -175,14 +182,15 @@ pub fn rail(icons: &[Icon], output: &str, top: f32, height: f32, theme: ThemeCol
             let content = Rectangle::new()
                 .width(Parent)
                 .height(height)
-                .opacity(icon.opacity)
                 .align_child(Center, Center)
                 .child(
-                    amane::Stack::new(vec![tray_icon(&icon.item, theme)])
+                    Rectangle::new()
                         .width(GLYPH_SIZE)
-                        .height(GLYPH_SIZE),
+                        .height(GLYPH_SIZE)
+                        .opacity(icon.opacity())
+                        .child(amane::Stack::new(vec![tray_icon(&icon.item, theme)])),
                 );
-            let row = if icon.present && icon.opacity > 0.15 {
+            let row = if icon.present && icon.opacity() > 0.15 {
                 let output = output.to_owned();
                 let item = icon.item.clone();
                 let clicked = item.clone();
@@ -215,8 +223,12 @@ pub fn rail(icons: &[Icon], output: &str, top: f32, height: f32, theme: ThemeCol
         .width(component::ICON_BUTTON)
         .height(height)
         .radius(shape::CARD)
-        .fill(theme.surface(SurfaceLayer::TrayIcons))
-        .opacity(edge)
+        .fill(Color::rgba(
+            fill.red(),
+            fill.green(),
+            fill.blue(),
+            (f32::from(fill.alpha()) * edge).round() as u8,
+        ))
         .clip()
         .padding(pad)
         .child(
@@ -808,10 +820,30 @@ fn tray_loading_does_not_shrink_an_open_menu() {
 
 #[cfg(test)]
 #[test]
+fn tray_icons_fade_only_when_the_row_can_display_the_whole_icon() {
+    let mut icon = Icon {
+        item: test_item(),
+        reveal: 0.0,
+        present: true,
+    };
+    assert_eq!(icon.opacity(), 0.0);
+    assert_eq!(icon.height(), 0.0);
+    icon.reveal = 0.4;
+    assert_eq!(icon.opacity(), 0.0);
+    assert!(icon.height() >= GLYPH_SIZE);
+    icon.reveal = 0.7;
+    assert!((0.0..1.0).contains(&icon.opacity()) && icon.opacity() > 0.0);
+    assert_eq!(icon.height(), ROW_HEIGHT + ICON_GAP);
+    icon.reveal = 1.0;
+    assert_eq!(icon.opacity(), 1.0);
+}
+
+#[cfg(test)]
+#[test]
 fn tray_height_tracks_available_space_between_row_boundaries() {
     let icon = Icon {
         item: test_item(),
-        opacity: 1.0,
+        reveal: 1.0,
         present: true,
     };
     let boundary = ROW_HEIGHT + 2.0 * space::XS;

@@ -1,5 +1,6 @@
 mod active_window;
 mod drawer;
+mod fullscreen;
 mod game_mode;
 mod image_preview;
 mod launcher;
@@ -205,7 +206,7 @@ fn background(_monitor: &Monitor) -> LayerWindow {
 // EXCLUSIONS
 // --------------------------------------------------
 
-fn exclusion_left(_monitor: &Monitor) -> LayerWindow {
+fn exclusion_left(monitor: &Monitor) -> LayerWindow {
     LayerWindow::new()
         .width(RAIL_WIDTH)
         .height(Full)
@@ -213,11 +214,12 @@ fn exclusion_left(_monitor: &Monitor) -> LayerWindow {
         .layer(Layer::Top)
         .space(Zone::Reserve)
         .namespace("caelestia-rs-exclusion-left")
+        .visible(!fullscreen::Fullscreen::on(&monitor.name))
         .click_through()
         .child(Rectangle::new().width(Parent).height(Parent))
 }
 
-fn exclusion_top(_monitor: &Monitor) -> LayerWindow {
+fn exclusion_top(monitor: &Monitor) -> LayerWindow {
     LayerWindow::new()
         .width(Full)
         .height(BORDER_SIZE)
@@ -225,11 +227,12 @@ fn exclusion_top(_monitor: &Monitor) -> LayerWindow {
         .layer(Layer::Top)
         .space(Zone::Reserve)
         .namespace("caelestia-rs-exclusion-top")
+        .visible(!fullscreen::Fullscreen::on(&monitor.name))
         .click_through()
         .child(Rectangle::new().width(Parent).height(Parent))
 }
 
-fn exclusion_right(_monitor: &Monitor) -> LayerWindow {
+fn exclusion_right(monitor: &Monitor) -> LayerWindow {
     LayerWindow::new()
         .width(BORDER_SIZE)
         .height(Full)
@@ -237,11 +240,12 @@ fn exclusion_right(_monitor: &Monitor) -> LayerWindow {
         .layer(Layer::Top)
         .space(Zone::Reserve)
         .namespace("caelestia-rs-exclusion-right")
+        .visible(!fullscreen::Fullscreen::on(&monitor.name))
         .click_through()
         .child(Rectangle::new().width(Parent).height(Parent))
 }
 
-fn exclusion_bottom(_monitor: &Monitor) -> LayerWindow {
+fn exclusion_bottom(monitor: &Monitor) -> LayerWindow {
     LayerWindow::new()
         .width(Full)
         .height(BORDER_SIZE)
@@ -249,6 +253,7 @@ fn exclusion_bottom(_monitor: &Monitor) -> LayerWindow {
         .layer(Layer::Top)
         .space(Zone::Reserve)
         .namespace("caelestia-rs-exclusion-bottom")
+        .visible(!fullscreen::Fullscreen::on(&monitor.name))
         .click_through()
         .child(Rectangle::new().width(Parent).height(Parent))
 }
@@ -288,6 +293,18 @@ fn the_dashboard_top_stays_joined_during_overshoot() {
 }
 
 fn content_window(monitor: &Monitor) -> LayerWindow {
+    let window = LayerWindow::new()
+        .width(Full)
+        .height(Full)
+        .layer(Layer::Top)
+        .space(Zone::Ignore)
+        .namespace("caelestia-rs-bar");
+    if fullscreen::Fullscreen::on(&monitor.name) {
+        return window
+            .visible(false)
+            .click_through()
+            .child(Rectangle::new().width(Parent).height(Parent));
+    }
     let game_mode = game_mode::GameMode::status().enabled;
     let theme = Theme::snapshot();
 
@@ -672,12 +689,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
                 LauncherState::set_pointer(&leave_output, None);
             }
         });
-    LayerWindow::new()
-        .width(Full)
-        .height(Full)
-        .layer(Layer::Top)
-        .space(Zone::Ignore)
-        .namespace("caelestia-rs-bar")
+    window
         // Exclusive gives the open panel keyboard focus without a click.
         .keyboard(
             if power_open
