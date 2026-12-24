@@ -24,7 +24,6 @@ pub const PANEL_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(80);
 /// Allows time to cross from a rail trigger into its panel's hit region.
 pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(140);
 
-const PANEL_LIMIT_APPROACH: f32 = 40.0;
 const CONTACT_DEPTH_GAIN: f32 = 1.25;
 
 /// Vertical screen bounds in a panel's layout coordinates.
@@ -46,36 +45,44 @@ pub(crate) fn panel_screen_rows(
 
 /// Returns the position and slope as a panel approaches its attachment limit.
 pub(crate) fn soft_panel_limit(position: f32, limit: f32) -> (f32, f32) {
-    let approach = (limit * 0.125).min(PANEL_LIMIT_APPROACH);
-    let remaining = (limit - position).max(0.0);
-    if remaining >= approach {
+    if position <= 0.0 {
         return (position, 1.0);
     }
+    if position >= limit {
+        return (limit, 0.0);
+    }
 
-    // Unit slope where the curve meets the free motion, zero at the limit.
-    let t = remaining / approach;
-    (limit - remaining * t * (2.0 - t), t * (4.0 - 3.0 * t))
+    // Ease the remaining distance continuously instead of switching curves
+    // a fixed number of pixels from the edge. A cubic residual brings both
+    // velocity and acceleration to zero at contact, independent of panel size.
+    let x = position / limit;
+    let remaining = 1.0 - x;
+    let weight = 0.02 * x.powi(7);
+    let denominator = remaining + x * weight;
+    let ratio = remaining / denominator;
+    let residual = ratio * ratio;
+    // Differentiate the same curve for the velocity driving the wobble.
+    let slope = residual * (1.0 + 2.0 * weight * (x + 8.0 * remaining) / denominator);
+    (position + (limit - position) * (1.0 - residual), slope)
 }
 
 #[cfg(test)]
 #[test]
-fn a_panel_arrives_at_its_attachment_limit_with_no_position_jump() {
-    let limit = 500.0;
-    let curve_start = limit - PANEL_LIMIT_APPROACH;
-    let step = 0.25;
-
-    assert_eq!(
-        soft_panel_limit(curve_start - step, limit),
-        (curve_start - step, 1.0)
-    );
-    let (position, slope) = soft_panel_limit(curve_start + step, limit);
-    assert!((position - curve_start - step).abs() < 0.01);
-    assert!((slope - 1.0).abs() < 0.02);
-    let (position, slope) = soft_panel_limit(limit - step, limit);
-    assert!(limit - position < 0.02);
-    assert!(slope < 0.03);
-    assert_eq!(soft_panel_limit(limit, limit), (limit, 0.0));
-    assert_eq!(soft_panel_limit(limit + step, limit), (limit, 0.0));
+fn panel_limit_follows_its_derivative_and_joins_the_frame_at_rest() {
+    for limit in [112.0, 336.0, 530.0, 680.0] {
+        assert_eq!(soft_panel_limit(0.0, limit), (0.0, 1.0));
+        assert_eq!(soft_panel_limit(limit, limit), (limit, 0.0));
+        assert_eq!(soft_panel_limit(limit + 1.0, limit), (limit, 0.0));
+        let step = limit * 0.0001;
+        for i in 1..1000 {
+            let x = limit * i as f32 / 1000.0;
+            let (position, slope) = soft_panel_limit(x, limit);
+            let before = soft_panel_limit(x - step, limit).0;
+            let after = soft_panel_limit(x + step, limit).0;
+            assert!((x..=limit).contains(&position) && slope >= 0.0);
+            assert!((slope - (after - before) / (2.0 * step)).abs() < 0.002);
+        }
+    }
 }
 
 /// Start the gap after the outgoing content has cleared and keep drawing until it expires.
@@ -633,6 +640,72 @@ mod panel_tests {
         }
         assert!(peaks[1] > peaks[0] + 1.0);
         assert!(last_visible_ms[1] > last_visible_ms[0] + 80);
+    }
+
+    #[test]
+    fn opening_slows_down_without_a_second_kick_before_the_rebound() {
+        for (id, travel, edge) in [
+            (PanelId::Launcher, (0.0, -530.0), 530.0),
+            (PanelId::QuickSettings, (182.0, 0.0), 392.0),
+            (PanelId::Tray, (182.0, 0.0), 336.0),
+            (PanelId::PowerMenu, (-140.0, 0.0), 140.0),
+        ] {
+            let mut panel = PanelState::new(id);
+            panel.path = PanelPath {
+                travel,
+                edge: Some(edge),
+            };
+            let start = Instant::now();
+            panel.retarget(true, start);
+            let mut previous_speed = f32::INFINITY;
+            for ms in 120..=420 {
+                let now = start + Duration::from_millis(ms);
+                let sample = panel.motion.sample_at(now);
+                let (position, speed) = panel.path.position_velocity(sample);
+                assert!((0.0..=1.0).contains(&position));
+                assert!(
+                    speed <= previous_speed + 0.0001,
+                    "{id:?} accelerated at {ms} ms"
+                );
+                previous_speed = speed;
+            }
+        }
+    }
+
+    #[test]
+    fn launcher_leading_edge_brakes_smoothly_and_keeps_its_rebound() {
+        for hz in [60, 90, 120, 144, 240] {
+            let mut panel = PanelState::new(PanelId::Launcher);
+            let travel = 530.0;
+            let height = travel - crate::BORDER_SIZE;
+            panel.path = PanelPath {
+                travel: (0.0, -travel),
+                edge: Some(travel),
+            };
+            let start = Instant::now();
+            panel.retarget(true, start);
+            let mut peak = 0.0_f32;
+            let mut last_position = 0.0;
+            let mut last_step = f32::INFINITY;
+            for frame in 1..=hz / 2 {
+                let t = frame as f64 / hz as f64;
+                let now = start + Duration::from_secs_f64(t);
+                let sample = panel.motion.sample_at(now);
+                let (progress, _) = panel.path.position_velocity(sample);
+                let wobble = panel.wobble_at(now, sample);
+                let scale = panel.id.surface_deformation(wobble).0.sy;
+                let position = travel * progress + (scale - 1.0) * height * 0.5;
+                let step = position - last_position;
+                if (0.14..0.30).contains(&t) {
+                    assert!(step < last_step, "second kick on frame {frame} at {hz} Hz");
+                }
+                peak = peak.max(position);
+                last_position = position;
+                last_step = step;
+            }
+            assert!((8.0..11.0).contains(&(peak - travel)));
+            assert!(last_position < travel);
+        }
     }
 
     #[test]

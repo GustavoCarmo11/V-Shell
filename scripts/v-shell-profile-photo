@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Open Thunar or handle its Send To action for a single local image."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def notify(message):
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(["notify-send", "-a", "V-Shell", "Foto de perfil", message], timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def install_action():
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    target = data / "Thunar/sendto/v-shell-profile-photo.desktop"
+    # Exec has a quoting layer inside the desktop entry's string escaping.
+    script = str(Path(__file__).resolve()).replace("%", "%%")
+    for char in ('\\', '"', '$', '`'):
+        script = script.replace(char, '\\' + char)
+    script = script.replace('\\', '\\\\')
+    entry = f"""[Desktop Entry]
+Type=Application
+Name=Foto de perfil do V-Shell
+Icon=avatar-default
+Exec="{script}" --set %f
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;
+"""
+    if not target.is_file() or target.read_text() != entry:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(entry)
+
+
+def choose():
+    install_action()
+    pictures = Path.home() / "Pictures"
+    if shutil.which("xdg-user-dir"):
+        result = subprocess.run(["xdg-user-dir", "PICTURES"], capture_output=True, text=True, timeout=2)
+        folder = result.stdout.strip()
+        if result.returncode == 0 and os.path.isabs(folder):
+            pictures = Path(folder)
+    # A new Thunar instance may stay alive for the lifetime of the window.
+    subprocess.Popen(["thunar", str(pictures if pictures.is_dir() else Path.home())],
+                     start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    notify("Clique com o botão direito na imagem e escolha Enviar para → Foto de perfil do V-Shell.")
+
+
+def apply_photo(path):
+    from PIL import Image, ImageOps
+
+    if not path.is_file() or path.stat().st_size > 32 * 1024 * 1024:
+        raise ValueError("Escolha um arquivo de imagem de até 32 MB.")
+    with Image.open(path, formats=("PNG", "JPEG", "WEBP", "BMP", "GIF")) as source:
+        if source.width * source.height > 40_000_000:
+            raise ValueError("Escolha uma imagem de até 40 megapixels.")
+        side = min(768, source.width, source.height)
+        photo = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGBA"),
+                             (side, side), method=Image.Resampling.LANCZOS)
+    # Strip metadata and replace only after the image is completely written.
+    photo.info.clear()
+    destination = Path.home() / ".face"
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            photo.save(output, format="PNG")
+            output.close()
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def main():
+    if len(sys.argv) == 1:
+        choose()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--set":
+        apply_photo(Path(sys.argv[2]))
+        amane = shutil.which("amane") or Path.home() / ".cargo/bin/amane"
+        try:
+            subprocess.run([amane, "ipc", "call", "v-shell-reload-profile"], timeout=3, check=True)
+        except (OSError, subprocess.SubprocessError):
+            notify("Foto salva. Ela aparecerá ao iniciar o V-Shell novamente.")
+        else:
+            notify("Foto atualizada.")
+    else:
+        sys.exit("Uso: v-shell-profile-photo [--set imagem]")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        notify("Não foi possível escolher a foto. Verifique a imagem e a instalação do Thunar e do Pillow.")
+        sys.exit(f"V-Shell: {error}")

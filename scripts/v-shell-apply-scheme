@@ -82,17 +82,22 @@ def starship(contents, colours):
     )
 
 
-def gtk_cursor(contents, cursor):
-    entry = f"gtk-cursor-theme-name={cursor}\n"
-
+def ini_settings(contents, section, values):
     def update(lines):
-        for index, line in enumerate(lines):
-            if re.match(r"^\s*gtk-cursor-theme-name\s*=", line):
-                lines[index] = entry
-                return lines
-        return [entry, *lines]
+        entries = [f"{key}={value}\n" for key, value in values.items()]
+        return entries + [line for line in lines if line.partition("=")[0].strip() not in values]
 
-    return update_section(contents, "Settings", update)
+    return update_section(contents, section, update)
+
+
+def toolkit_mode(config, mode, cursor):
+    # Keep the user's GTK theme, CSS, Qt platform plugin and palettes intact.
+    for version in ("3.0", "4.0"):
+        settings = {"gtk-application-prefer-dark-theme": int(mode == "dark")}
+        if version == "3.0":
+            settings["gtk-cursor-theme-name"] = cursor
+        update_file(config / f"gtk-{version}/settings.ini",
+                    lambda text: ini_settings(text, "Settings", settings))
 
 
 def kitty(contents, colours):
@@ -141,7 +146,7 @@ def apply():
     # These files are also consumed by the existing Caelestia setup.
     update_file(config / "starship.toml", lambda contents: starship(contents, colours))
     update_file(config / "kitty/caelestia-colors.conf", lambda contents: kitty(contents, colours))
-    update_file(config / "gtk-3.0/settings.ini", lambda contents: gtk_cursor(contents, cursor))
+    toolkit_mode(config, mode, cursor)
 
     ok = True
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -160,6 +165,9 @@ def apply():
         ok = run("hyprctl", "setcursor", cursor, "21") and ok
     if os.environ.get("DBUS_SESSION_BUS_ADDRESS") and shutil.which("gsettings"):
         ok = run("gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", cursor) and ok
+        # The desktop portal exposes this preference to compatible GTK and Qt apps.
+        ok = run("gsettings", "set", "org.gnome.desktop.interface", "color-scheme",
+                 f"prefer-{mode}") and ok
     return 0 if ok else 1
 
 

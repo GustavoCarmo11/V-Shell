@@ -34,7 +34,7 @@ thread_local! {
 struct Presentation {
     wallpaper: Option<PathBuf>,
     user: String,
-    portrait: Option<PathBuf>,
+    portrait: Option<Image>,
     opened_at: Instant,
     backdrop_at: Option<Instant>,
     exit_origin: Option<transition::Frame>,
@@ -49,7 +49,7 @@ impl Presentation {
         Self {
             wallpaper: WallpaperService::applied_display_path(),
             user: std::env::var("USER").unwrap_or_else(|_| "Usuário".to_owned()),
-            portrait: image_preview::profile_photo_path(),
+            portrait: image_preview::profile_photo(),
             opened_at: Instant::now(),
             backdrop_at: None,
             exit_origin: None,

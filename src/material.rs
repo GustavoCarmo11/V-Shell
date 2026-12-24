@@ -24,6 +24,7 @@ pub mod icon {
     pub const MONITORING: &str = "\u{e9e4}";
     pub const BROKEN_IMAGE: &str = "\u{e3ad}";
     pub const WALLPAPER: &str = "\u{e1bc}";
+    pub const PHOTO_CAMERA: &str = "\u{e412}";
     pub const PERSON: &str = "\u{e7fd}";
     pub const REFRESH: &str = "\u{e5d5}";
     pub const EXPAND_MORE: &str = "\u{e5c3}";

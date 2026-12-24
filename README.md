@@ -47,6 +47,24 @@ cores das sombras do Hyprland, o cursor Bibata, a paleta `caelestia` do
 Starship e o arquivo `kitty/caelestia-colors.conf` já usado pelo Kitty.
 Execute apenas o monitor do shell ativo, pois os dois usam os mesmos destinos.
 
+O V-Shell comunica a preferência por modo claro ou escuro via
+`org.gnome.desktop.interface color-scheme` e ajusta
+`gtk-application-prefer-dark-theme` no GTK 3 e 4. O tema, os arquivos CSS e
+as paletas e plugins do Qt continuam sob controle do usuário. Aplicativos
+que ignoram a preferência de aparência do sistema ou usam um tema de
+variante fixa podem manter a mesma aparência nos dois modos.
+
+### Foto de perfil
+
+O botão de câmera no dashboard abre o Thunar na pasta de imagens. Clique com
+o botão direito na foto e escolha **Enviar para → Foto de perfil do V-Shell**.
+O botão instala essa ação em `${XDG_DATA_HOME:-$HOME/.local/share}/Thunar/sendto`.
+O script usa Pillow (`python-pillow` no Arch) para ajustar a orientação e
+recortar a imagem no centro, salva um PNG de até 768 × 768 em `~/.face` e
+atualiza o dashboard e o próximo bloqueio. A imagem de origem permanece intacta.
+
+### Cores do terminal
+
 O extrator gera os 16 valores ANSI do Kitty nos modos claro e escuro com
 harmonização HCT. Após atualizar o extrator com
 `cargo install --path color-worker --force`, os caches antigos são

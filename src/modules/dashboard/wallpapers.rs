@@ -136,12 +136,6 @@ fn picker_header(theme: ThemeColors, active: bool) -> Rectangle {
     )];
     if active {
         let error = match WallpaperService::preview_status() {
-            Some(PreviewStatus::Loading) => {
-                children.push(Box::new(crate::material_shapes::compact_loading_indicator(
-                    theme.accent,
-                )));
-                None
-            }
             Some(PreviewStatus::Failed) => Some("Não foi possível carregar o wallpaper"),
             Some(PreviewStatus::SaveFailed) => Some("Não foi possível salvar o wallpaper"),
             _ => None,

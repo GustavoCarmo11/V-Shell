@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use amane::{
     Center, Column, End, Image, Padding, Parent, Rectangle, Size, Stack, Start, Text, Weight,
     Widget,
@@ -74,7 +72,7 @@ impl LockLayout {
         &self,
         clock: &RailClock,
         user: &str,
-        portrait: Option<PathBuf>,
+        portrait: Option<Image>,
         field: FieldState,
         theme: ThemeColors,
     ) -> Stack {
@@ -146,7 +144,7 @@ fn account_view(
     layout: &LockLayout,
     clock: &RailClock,
     user: &str,
-    portrait: Option<PathBuf>,
+    portrait: Option<Image>,
     field: FieldState,
     theme: ThemeColors,
 ) -> Rectangle {
@@ -211,13 +209,13 @@ fn with_top_space(content: impl Widget + 'static, width: f32, gap: f32) -> Recta
         .child(content)
 }
 
-fn portrait_view(path: Option<PathBuf>, size: f32, theme: ThemeColors) -> Rectangle {
+fn portrait_view(portrait: Option<Image>, size: f32, theme: ThemeColors) -> Rectangle {
     let tile = Rectangle::new()
         .width(size)
         .height(size)
         .radius(shape::FULL);
-    if let Some(path) = path {
-        tile.fill(image_preview::thumbnail(Image::cover(path), size, size))
+    if let Some(image) = portrait {
+        tile.fill(image_preview::thumbnail(image, size, size))
     } else {
         tile.fill(theme.secondary_container)
             .align_child(Center, Center)

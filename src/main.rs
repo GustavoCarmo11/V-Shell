@@ -142,6 +142,10 @@ fn main() {
             String::new()
         })
         .ipc("v-shell-media-feedback", right_panels::media_feedback)
+        .ipc("v-shell-reload-profile", |_| {
+            std::thread::spawn(image_preview::reload_profile);
+            String::new()
+        })
         .ipc("v-shell-lock", |_| {
             lockscreen::start();
             String::new()

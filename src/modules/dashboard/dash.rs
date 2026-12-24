@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use amane::{
-    Animation, Center, Color, Column, Easing, Image, Key, Parent, Rectangle, Row, Service, Stack,
+    Animation, Center, Color, Column, Easing, End, Key, Parent, Rectangle, Row, Service, Stack,
     Start, Text, Weight, Widget,
 };
 
@@ -310,7 +310,20 @@ fn profile_card(user: &str, theme: ThemeColors) -> Rectangle {
         .padding(material_space::LG)
         .child(
             Row::new(vec![
-                Box::new(avatar),
+                Box::new(
+                    Stack::new(vec![
+                        Box::new(avatar),
+                        Box::new(
+                            Rectangle::new()
+                                .width(AVATAR_SIZE)
+                                .height(AVATAR_SIZE)
+                                .align_child(End, End)
+                                .child(profile_photo_button(theme)),
+                        ),
+                    ])
+                    .width(AVATAR_SIZE)
+                    .height(AVATAR_SIZE),
+                ),
                 Box::new(
                     Column::new(vec![
                         Box::new(
@@ -376,15 +389,52 @@ fn clock_card(clock: &DateClock, theme: ThemeColors) -> Rectangle {
         )
 }
 
+fn profile_photo_button(theme: ThemeColors) -> Rectangle {
+    let size = material::component::ICON_BUTTON;
+    let content = Rectangle::new()
+        .width(size)
+        .height(size)
+        .radius(material_shape::FULL)
+        .fill(theme.accent)
+        .align_child(Center, Center)
+        .child(material_icon(
+            material::icon::PHOTO_CAMERA,
+            material::component::ICON_COMPACT,
+            theme.on_accent,
+        ));
+    let button = material::interaction::action(
+        content,
+        size,
+        "dashboard-profile-photo".into(),
+        material::interaction::StateLayer {
+            color: theme.on_accent,
+            radius: material_shape::FULL.into(),
+        },
+        || {
+            crate::drawer::DrawerState::close();
+            std::thread::spawn(|| {
+                let result = Command::new("timeout")
+                    .arg("10s")
+                    .arg(crate::project_dir().join("scripts/v-shell-profile-photo"))
+                    .status();
+                if !result.is_ok_and(|status| status.success()) {
+                    eprintln!("V-Shell: não foi possível abrir o seletor de foto");
+                }
+            });
+        },
+    );
+    Rectangle::new().width(size).height(size).child(button)
+}
+
 fn profile_image() -> Option<Rectangle> {
-    crate::image_preview::profile_photo_path().map(|path| {
+    crate::image_preview::profile_photo().map(|image| {
         Rectangle::new()
             .width(AVATAR_SIZE)
             .height(AVATAR_SIZE)
             .radius(AVATAR_SIZE / 2.0)
             .clip()
             .fill(crate::image_preview::thumbnail(
-                Image::cover(path),
+                image,
                 AVATAR_SIZE,
                 AVATAR_SIZE,
             ))
