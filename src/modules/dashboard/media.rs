@@ -124,11 +124,11 @@ fn navigate_lyrics(forward: bool, width: f32) {
     let Some(player) = media.active() else {
         return;
     };
-    let key = lyrics_key(player.title(), player.artist());
+    let key = track_key(player);
     let (position, track) = Playback::timeline(player.name(), player.title(), player.position());
     drop(media);
     let extras = TrackExtras::read();
-    if extras.lyrics_key != key {
+    if extras.track_key != key {
         return;
     }
     let lines = parse_lyrics(&extras.lyrics);
@@ -163,8 +163,6 @@ fn navigate_lyrics(forward: bool, width: f32) {
 struct TrackExtras {
     enabled: bool,
     track_key: String,
-    lyrics_key: String,
-    album: String,
     lyrics: String,
     lyrics_source: String,
 }
@@ -175,54 +173,42 @@ impl Service for TrackExtras {
     }
 
     fn listen() {
+        const POLL_INTERVAL: Duration = Duration::from_millis(120);
         loop {
-            if !Self::read().enabled {
-                thread::sleep(Duration::from_millis(800));
-                continue;
-            }
+            if Self::read().enabled {
+                let loaded_key = Self::read().track_key.clone();
+                let active = Media::read().active().and_then(|player| {
+                    let key = track_key(player);
+                    (key != loaded_key).then(|| {
+                        (
+                            key,
+                            player.name().to_owned(),
+                            player.title().to_owned(),
+                            player.artist().to_owned(),
+                            player.album().to_owned(),
+                            player.length(),
+                        )
+                    })
+                });
 
-            let active = {
-                let media = Media::read();
-                media.active().map(|player| {
-                    (
-                        player.name().to_owned(),
-                        player.title().to_owned(),
-                        player.artist().to_owned(),
-                        player.art_url().to_owned(),
-                        player.length(),
-                    )
-                })
-            };
-
-            let Some((player, title, artist, art_url, duration)) = active else {
-                let previous_key = Self::read().track_key.clone();
-                if !previous_key.is_empty() {
-                    let mut state = Self::write();
-                    state.track_key.clear();
-                    state.lyrics_key.clear();
-                    state.album.clear();
-                    state.lyrics.clear();
-                    state.lyrics_source.clear();
+                if let Some((key, player, title, artist, album, duration)) = active {
+                    let current = || {
+                        Self::read().enabled
+                            && Media::read()
+                                .active()
+                                .is_some_and(|player| track_key(player) == key)
+                    };
+                    let (lyrics, lyrics_source) =
+                        fetch_lyrics(&player, &title, &artist, &album, duration, &current);
+                    if current() {
+                        let mut state = Self::write();
+                        state.track_key = key;
+                        state.lyrics = lyrics;
+                        state.lyrics_source = lyrics_source;
+                    }
                 }
-                thread::sleep(Duration::from_secs(2));
-                continue;
-            };
-
-            let key = format!("{player}\n{title}\n{artist}\n{art_url}");
-            let current_key = Self::read().track_key.clone();
-            if key != current_key {
-                let (album, lyrics, lyrics_source) =
-                    fetch_track_extras(&player, &title, &artist, duration);
-
-                let mut state = Self::write();
-                state.track_key = key;
-                state.lyrics_key = lyrics_key(&title, &artist);
-                state.album = album;
-                state.lyrics = lyrics;
-                state.lyrics_source = lyrics_source;
             }
-
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(POLL_INTERVAL);
         }
     }
 }
@@ -239,7 +225,7 @@ impl Service for TrackArtwork {
     }
 
     fn listen() {
-        const POLL_INTERVAL: Duration = Duration::from_millis(250);
+        const POLL_INTERVAL: Duration = Duration::from_millis(120);
         const RETRY_INTERVAL: Duration = Duration::from_secs(3);
         let mut retry_at = Instant::now();
 
@@ -280,10 +266,12 @@ pub(super) fn disable() {
 }
 
 struct PlayerSnapshot {
+    key: String,
     name: String,
     title: String,
     artist: String,
     identity: String,
+    album: String,
     art_url: String,
     playing: bool,
     position: Duration,
@@ -315,10 +303,12 @@ pub(super) fn view(
     let snapshot = {
         let media = Media::read();
         media.active().map(|player| PlayerSnapshot {
+            key: track_key(player),
             name: player.name().to_owned(),
             title: player.title().to_owned(),
             artist: player.artist().to_owned(),
             identity: player.identity().to_owned(),
+            album: player.album().to_owned(),
             art_url: player.art_url().to_owned(),
             playing: player.playing(),
             position: player.position(),
@@ -338,7 +328,7 @@ pub(super) fn view(
     visualizer::set_enabled(playing);
 
     let extras = TrackExtras::read();
-    let extras_match = extras.lyrics_key == lyrics_key(&player.title, &player.artist);
+    let extras_match = extras.track_key == player.key;
     let lyrics = extras_match
         .then(|| extras.lyrics.clone())
         .unwrap_or_default();
@@ -346,10 +336,10 @@ pub(super) fn view(
         .then(|| extras.lyrics_source.clone())
         .unwrap_or_default();
     let loading_lyrics = !extras_match;
-    let album = if !extras_match || extras.album.trim().is_empty() {
+    let album = if player.album.trim().is_empty() {
         "Álbum não informado".to_owned()
     } else {
-        extras.album.clone()
+        player.album
     };
     drop(extras);
 
@@ -907,12 +897,14 @@ fn lyrics_panel(
         )
 }
 
-fn fetch_track_extras(
+fn fetch_lyrics(
     player: &str,
     title: &str,
     artist: &str,
+    album: &str,
     duration: Duration,
-) -> (String, String, String) {
+    current: &impl Fn() -> bool,
+) -> (String, String) {
     let arguments = [Argument::from("org.mpris.MediaPlayer2.Player")];
     let properties = Bus::session().call(
         player,
@@ -922,28 +914,38 @@ fn fetch_track_extras(
         &arguments,
     );
     let metadata = properties.get("Metadata");
-    let album = metadata.get("xesam:album").text().to_owned();
     let mpris_lyrics = metadata.get("xesam:asText").text().trim().to_owned();
     if !mpris_lyrics.is_empty() {
-        return (album, mpris_lyrics, "MPRIS".to_owned());
+        return (mpris_lyrics, "MPRIS".to_owned());
     }
 
     let track_url = metadata.get("xesam:url").text().to_owned();
     if let Some(lyrics) = local_lyrics(&track_url, artist, title) {
-        return (album, lyrics, "ARQUIVO LOCAL".to_owned());
+        return (lyrics, "ARQUIVO LOCAL".to_owned());
     }
-    if let Some(lyrics) = fetch_lrclib_lyrics(artist, title, &album, duration) {
-        return (album, lyrics, "LRCLIB".to_owned());
+    if current()
+        && let Some(lyrics) = fetch_lrclib_lyrics(artist, title, album, duration)
+    {
+        return (lyrics, "LRCLIB".to_owned());
     }
-    if let Some(lyrics) = fetch_netease_lyrics(artist, title) {
-        return (album, lyrics, "NETEASE".to_owned());
+    if current()
+        && let Some(lyrics) = fetch_netease_lyrics(artist, title, current)
+    {
+        return (lyrics, "NETEASE".to_owned());
     }
 
-    (album, String::new(), String::new())
+    (String::new(), String::new())
 }
 
-fn lyrics_key(title: &str, artist: &str) -> String {
-    format!("{}\n{}", artist.trim(), title.trim())
+fn track_key(player: &amane::MediaPlayer) -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}",
+        player.name(),
+        player.title(),
+        player.artist(),
+        player.album(),
+        player.art_url()
+    )
 }
 
 fn curl_json(
@@ -1020,7 +1022,7 @@ fn fetch_lrclib_lyrics(
         .map(str::to_owned)
 }
 
-fn fetch_netease_lyrics(artist: &str, title: &str) -> Option<String> {
+fn fetch_netease_lyrics(artist: &str, title: &str, current: &impl Fn() -> bool) -> Option<String> {
     if artist.trim().is_empty() || title.trim().is_empty() {
         return None;
     }
@@ -1068,6 +1070,9 @@ fn fetch_netease_lyrics(artist: &str, title: &str) -> Option<String> {
                 })
             })
     })?;
+    if !current() {
+        return None;
+    }
     let id = song.get("id")?.as_i64()?.to_string();
     let response = curl_json(
         "https://music.163.com/api/song/lyric",

@@ -44,7 +44,7 @@ impl State {
         }
         self.open = open;
         let (duration, easing, target) = if open {
-            (motion::SPATIAL_FAST, Easing::Out, 1.0)
+            (motion::EFFECTS_FAST, Easing::Out, 1.0)
         } else {
             (motion::SPATIAL_DEFAULT, Easing::InOut, 0.0)
         };
@@ -137,20 +137,25 @@ pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
         let current = pending
             .iter()
             .max_by_key(|item| (item.received(), item.id()));
-        if let Some(item) = current
-            && state.toast.as_ref().is_none_or(|toast| {
-                item.id() != toast.notification.id()
-                    || item.received() != toast.notification.received()
+        let new_item = current
+            .filter(|item| {
+                state.toast.as_ref().is_none_or(|toast| {
+                    item.id() != toast.notification.id()
+                        || item.received() != toast.notification.received()
+                })
             })
-        {
+            .cloned();
+        let active = current.is_some();
+        // Let D-Bus publish new notifications while icons and text are prepared.
+        drop(notifications);
+        state.set_open(active);
+        if let Some(item) = new_item {
             state.toast = Some(Toast {
-                notification: item.clone(),
-                image: notification_image(item),
+                image: notification_image(&item),
+                notification: item,
                 expiration_scheduled: false,
             });
         }
-        let active = current.is_some();
-        state.set_open(active);
         let reveal = state.reveal.value();
         let content_opacity = state.exit_fade.opacity(active, reveal <= 0.001);
         let toast = state.toast.as_mut()?;

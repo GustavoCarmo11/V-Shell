@@ -153,11 +153,7 @@ impl Playback {
         {
             return pending.target.1;
         }
-        if state.live.player == player {
-            state.live.playing
-        } else {
-            fallback
-        }
+        fallback
     }
 
     pub fn timeline(player: &str, title: &str, fallback: Duration) -> (Duration, Option<Track>) {

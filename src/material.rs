@@ -183,8 +183,8 @@ pub mod motion {
     pub const EFFECTS_MEDIUM: Duration = Duration::from_millis(250);
     pub const EFFECTS_DEFAULT: Duration = Duration::from_millis(300);
     pub const EFFECTS_SLOW: Duration = Duration::from_millis(700);
-    /// Caelestia's DefaultEffects timing at the local 1.3 animation scale.
-    pub const PANEL_EXIT_FADE_DURATION: Duration = Duration::from_millis(260);
+    /// Shared content fade while panels retract.
+    pub const PANEL_EXIT_FADE_DURATION: Duration = Duration::from_millis(280);
     /// Standard acceleration keeps more of the content visible early in the exit.
     pub const PANEL_EXIT_FADE_CURVE: [(f32, f32); 2] = [(0.3, 0.0), (1.0, 1.0)];
     pub const ICON_SWAP_GAP: Duration = Duration::from_micros(500);
