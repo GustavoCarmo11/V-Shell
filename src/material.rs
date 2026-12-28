@@ -208,3 +208,15 @@ pub mod motion {
 pub fn icon(glyph: &'static str, size: f32, color: Color) -> Text {
     Text::new(glyph).font(ICON_FONT).size(size).color(color)
 }
+
+pub fn battery_level_icon(percent: u8) -> &'static str {
+    match percent {
+        0..=10 => icon::BATTERY_FRAME_ALERT,
+        11..=25 => icon::BATTERY_FRAME_2,
+        26..=40 => icon::BATTERY_FRAME_3,
+        41..=55 => icon::BATTERY_FRAME_4,
+        56..=70 => icon::BATTERY_FRAME_5,
+        71..=94 => icon::BATTERY_FRAME_6,
+        _ => icon::BATTERY_VERTICAL_FULL,
+    }
+}

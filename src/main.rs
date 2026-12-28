@@ -1313,24 +1313,14 @@ fn battery_indicator(
     battery_plugged_in: bool,
     theme: ThemeColors,
 ) -> Rectangle {
-    let icon = if !charging && percent >= 95 && !battery_plugged_in {
-        material::icon::BATTERY_VERTICAL_FULL
-    } else if !charging && percent >= 95 && battery_plugged_in {
+    let icon = if !charging && battery_plugged_in && percent >= 95 {
         material::icon::BATTERY_FRAME_BOLT
-    } else if !charging && percent <= 10 {
-        material::icon::BATTERY_FRAME_ALERT
-    } else if percent <= 10 {
+    } else if charging && percent <= 10 {
         material::icon::BATTERY_FRAME_1
-    } else if percent <= 25 {
-        material::icon::BATTERY_FRAME_2
-    } else if percent <= 40 {
-        material::icon::BATTERY_FRAME_3
-    } else if percent <= 55 {
-        material::icon::BATTERY_FRAME_4
-    } else if percent <= 70 {
-        material::icon::BATTERY_FRAME_5
-    } else {
+    } else if charging && percent >= 95 {
         material::icon::BATTERY_FRAME_6
+    } else {
+        material::battery_level_icon(percent)
     };
     rail_icons::button(RailIconSlot::Battery, icon, charging, theme.accent)
 }

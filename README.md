@@ -1,5 +1,74 @@
 # V-Shell
 
+## Instalação
+
+Use o V-Shell em uma sessão Wayland do Hyprland. Antes de compilar, instale
+Git e uma versão estável atual do Rust com Cargo (`sudo pacman -S --needed
+git rust` no Arch Linux, se ainda não tiver essas ferramentas). Adicione
+`~/.cargo/bin` ao `PATH` na configuração do seu shell. Instale também o
+driver Vulkan da sua GPU, como `vulkan-intel` ou `vulkan-radeon` no Arch Linux.
+
+Use o fork do Amane indicado abaixo. O script instala as bibliotecas de
+sistema em distribuições com `pacman`, `apt` ou `dnf` e compila o CLI.
+Esse fork já inclui `serde_json` nos manifestos gerados. A correção manual no
+fim deste README se refere a instalações antigas.
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+mkdir -p ~/Projects
+cd ~/Projects
+git clone https://github.com/GustavoCarmo11/amane.git
+sh ./amane/install.sh
+git clone https://github.com/GustavoCarmo11/G-Shell.git V-Shell
+cd V-Shell
+cargo install --path color-worker
+amane target "$PWD"
+amane compile
+```
+
+Instale as fontes **Roboto**, **Adwaita Sans** e **Material Symbols Rounded**
+para a interface. No Arch, as duas primeiras vêm de `ttf-roboto` e
+`adwaita-fonts`. Para instalar Material Symbols Rounded manualmente, coloque
+o TTF em `~/.local/share/fonts` e rode `fc-cache -f`. Confira as famílias
+disponíveis com `fc-list : family`.
+
+Além das dependências descritas nas seções abaixo, instale os componentes
+que correspondem aos recursos que você usa. Os nomes dos pacotes abaixo
+são do Arch Linux.
+
+| Recurso | Dependência e configuração |
+| --- | --- |
+| Wi-Fi | `networkmanager`, com `NetworkManager.service` ativo |
+| Bluetooth e bateria dos dispositivos | `bluez`, com `bluetooth.service` ativo. A carga aparece para dispositivos que a informam ao BlueZ |
+| Volume, microfone e saídas de áudio | PulseAudio ou PipeWire com `pipewire-pulse` e WirePlumber. `libpulse` fornece o `pactl` usado para listar dispositivos |
+| Perfis de energia | `power-profiles-daemon`, com `power-profiles-daemon.service` ativo |
+| Visualizador e mídia | `cava` para o espectro e `curl` para capas remotas e letras |
+| Brilho da tela interna | `brightnessctl` |
+| Launcher de aplicativos de terminal | `kitty` |
+
+Se acabou de instalar o BlueZ e quer ativá-lo agora e nos próximos boots,
+use `sudo systemctl enable --now bluetooth.service`. Para iniciar o
+V-Shell manualmente na sessão do Hyprland, use `amane run`. Durante o
+desenvolvimento, `amane dev` recompila e reinicia o shell ao salvar.
+
+### Iniciar com o Hyprland
+
+Depois de `amane compile`, adicione a linha abaixo ao callback
+`hl.on("hyprland.start", function() ... end)` do seu `hyprland.lua`
+(normalmente em `~/.config/hypr/`). Se ainda não houver um callback, use
+o bloco completo. Desative a inicialização do Caelestia e do monitor de
+paleta dele se for usar o V-Shell como shell da sessão.
+
+```lua
+hl.on("hyprland.start", function()
+    hl.exec_cmd([["$HOME/.cargo/bin/amane" run]])
+end)
+```
+
+O V-Shell inicia ao entrar no Hyprland. Para publicar uma alteração e
+recarregar a instância iniciada dessa forma na sessão atual, use
+`amane compile --restart`.
+
 ## Atalhos no Hyprland
 
 No `hyprland.lua`, adicione as associações às ações IPC na seção de atalhos do V-Shell.

@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Audio, Blend, Bluetooth, Center, Color, Column, Easing, Network, Parent, Rectangle,
-    ScrollArea, Service, Stack, TextInput, Widget, request_frame,
+    Animation, Audio, Blend, Bluetooth, BluetoothDevice, Center, Color, Column, Easing, Network,
+    Parent, Rectangle, ScrollArea, Service, Size, Stack, TextInput, Widget, request_frame,
 };
 
 use crate::material::interaction::{self, StateLayer};
@@ -808,31 +808,20 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
         .iter()
         .take(if powered { BLUETOOTH_DEVICE_LIMIT } else { 0 })
     {
-        let path = device.path().to_owned();
-        let connected = device.connected();
-        let name = device.name().to_owned();
-        let feedback = connections.bluetooth(&path);
+        let feedback = connections.bluetooth(device.path());
         let description = match feedback {
             Feedback::Connecting => "Conectando…",
             Feedback::Disconnecting => "Desconectando…",
             Feedback::Unconfirmed => "Operação não confirmada",
-            Feedback::Idle if connected => "Conectado",
+            Feedback::Idle if device.connected() => "Conectado",
             Feedback::Idle if device.paired() => "Emparelhado",
             Feedback::Idle => "Disponível",
         };
-        children.push(Box::new(device_row(
-            format!("bluetooth:{path}"),
-            if connected {
-                material::icon::BLUETOOTH_CONNECTED
-            } else {
-                material::icon::BLUETOOTH
-            },
-            &name,
+        children.push(Box::new(bluetooth_device_row(
+            device,
             description,
-            connected,
             feedback,
             theme,
-            move || connections::toggle_bluetooth(&path),
         )));
     }
     let justification = if powered {
@@ -1149,33 +1138,81 @@ fn wifi_network_row(
     )
 }
 
-fn device_row(
-    key: String,
-    icon: &'static str,
-    title: &str,
+fn bluetooth_device_row(
+    device: &BluetoothDevice,
     detail: &str,
-    connected: bool,
     feedback: Feedback,
     theme: ThemeColors,
-    on_select: impl Fn() + 'static,
 ) -> Rectangle {
-    let progress = interaction::selection(&key, connected);
+    const DEVICE_ICON_SIZE: f32 = 18.0;
+    let path = device.path().to_owned();
+    let key = format!("bluetooth:{path}");
+    let progress = interaction::selection(&key, device.connected());
+    let icon = if device.connected() {
+        material::icon::BLUETOOTH_CONNECTED
+    } else {
+        material::icon::BLUETOOTH
+    };
+    let title = label(
+        device.name(),
+        Color::blend(theme.text, theme.accent, progress),
+        type_size::BODY_LARGE,
+    );
+    let battery = device
+        .battery()
+        .filter(|&percent| percent <= 100)
+        .map(|percent| {
+            let color = if percent <= 10 {
+                theme.error
+            } else {
+                theme.muted
+            };
+            amane::Row::new(vec![
+                Box::new(material::icon(
+                    material::battery_level_icon(percent),
+                    component::ICON_COMPACT,
+                    color,
+                )),
+                Box::new(label(format!("{percent}%"), color, type_size::LABEL_MEDIUM)),
+            ])
+            .gap(material_space::XS)
+            .align(Center)
+        });
+    let mut available_title_width = POPOUT_WIDTH
+        - 2.0 * (material_space::LG + material_space::SM)
+        - DEVICE_ICON_SIZE
+        - component::ICON;
+    if let Some(Size::Fixed(width)) = battery.as_ref().map(Widget::width) {
+        available_title_width -= width + material_space::SM;
+    }
+    let title = match title.width() {
+        Size::Fixed(width) if width <= available_title_width => title,
+        _ => title.elide(),
+    };
+    let mut title_row: Vec<Box<dyn Widget>> = vec![Box::new(title)];
+    if let Some(battery) = battery {
+        title_row.push(Box::new(battery));
+    }
     let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
         .fill(Color::TRANSPARENT)
         .child(
             amane::Row::new(vec![
-                Box::new(crate::material::icon(icon, 18.0, theme.muted)),
+                Box::new(
+                    Rectangle::new()
+                        .width(DEVICE_ICON_SIZE)
+                        .height(DEVICE_ICON_SIZE)
+                        .align_child(Center, Center)
+                        .child(material::icon(icon, DEVICE_ICON_SIZE, theme.muted)),
+                ),
                 Box::new(
                     Column::new(vec![
                         Box::new(
-                            label(
-                                title,
-                                Color::blend(theme.text, theme.accent, progress),
-                                type_size::BODY_LARGE,
-                            )
-                            .elide(),
+                            amane::Row::new(title_row)
+                                .width(Parent)
+                                .gap(material_space::SM)
+                                .align(Center),
                         ),
                         Box::new(label(detail, theme.muted, type_size::LABEL_MEDIUM)),
                     ])
@@ -1204,7 +1241,7 @@ fn device_row(
         material::component::LIST_ITEM_COMPACT,
         key,
         row_layer(theme),
-        on_select,
+        move || connections::toggle_bluetooth(&path),
     )
 }
 
