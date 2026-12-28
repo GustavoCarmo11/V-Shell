@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use amane::{
     Animation, Button, Center, Color, Column, Easing, Key, Padding, Parent, Pointer, Rectangle,
@@ -18,6 +19,7 @@ const SIDE_CARD_HEIGHT: f32 = 228.0;
 const SELECTED_CARD_WIDTH: f32 = 480.0;
 const SELECTED_CARD_HEIGHT: f32 = 368.0;
 const CARD_GAP: f32 = material_space::MD;
+const CAROUSEL_SLIDE_DURATION: Duration = Duration::from_millis(360);
 const CONTENT_WIDTH: f32 =
     SELECTED_CARD_WIDTH + 2.0 * (SIDE_CARD_WIDTH + CARD_GAP + material_space::LG);
 const CAPTION_HEIGHT: f32 = 20.0;
@@ -43,8 +45,10 @@ impl Service for WallpaperPickerState {
     fn listen() {}
 }
 
-pub(super) fn enter() {
-    WallpaperService::refresh();
+pub(super) fn enter(refresh: bool) {
+    if refresh {
+        WallpaperService::refresh();
+    }
     *WallpaperPickerState::write() = WallpaperPickerState::default();
 }
 
@@ -70,7 +74,7 @@ fn choose_slot(files: &[PathBuf], origin: usize, slot: i32) {
         let slide = state.slide.get_or_insert_with(|| Slide {
             target: origin as i32,
             position: Animation::new(origin as f32)
-                .duration(material::motion::SPATIAL_DEFAULT)
+                .duration(CAROUSEL_SLIDE_DURATION)
                 .easing(Easing::InOut),
         });
         slide.target = slot;
@@ -180,7 +184,9 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
             continue;
         }
         let distance = slot as f32 - position;
-        let prominence = (1.0 - distance.abs()).clamp(0.0, 1.0);
+        let proximity = (1.0 - distance.abs()).clamp(0.0, 1.0);
+        // Finish scaling with zero slope as the card reaches the center.
+        let prominence = proximity * proximity * (3.0 - 2.0 * proximity);
         let opacity = (2.0 - distance.abs()).clamp(0.0, 1.0);
         if opacity == 0.0 {
             continue;
@@ -202,22 +208,22 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         let card = Rectangle::new()
             .width(width)
             .height(height)
-            .radius(material_shape::CARD);
-        let card = if let Some(preview) = preview {
-            card.fill(preview.stable_sampling())
-        } else {
-            card.fill(Color::rgba(
+            .radius(material_shape::CARD)
+            .fill(Color::rgba(
                 caption_color.red(),
                 caption_color.green(),
                 caption_color.blue(),
                 22,
-            ))
-            .align_child(Center, Center)
-            .child(material_icon(
-                material::icon::WALLPAPER,
-                material::component::ICON_LARGE,
-                caption_color,
-            ))
+            ));
+        let card = match preview {
+            Some(preview) => card.child(
+                Rectangle::new()
+                    .width(Parent)
+                    .height(Parent)
+                    .radius(material_shape::CARD)
+                    .fill(preview.stable_sampling()),
+            ),
+            None => card,
         };
         let card = if active {
             card.cursor(Pointer).on_click(move |button| {

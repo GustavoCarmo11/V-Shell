@@ -91,7 +91,7 @@ impl BlobState {
             && self.contact_pressure < 0.001
     }
 
-    fn step(&mut self, dt: Duration, velocity: PanelVelocity) {
+    fn step(&mut self, dt: Duration, velocity: PanelVelocity, wobble_speed: f32) {
         let target = target_from_velocity(velocity.scene.0, velocity.scene.1);
         let dt = dt.as_secs_f32();
         let speed = (-velocity.progress).clamp(0.0, 1.0);
@@ -102,9 +102,25 @@ impl BlobState {
             self.contact_pressure = pressure
                 + (self.contact_pressure - pressure) * (-dt / CONTACT_RELEASE_SECONDS).exp();
         }
-        integrate_component(&mut self.matrix.m00, &mut self.velocity.m00, target.m00, dt);
-        integrate_component(&mut self.matrix.m01, &mut self.velocity.m01, target.m01, dt);
-        integrate_component(&mut self.matrix.m11, &mut self.velocity.m11, target.m11, dt);
+        let wobble_dt = dt * wobble_speed;
+        integrate_component(
+            &mut self.matrix.m00,
+            &mut self.velocity.m00,
+            target.m00,
+            wobble_dt,
+        );
+        integrate_component(
+            &mut self.matrix.m01,
+            &mut self.velocity.m01,
+            target.m01,
+            wobble_dt,
+        );
+        integrate_component(
+            &mut self.matrix.m11,
+            &mut self.velocity.m11,
+            target.m11,
+            wobble_dt,
+        );
     }
 }
 
@@ -113,13 +129,15 @@ impl BlobState {
 pub struct BlobDeformer {
     state: BlobState,
     tick: Instant,
+    wobble_speed: f32,
 }
 
 impl BlobDeformer {
-    pub fn new(now: Instant) -> Self {
+    pub fn new(now: Instant, wobble_speed: f32) -> Self {
         Self {
             state: BlobState::REST,
             tick: now,
+            wobble_speed,
         }
     }
 
@@ -137,13 +155,18 @@ impl BlobDeformer {
             self.rebase(now - HISTORY, BlobState::REST);
         }
         while now.saturating_duration_since(self.tick) >= STEP {
-            self.state.step(STEP, velocity_at(self.tick + STEP / 2));
+            self.state
+                .step(STEP, velocity_at(self.tick + STEP / 2), self.wobble_speed);
             self.tick += STEP;
         }
         let remainder = now.saturating_duration_since(self.tick);
         let mut sample = self.state;
         if !remainder.is_zero() {
-            sample.step(remainder, velocity_at(self.tick + remainder / 2));
+            sample.step(
+                remainder,
+                velocity_at(self.tick + remainder / 2),
+                self.wobble_speed,
+            );
         }
         sample
     }
@@ -186,7 +209,7 @@ mod tests {
     #[test]
     fn sub_tick_redraws_show_motion_without_advancing_the_tick() {
         let start = Instant::now();
-        let mut blob = BlobDeformer::new(start);
+        let mut blob = BlobDeformer::new(start, 1.0);
         let at = start + Duration::from_micros(900);
         let drive = |_| PanelVelocity {
             scene: (900.0, 0.0),
@@ -199,6 +222,25 @@ mod tests {
     }
 
     #[test]
+    fn faster_wobble_responds_sooner_with_the_same_contact_pressure() {
+        let start = Instant::now();
+        let drive = |time| {
+            let moving = time < start + Duration::from_millis(40);
+            PanelVelocity {
+                scene: (0.0, if moving { 900.0 } else { 0.0 }),
+                progress: if moving { -1.0 } else { 0.0 },
+            }
+        };
+        let mut normal = BlobDeformer::new(start, 1.0);
+        let mut faster = BlobDeformer::new(start, 1.12);
+        let at = start + Duration::from_millis(48);
+        let normal = normal.sample(at, drive);
+        let faster = faster.sample(at, drive);
+        assert!(faster.matrix.m11 > normal.matrix.m11);
+        assert_eq!(faster.contact_pressure, normal.contact_pressure);
+    }
+
+    #[test]
     fn frame_contact_stays_deeper_during_deceleration_and_then_relaxes() {
         let mut blob = BlobState::REST;
         let step = |blob: &mut BlobState, progress| {
@@ -208,6 +250,7 @@ mod tests {
                     scene: (0.0, 0.0),
                     progress,
                 },
+                1.0,
             );
         };
         step(&mut blob, -1.0);

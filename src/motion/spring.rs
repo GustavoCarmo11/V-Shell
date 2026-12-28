@@ -65,9 +65,7 @@ impl SpringConfig {
         }
     }
 
-    /// Slightly quicker return, retaining a restrained elastic response.
-    /// The previous close preset (240 / 30) settled in about 528 ms from rest;
-    /// this preset (280 / 30) settles in about 462 ms with the same thresholds.
+    /// Slightly slower return with a similar damping ratio to the opening.
     pub const fn panel_close() -> Self {
         Self {
             stiffness: 150.0,
@@ -140,6 +138,7 @@ pub struct Spring {
     start: f32,
     target: f32,
     initial_velocity: f32,
+    reversal: Option<(f32, f32)>,
     started: Instant,
     config: SpringConfig,
 }
@@ -151,6 +150,7 @@ impl Spring {
             start: initial,
             target: initial,
             initial_velocity: 0.0,
+            reversal: None,
             started: Instant::now(),
             config: config.sanitized(),
         }
@@ -164,6 +164,7 @@ impl Spring {
     pub fn kick(&mut self, velocity: f32) {
         self.start = self.sample().position;
         self.initial_velocity = velocity;
+        self.reversal = None;
         self.started = Instant::now();
     }
 
@@ -179,12 +180,50 @@ impl Spring {
             return;
         }
 
-        let current = self.sample_at(now);
+        self.start_from(self.sample_at(now), now, target, config);
+    }
+
+    fn start_from(
+        &mut self,
+        current: SpringSample,
+        now: Instant,
+        target: f32,
+        config: SpringConfig,
+    ) {
         self.start = current.position;
         self.initial_velocity = current.velocity;
+        self.reversal = None;
         self.target = target;
         self.config = config.sanitized();
         self.started = now;
+    }
+
+    /// Retarget a normalized panel whose rendered travel ends at the frame.
+    pub(super) fn reverse_panel_at(&mut self, now: Instant, target: f32, config: SpringConfig) {
+        if target == self.target {
+            return;
+        }
+        self.start_from(self.sample_panel_at(now), now, target, config);
+        let edge = self.start.clamp(0.0, 1.0);
+        let overrun = self.start - edge;
+        if overrun != 0.0 || self.initial_velocity * (target - self.start) < 0.0 {
+            self.reversal = Some((overrun, self.initial_velocity));
+            self.start = edge;
+            self.initial_velocity = 0.0;
+        }
+    }
+
+    /// Brake only on approach. On departure the spring starts from the visible
+    /// pose with its visible velocity, without traversing the brake in reverse.
+    pub(super) fn sample_panel_at(&self, now: Instant) -> SpringSample {
+        let mut sample = self.sample_at(now);
+        if self.target == 1.0 && self.start < self.target {
+            let (offset, slope) =
+                super::soft_panel_limit(sample.position - self.start, self.target - self.start);
+            sample.position = self.start + offset;
+            sample.velocity *= slope;
+        }
+        sample
     }
 
     pub fn target(&self) -> f32 {
@@ -197,13 +236,25 @@ impl Spring {
 
     pub(crate) fn sample_at(&self, now: Instant) -> SpringSample {
         let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
-        let sample = evaluate(
+        let mut sample = evaluate(
             self.start,
             self.target,
             self.initial_velocity,
             self.config,
             elapsed,
         );
+
+        if let Some((overrun, velocity)) = self.reversal {
+            // Carry the outgoing position and tangent through the input frame.
+            // Dissipate this residual separately so hidden travel and outward
+            // momentum do not hold the visible edge still on the new trajectory.
+            const BRAKE_RATE: f32 = 65.0;
+            let slope = velocity + BRAKE_RATE * overrun;
+            let offset = overrun + slope * elapsed;
+            let decay = (-BRAKE_RATE * elapsed).exp();
+            sample.position += offset * decay;
+            sample.velocity += (slope - BRAKE_RATE * offset) * decay;
+        }
 
         let max_duration = self.config.max_duration.as_secs_f32();
         let reached_rest = (sample.position - self.target).abs() <= self.config.rest_delta
@@ -328,12 +379,15 @@ mod tests {
     }
 
     #[test]
-    fn panel_preset_has_a_small_overshoot() {
+    fn opening_spring_overshoots_but_the_attachment_stays_in_place() {
         let config = SpringConfig::panel();
-        let sample = evaluate(0.0, 1.0, 0.0, config, 0.30);
-
-        assert!(sample.position > 1.0);
-        assert!(sample.position < 1.01);
+        let mut spring = Spring::new(0.0, config);
+        let start = Instant::now();
+        spring.reverse_panel_at(start, 1.0, config);
+        let peak = start + Duration::from_millis(390);
+        assert!((1.019..1.022).contains(&spring.sample_at(peak).position));
+        let attached = spring.sample_panel_at(peak);
+        assert_eq!((attached.position, attached.velocity), (1.0, 0.0));
     }
 
     #[test]
@@ -347,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_preset_is_about_twelve_percent_faster_than_previous_profile() {
+    fn status_close_is_about_twelve_percent_faster_than_previous_profile() {
         fn settle_time(config: SpringConfig) -> f32 {
             let mut elapsed = 0.0;
             while elapsed < 1.3 {
@@ -371,15 +425,15 @@ mod tests {
             max_duration: Duration::from_millis(1500),
         };
         let previous_time = settle_time(previous);
-        let new_time = settle_time(SpringConfig::panel_close());
+        let new_time = settle_time(crate::motion::presets::STATUS_CLOSE);
 
         assert!(new_time < previous_time * 0.90);
         assert!(new_time > previous_time * 0.80);
     }
 
     #[test]
-    fn closing_preset_has_a_small_controlled_overshoot() {
-        let sample = evaluate(1.0, 0.0, 0.0, SpringConfig::panel_close(), 0.42);
+    fn status_close_has_a_small_controlled_overshoot() {
+        let sample = evaluate(1.0, 0.0, 0.0, crate::motion::presets::STATUS_CLOSE, 0.42);
         assert!(sample.position < 0.0);
         assert!(sample.position > -0.003);
     }
@@ -397,7 +451,7 @@ mod tests {
         assert!(overdamped_sample.position > 0.0 && overdamped_sample.position < 1.0);
     }
     #[test]
-    fn closing_profile_is_slower_and_more_damped_than_opening() {
+    fn closing_profile_is_slower_with_similar_damping_to_opening() {
         let opening = SpringConfig::panel_open();
         let closing = SpringConfig::panel_close();
 
@@ -405,7 +459,9 @@ mod tests {
         let closing_ratio = closing.damping / (2.0 * (closing.stiffness * closing.mass).sqrt());
 
         assert!(closing.stiffness < opening.stiffness);
-        assert!(closing_ratio > opening_ratio);
+        assert!((closing_ratio - opening_ratio).abs() < 0.005);
+        let peak = evaluate(1.0, 0.0, 0.0, closing, 0.406);
+        assert!((-0.022..-0.020).contains(&peak.position));
         assert!(closing.max_duration >= opening.max_duration);
     }
 

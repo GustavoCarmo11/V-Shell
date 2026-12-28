@@ -527,7 +527,7 @@ pub fn power_panel(theme: ThemeColors, monitor: &Monitor) -> RightPanel {
         .min(available_height / POWER_HEIGHT)
         .min((monitor.width as f32).max(1.0) / POWER_WIDTH);
     let (width, height) = (POWER_WIDTH * scale, POWER_HEIGHT * scale);
-    let motion = Motion::sample_bounded(PanelId::PowerMenu, (-width, 0.0), width);
+    let motion = Motion::sample(PanelId::PowerMenu, (-width, 0.0));
     let progress = motion.progress;
     let stretch = motion.deformation.sx;
     let place = |content| {

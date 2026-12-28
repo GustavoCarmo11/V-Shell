@@ -154,10 +154,10 @@ fn selected_tab() -> DashboardTab {
     DashboardTabState::read().selected
 }
 
-pub fn dashboard_opened() {
+pub fn dashboard_opened(fresh_open: bool) {
     dash::reset_calendar();
     if selected_tab() == DashboardTab::Wallpapers {
-        wallpapers::enter();
+        wallpapers::enter(fresh_open);
     }
 }
 
@@ -216,7 +216,7 @@ fn move_tab(step: i32) {
     if previous == DashboardTab::Wallpapers && selected != previous {
         crate::wallpaper::WallpaperService::cancel_preview();
     } else if selected == DashboardTab::Wallpapers && selected != previous {
-        wallpapers::enter();
+        wallpapers::enter(true);
     }
 }
 

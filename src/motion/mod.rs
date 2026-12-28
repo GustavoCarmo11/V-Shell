@@ -1,9 +1,11 @@
 mod deformation;
 mod exit_fade;
+mod frame_clock;
 mod presets;
 mod spring;
 
 pub use exit_fade::ExitFade;
+pub(crate) use frame_clock::with_frame;
 pub use spring::{Spring, SpringConfig};
 
 use std::collections::HashMap;
@@ -44,7 +46,7 @@ pub(crate) fn panel_screen_rows(
 }
 
 /// Returns the position and slope as a panel approaches its attachment limit.
-pub(crate) fn soft_panel_limit(position: f32, limit: f32) -> (f32, f32) {
+fn soft_panel_limit(position: f32, limit: f32) -> (f32, f32) {
     if position <= 0.0 {
         return (position, 1.0);
     }
@@ -57,12 +59,12 @@ pub(crate) fn soft_panel_limit(position: f32, limit: f32) -> (f32, f32) {
     // velocity and acceleration to zero at contact, independent of panel size.
     let x = position / limit;
     let remaining = 1.0 - x;
-    let weight = 0.02 * x.powi(7);
+    let weight = 0.045 * x * x;
     let denominator = remaining + x * weight;
     let ratio = remaining / denominator;
     let residual = ratio * ratio;
     // Differentiate the same curve for the velocity driving the wobble.
-    let slope = residual * (1.0 + 2.0 * weight * (x + 8.0 * remaining) / denominator);
+    let slope = residual * (1.0 + 2.0 * weight * (x + 3.0 * remaining) / denominator);
     (position + (limit - position) * (1.0 - residual), slope)
 }
 
@@ -121,8 +123,8 @@ impl PanelId {
         // A wider rail and taller panels can penetrate further during a return.
         // Tune their contact depth separately from the stretch of the widget.
         let (stretch, contact) = match self {
-            Self::Launcher => (0.72, 1.45),
-            Self::Dashboard => (0.52, 0.44),
+            Self::Launcher => (0.68, 1.45),
+            Self::Dashboard => (0.49, 0.44),
             Self::QuickSettings | Self::Tray => (0.75, 0.35),
             Self::PowerMenu => (0.45, 0.33),
             Self::Media => (1.0, 1.0),
@@ -141,6 +143,13 @@ impl PanelId {
             (Self::PowerMenu, _) => POWER_MENU,
             (_, true) => PANEL_OPEN,
             (_, false) => PANEL_CLOSE,
+        }
+    }
+
+    fn wobble_speed(self) -> f32 {
+        match self {
+            Self::Launcher | Self::Dashboard => 1.12,
+            _ => 1.0,
         }
     }
 }
@@ -175,31 +184,13 @@ impl PanelMotionSample {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct PanelPath {
-    travel: (f32, f32),
-    edge: Option<f32>,
-}
-
-impl PanelPath {
-    fn position_velocity(self, sample: SpringSample) -> (f32, f32) {
-        match self.edge {
-            Some(_) if sample.position < 0.0 => (0.0, 0.0),
-            Some(edge) => {
-                let (position, slope) = soft_panel_limit(sample.position * edge, edge);
-                (position / edge, slope * sample.velocity)
-            }
-            None => (sample.position, sample.velocity),
-        }
-    }
-}
-
 struct PanelState {
     id: PanelId,
     motion: Spring,
     deformer: BlobDeformer,
-    path: PanelPath,
+    travel: (f32, f32),
     settled: bool,
+    last_sample: Instant,
     close_deadline: Option<Instant>,
     exit_fade: ExitFade,
 }
@@ -209,9 +200,10 @@ impl PanelState {
         Self {
             id,
             motion: Spring::new(0.0, PANEL_OPEN),
-            deformer: BlobDeformer::new(Instant::now()),
-            path: PanelPath::default(),
+            deformer: BlobDeformer::new(Instant::now(), id.wobble_speed()),
+            travel: (0.0, 0.0),
             settled: true,
+            last_sample: Instant::now(),
             close_deadline: None,
             exit_fade: ExitFade::default(),
         }
@@ -221,17 +213,17 @@ impl PanelState {
         if self.settled {
             return BlobState::REST;
         }
-        let path = self.path;
+        let travel = self.travel;
         let motion = &self.motion;
         let rigid_return = self.id == PanelId::PowerMenu && motion.target() == 0.0;
         let state = self.deformer.sample(now, |time| {
-            let movement = motion.sample_at(time);
-            let (_, speed) = path.position_velocity(movement);
+            let movement = motion.sample_panel_at(time);
+            let speed = movement.velocity;
             PanelVelocity {
-                scene: if rigid_return {
+                scene: if rigid_return || movement.position < 0.0 {
                     (0.0, 0.0)
                 } else {
-                    (speed * path.travel.0, speed * path.travel.1)
+                    (speed * travel.0, speed * travel.1)
                 },
                 progress: movement.velocity,
             }
@@ -241,14 +233,13 @@ impl PanelState {
     }
 
     fn retarget(&mut self, open: bool, now: Instant) {
+        let now = now.max(self.last_sample);
+        self.last_sample = now;
         // Finish the old trajectory up to the actual input event, including
         // the fractional tick, before changing direction.
-        let state = self.wobble_at(now, self.motion.sample_at(now));
-        let state = if self.id == PanelId::PowerMenu && !open {
-            BlobState::REST
-        } else {
-            state
-        };
+        let state = self.wobble_at(now, self.motion.sample_panel_at(now));
+        // An interrupted power-menu opening releases its existing stretch
+        // naturally. The rigid return adds no new stretch.
         self.deformer.rebase(now, state);
         self.settled = false;
         let config = SpringConfig {
@@ -257,8 +248,8 @@ impl PanelState {
             rest_speed: 0.001,
             ..self.id.spring(open)
         };
-        self.motion
-            .retarget_at(now, if open { 1.0 } else { 0.0 }, config);
+        let target = if open { 1.0 } else { 0.0 };
+        self.motion.reverse_panel_at(now, target, config);
     }
 }
 
@@ -419,26 +410,9 @@ impl Motion {
         }
     }
 
-    /// Samples a panel and updates its deformation from the panel's path.
+    /// Sample the bounded path and its deformation at the same frame time.
     /// `travel_per_progress` is the scene-space displacement for progress 0 -> 1.
     pub fn sample(panel: PanelId, travel_per_progress: (f32, f32)) -> PanelMotionSample {
-        Self::sample_panel(panel, travel_per_progress, None)
-    }
-
-    /// Feed the deformer the velocity of the visible panel, including edge easing.
-    pub fn sample_bounded(
-        panel: PanelId,
-        travel_per_progress: (f32, f32),
-        edge_travel: f32,
-    ) -> PanelMotionSample {
-        Self::sample_panel(panel, travel_per_progress, Some(edge_travel))
-    }
-
-    fn sample_panel(
-        panel: PanelId,
-        travel_per_progress: (f32, f32),
-        edge_travel: Option<f32>,
-    ) -> PanelMotionSample {
         let state = MotionState::read();
         let mut inner = state
             .inner
@@ -464,15 +438,14 @@ impl Motion {
             }
         }
 
-        panel_state.path = PanelPath {
-            travel: (
-                finite_or_zero(travel_per_progress.0),
-                finite_or_zero(travel_per_progress.1),
-            ),
-            edge: edge_travel.filter(|edge| edge.is_finite() && *edge > 0.0),
-        };
-        let movement = panel_state.motion.sample_at(now);
-        let (progress, _) = panel_state.path.position_velocity(movement);
+        panel_state.travel = (
+            finite_or_zero(travel_per_progress.0),
+            finite_or_zero(travel_per_progress.1),
+        );
+        let now = frame_clock::sample_time().max(panel_state.last_sample);
+        panel_state.last_sample = now;
+        let movement = panel_state.motion.sample_panel_at(now);
+        let progress = movement.position.max(0.0);
         let wobble = panel_state.wobble_at(now, movement);
         let (deformation, contact_pressure) = panel.surface_deformation(wobble);
         let target_is_open = panel_state.motion.target() >= 0.5;
@@ -497,6 +470,13 @@ impl Motion {
             settled,
             content_opacity,
         }
+    }
+
+    pub fn is_fully_closed(panel: PanelId) -> bool {
+        let state = MotionState::read();
+        let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let motion = &inner[&panel].motion;
+        motion.target() == 0.0 && motion.sample().settled
     }
 
     pub fn is_open(panel: PanelId) -> bool {
@@ -524,8 +504,85 @@ mod panel_tests {
     use super::*;
 
     fn scales(panel: &mut PanelState, now: Instant) -> [f32; 2] {
-        let matrix = panel.wobble_at(now, panel.motion.sample_at(now)).matrix;
+        let matrix = panel
+            .wobble_at(now, panel.motion.sample_panel_at(now))
+            .matrix;
         [matrix.m00, matrix.m11]
+    }
+
+    #[test]
+    fn reversing_near_either_edge_preserves_motion_and_promptly_changes_direction() {
+        for id in [
+            PanelId::Launcher,
+            PanelId::Dashboard,
+            PanelId::Tray,
+            PanelId::QuickSettings,
+            PanelId::PowerMenu,
+        ] {
+            for opening in [false, true] {
+                for elapsed_ms in [210, 290, 390] {
+                    let mut panel = PanelState::new(id);
+                    let initial = Instant::now();
+                    if !opening {
+                        panel.retarget(true, initial);
+                    }
+                    let start = initial + Duration::from_secs(2);
+                    panel.retarget(opening, start);
+                    let reversal = start + Duration::from_millis(elapsed_ms);
+                    let before = panel.motion.sample_panel_at(reversal);
+                    panel.retarget(!opening, reversal);
+                    let after = panel.motion.sample_panel_at(reversal);
+                    assert!((after.position - before.position).abs() < 0.00001);
+                    assert!((after.velocity - before.velocity).abs() < 0.00001);
+
+                    let next = panel
+                        .motion
+                        .sample_panel_at(reversal + Duration::from_millis(32));
+                    let direction = if opening { -1.0 } else { 1.0 };
+                    let distance = (next.position - before.position.clamp(0.0, 1.0)) * direction;
+                    assert!(
+                        distance > 0.025,
+                        "{id:?}, opening={opening}, {elapsed_ms}ms"
+                    );
+                    assert!(next.velocity * direction > 0.0);
+                    let end = panel
+                        .motion
+                        .sample_panel_at(reversal + Duration::from_secs(2));
+                    assert!(end.settled);
+                    assert_eq!(end.position, if opening { 0.0 } else { 1.0 });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_toggle_during_braking_carries_the_current_motion() {
+        for id in [
+            PanelId::Launcher,
+            PanelId::Dashboard,
+            PanelId::Tray,
+            PanelId::QuickSettings,
+            PanelId::PowerMenu,
+        ] {
+            let mut panel = PanelState::new(id);
+            let start = Instant::now();
+            panel.retarget(true, start);
+            for (ms, open) in [(220, false), (228, true), (247, false), (262, true)] {
+                let now = start + Duration::from_millis(ms);
+                let before = panel.motion.sample_panel_at(now);
+                panel.retarget(open, now);
+                let after = panel.motion.sample_panel_at(now);
+                assert!((after.position - before.position).abs() < 0.00001);
+                assert!((after.velocity - before.velocity).abs() < 0.00001);
+            }
+            assert_eq!(
+                panel
+                    .motion
+                    .sample_panel_at(start + Duration::from_secs(2))
+                    .position,
+                1.0
+            );
+        }
     }
 
     #[test]
@@ -551,26 +608,29 @@ mod panel_tests {
     }
 
     #[test]
-    fn power_menu_can_press_the_frame_on_close_while_the_panel_stays_rigid() {
+    fn interrupted_power_menu_releases_stretch_without_snapping() {
         let mut panel = PanelState::new(PanelId::PowerMenu);
-        panel.path = PanelPath {
-            travel: (-120.0, 0.0),
-            edge: Some(120.0),
-        };
+        panel.travel = (-120.0, 0.0);
         let start = Instant::now();
         let reversed = start + Duration::from_millis(120);
         panel.retarget(true, start);
-        let sample = panel.wobble_at(reversed, panel.motion.sample_at(reversed));
+        let sample = panel.wobble_at(reversed, panel.motion.sample_panel_at(reversed));
         assert!(panel.id.surface_deformation(sample).0.sx > 1.001);
+        let scale = panel.id.surface_deformation(sample).0;
         panel.retarget(false, reversed);
         let mut peak = 0.0_f32;
         for ms in (0..=720).step_by(16) {
             let now = reversed + Duration::from_millis(ms);
-            let movement = panel.motion.sample_at(now);
+            let movement = panel.motion.sample_panel_at(now);
             let sample = panel.wobble_at(now, movement);
             let (deformation, contact_pressure) = panel.id.surface_deformation(sample);
-            assert_eq!((deformation.sx, deformation.sy), (1.0, 1.0));
-            let (progress, _) = panel.path.position_velocity(movement);
+            if ms == 0 {
+                assert_eq!((deformation.sx, deformation.sy), (scale.sx, scale.sy));
+            } else if ms >= 640 {
+                assert!((deformation.sx - 1.0).abs() < 0.0002);
+                assert!((deformation.sy - 1.0).abs() < 0.0002);
+            }
+            let progress = movement.position.max(0.0);
             let sample = PanelMotionSample {
                 progress,
                 deformation,
@@ -596,19 +656,16 @@ mod panel_tests {
         let closed = opened + Duration::from_secs(2);
         let height = 516.0;
         let travel = height + crate::BORDER_SIZE;
-        panel.path = PanelPath {
-            travel: (0.0, -travel),
-            edge: Some(travel),
-        };
+        panel.travel = (0.0, -travel);
         panel.retarget(true, opened);
         panel.retarget(false, closed);
         let mut peaks = [0.0_f32; 2];
         let mut last_visible_ms = [0; 2];
         for ms in (0..1000).step_by(4) {
             let now = closed + Duration::from_millis(ms);
-            let movement = panel.motion.sample_at(now);
+            let movement = panel.motion.sample_panel_at(now);
             let wobble = panel.wobble_at(now, movement);
-            let (progress, _) = panel.path.position_velocity(movement);
+            let progress = movement.position.max(0.0);
             let (deformation, contact_pressure) = panel.id.surface_deformation(wobble);
             let penetration =
                 crate::BORDER_SIZE - travel * progress + height * (1.0 - deformation.sy) * 0.5;
@@ -643,25 +700,57 @@ mod panel_tests {
     }
 
     #[test]
-    fn opening_slows_down_without_a_second_kick_before_the_rebound() {
-        for (id, travel, edge) in [
-            (PanelId::Launcher, (0.0, -530.0), 530.0),
-            (PanelId::QuickSettings, (182.0, 0.0), 392.0),
-            (PanelId::Tray, (182.0, 0.0), 336.0),
-            (PanelId::PowerMenu, (-140.0, 0.0), 140.0),
+    fn all_panels_brake_gradually_and_depart_on_the_first_refresh() {
+        for id in [
+            PanelId::Launcher,
+            PanelId::Dashboard,
+            PanelId::QuickSettings,
+            PanelId::Tray,
+            PanelId::PowerMenu,
         ] {
             let mut panel = PanelState::new(id);
-            panel.path = PanelPath {
-                travel,
-                edge: Some(edge),
-            };
+            let start = Instant::now();
+            panel.retarget(true, start);
+            let mut positions = [0.0; 4];
+            for i in 0..=30 {
+                let now = start + Duration::from_secs_f64(i as f64 / 60.0);
+                positions.rotate_left(1);
+                positions[3] = panel.motion.sample_panel_at(now).position;
+                if i >= 14 {
+                    // Bound the change in deceleration during the last part
+                    // of the approach to two pixels for a 530 px panel.
+                    let [a, b, c, d] = positions;
+                    let jerk = (d - 3.0 * c + 3.0 * b - a).abs() * 530.0;
+                    assert!(jerk < 2.0, "{id:?}, frame {i}: {jerk}");
+                }
+            }
+            let close = start + Duration::from_secs(2);
+            panel.retarget(false, close);
+            let first = panel
+                .motion
+                .sample_panel_at(close + Duration::from_secs_f64(1.0 / 60.0));
+            assert!(first.position < 0.985, "{id:?} stalled on departure");
+        }
+    }
+
+    #[test]
+    fn opening_slows_down_without_a_second_kick_before_the_rebound() {
+        for (id, travel) in [
+            (PanelId::Dashboard, (0.0, 592.0)),
+            (PanelId::Launcher, (0.0, -530.0)),
+            (PanelId::QuickSettings, (182.0, 0.0)),
+            (PanelId::Tray, (182.0, 0.0)),
+            (PanelId::PowerMenu, (-140.0, 0.0)),
+        ] {
+            let mut panel = PanelState::new(id);
+            panel.travel = travel;
             let start = Instant::now();
             panel.retarget(true, start);
             let mut previous_speed = f32::INFINITY;
             for ms in 120..=420 {
                 let now = start + Duration::from_millis(ms);
-                let sample = panel.motion.sample_at(now);
-                let (position, speed) = panel.path.position_velocity(sample);
+                let sample = panel.motion.sample_panel_at(now);
+                let (position, speed) = (sample.position, sample.velocity);
                 assert!((0.0..=1.0).contains(&position));
                 assert!(
                     speed <= previous_speed + 0.0001,
@@ -678,10 +767,7 @@ mod panel_tests {
             let mut panel = PanelState::new(PanelId::Launcher);
             let travel = 530.0;
             let height = travel - crate::BORDER_SIZE;
-            panel.path = PanelPath {
-                travel: (0.0, -travel),
-                edge: Some(travel),
-            };
+            panel.travel = (0.0, -travel);
             let start = Instant::now();
             panel.retarget(true, start);
             let mut peak = 0.0_f32;
@@ -690,8 +776,8 @@ mod panel_tests {
             for frame in 1..=hz / 2 {
                 let t = frame as f64 / hz as f64;
                 let now = start + Duration::from_secs_f64(t);
-                let sample = panel.motion.sample_at(now);
-                let (progress, _) = panel.path.position_velocity(sample);
+                let sample = panel.motion.sample_panel_at(now);
+                let progress = sample.position.max(0.0);
                 let wobble = panel.wobble_at(now, sample);
                 let scale = panel.id.surface_deformation(wobble).0.sy;
                 let position = travel * progress + (scale - 1.0) * height * 0.5;
@@ -710,19 +796,19 @@ mod panel_tests {
 
     #[test]
     fn panels_follow_the_same_wobble_across_refresh_rates_and_missed_frames() {
-        for (id, travel, edge) in [
-            (PanelId::Dashboard, (0.0, 592.0), None),
-            (PanelId::Launcher, (0.0, -530.0), Some(530.0)),
-            (PanelId::QuickSettings, (182.0, 0.0), Some(392.0)),
-            (PanelId::Tray, (182.0, 0.0), Some(336.0)),
-            (PanelId::PowerMenu, (-140.0, 0.0), Some(140.0)),
+        for (id, travel) in [
+            (PanelId::Dashboard, (0.0, 592.0)),
+            (PanelId::Launcher, (0.0, -530.0)),
+            (PanelId::QuickSettings, (182.0, 0.0)),
+            (PanelId::Tray, (182.0, 0.0)),
+            (PanelId::PowerMenu, (-140.0, 0.0)),
         ] {
             for hz in [30, 60, 120, 144] {
                 let mut regular = PanelState::new(id);
                 let mut sparse = PanelState::new(id);
                 let start = Instant::now();
                 for panel in [&mut regular, &mut sparse] {
-                    panel.path = PanelPath { travel, edge };
+                    panel.travel = travel;
                     panel.retarget(true, start);
                 }
                 let frame = Duration::from_secs_f64(1.0 / hz as f64);
@@ -745,12 +831,7 @@ mod panel_tests {
                         for panel in [&mut regular, &mut sparse] {
                             panel.retarget(false, now);
                         }
-                        let expected = if id == PanelId::PowerMenu {
-                            [1.0; 2]
-                        } else {
-                            actual
-                        };
-                        assert_eq!(scales(&mut sparse, now), expected);
+                        assert_eq!(scales(&mut sparse, now), actual);
                     }
                 }
                 assert_eq!(

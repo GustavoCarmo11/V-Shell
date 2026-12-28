@@ -5,7 +5,7 @@ use super::spring::SpringConfig;
 /// Shared opening profile: responsive, with a restrained overshoot.
 pub const PANEL_OPEN: SpringConfig = SpringConfig::panel_open();
 
-/// Quicker closing profile with controlled damping.
+/// Shared return profile for full-size panels.
 pub const PANEL_CLOSE: SpringConfig = SpringConfig::panel_close();
 
 /// Status pop-outs return to the rail a little faster than full-size panels.

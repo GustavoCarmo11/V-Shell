@@ -273,12 +273,11 @@ fn anchored_dashboard_top(
     progress: f32,
     deformation: amane::Transform,
 ) -> f32 {
-    let free_top = -height + (height + DASHBOARD_TOP) * progress;
     // Keep the entire transformed upper edge inside the frame during the opening spring.
     let lowest_corner = (1.0 - deformation.sy) * height * 0.5 + deformation.ky.abs() * width * 0.5;
-    // The limit is a coordinate near the screen edge. Work in displacement
-    // from the fully hidden position to keep the approach based on travel.
-    motion::soft_panel_limit(free_top + height, DASHBOARD_TOP - lowest_corner + height).0 - height
+    // Progress already contains the shared braking curve. Follow the deformed
+    // attachment point without clipping or easing the same trajectory twice.
+    -height + (height + DASHBOARD_TOP - lowest_corner) * progress.clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -298,6 +297,10 @@ fn the_dashboard_top_stays_joined_during_overshoot() {
 }
 
 fn content_window(monitor: &Monitor) -> LayerWindow {
+    motion::with_frame(&monitor.name, || content_frame(monitor))
+}
+
+fn content_frame(monitor: &Monitor) -> LayerWindow {
     let window = LayerWindow::new()
         .width(Full)
         .height(Full)
@@ -739,6 +742,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         .width(Parent)
         .height(Parent)
         .on_move(move |point| {
+            tray::set_pointer(&output, point);
             // Status icons handle their own motion events. The remaining
             // coordinates either belong to the popout itself or start its close.
             status_popouts::update_pointer(
@@ -750,6 +754,7 @@ fn content_window(monitor: &Monitor) -> LayerWindow {
         })
         .on_hover(move |inside| {
             if !inside {
+                tray::clear_pointer();
                 status_popouts::update_pointer(false);
                 LauncherState::set_pointer(&leave_output, None);
             }

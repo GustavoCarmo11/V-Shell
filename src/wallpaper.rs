@@ -241,15 +241,17 @@ impl WallpaperService {
     }
 
     pub fn thumbnail(path: &Path, width: f32, height: f32) -> Option<Image> {
-        let service = Self::read();
-        if let Some(path) = service.display_path(path) {
+        // Preparing a desktop preview can add or prune optimized display files
+        // during the carousel slide. Keep its thumbnail on the original source.
+        if !video::supported(path) {
             return Some(crate::image_preview::thumbnail(
                 Image::cover(path),
                 width,
                 height,
             ));
         }
-        service.video_sources.get(path).and_then(video::thumbnail)
+        let source = Self::read().video_sources.get(path).cloned()?;
+        video::thumbnail(&source)
     }
 
     fn display_path(&self, source: &Path) -> Option<PathBuf> {

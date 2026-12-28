@@ -16,8 +16,8 @@ pub const SECTION_RESIZE: SpringConfig = SpringConfig {
     ..SpringConfig::panel_resize()
 };
 
-pub fn sample(panel: PanelId, width: f32) -> PanelMotionSample {
-    Motion::sample_bounded(panel, TRAVEL, ANCHOR + width - CLOSED_WIDTH)
+pub fn sample(panel: PanelId) -> PanelMotionSample {
+    Motion::sample(panel, TRAVEL)
 }
 
 pub fn label(text: impl Into<String>, color: Color, size: f32) -> Text {
@@ -82,15 +82,28 @@ impl Geometry {
     }
 
     pub fn contains(self, point: Point) -> bool {
+        self.viewport_point(point).is_some()
+    }
+
+    pub fn content_point(self, point: Point, content_width: f32) -> Option<Point> {
+        let mut point = self.viewport_point(point)?;
+        // Content is aligned to the right of the animated viewport.
+        point.x += content_width - self.bounds[2];
+        Some(point)
+    }
+
+    fn viewport_point(self, point: Point) -> Option<Point> {
         if point.x < crate::RAIL_WIDTH || self.progress <= 0.001 {
-            return false;
+            return None;
         }
         let [x, y, width, height] = self.bounds;
         let half_width = width * 0.5;
         let half_height = height * 0.5;
-        self.deformation.invert().is_some_and(|inverse| {
-            let (x, y) = inverse.map(point.x - x - half_width, point.y - y - half_height);
-            x.abs() <= half_width && y.abs() <= half_height
+        let inverse = self.deformation.invert()?;
+        let (x, y) = inverse.map(point.x - x - half_width, point.y - y - half_height);
+        (x.abs() <= half_width && y.abs() <= half_height).then_some(Point {
+            x: x + half_width,
+            y: y + half_height,
         })
     }
 
@@ -143,4 +156,37 @@ fn the_popout_hit_region_excludes_the_rail_and_tracks_its_deformation() {
         x: crate::RAIL_WIDTH + 1.0,
         y: 121.0
     }));
+}
+
+#[cfg(test)]
+#[test]
+fn pointer_maps_to_visible_content_as_the_viewport_opens() {
+    let panel = Geometry {
+        bounds: [crate::RAIL_WIDTH - 8.0, 120.0, 80.0, 100.0],
+        progress: 0.25,
+        surface_signal: 0.25,
+        deformation: Transform::from_scale(1.0, 1.25),
+    };
+    let center = crate::RAIL_WIDTH + 32.0;
+    let point = panel
+        .content_point(
+            Point {
+                x: center,
+                y: 195.0,
+            },
+            320.0,
+        )
+        .unwrap();
+    assert_eq!((point.x, point.y), (280.0, 70.0));
+    assert!(
+        panel
+            .content_point(
+                Point {
+                    x: crate::RAIL_WIDTH - 1.0,
+                    y: 195.0
+                },
+                320.0
+            )
+            .is_none()
+    );
 }

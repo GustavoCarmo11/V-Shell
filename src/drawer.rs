@@ -17,7 +17,9 @@ impl DrawerState {
     fn begin(keyboard: bool) {
         if !Self::is_open() {
             KEYBOARD_OPEN.store(keyboard, Ordering::Relaxed);
-            crate::modules::dashboard::dashboard_opened();
+            crate::modules::dashboard::dashboard_opened(Motion::is_fully_closed(
+                PanelId::Dashboard,
+            ));
         }
         crate::launcher::LauncherState::clear_focus();
         crate::status_popouts::clear_wifi_focus();

@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Pointer,
+    Animation, Bus, Canvas, Center, Color, Column, Image, Monitor, Parent, Path, Point, Pointer,
     Rectangle, Row, ScrollArea, Service, Shape, Widget, request_frame,
 };
 
@@ -30,6 +30,24 @@ const TRAY_SCROLL: &str = "v-shell-tray-icons";
 const MENU_SCROLL: &str = "v-shell-tray-menu";
 const MENU_ACTION_HEIGHT: f32 = component::ICON_COMPACT + 2.0 * space::XS;
 const MENU_READY_GRACE: Duration = Duration::from_millis(80);
+
+thread_local! {
+    static MENU_POINTER: RefCell<Option<(String, Point)>> = const { RefCell::new(None) };
+}
+
+pub fn set_pointer(output: &str, point: Point) {
+    MENU_POINTER.with_borrow_mut(|pointer| {
+        if let Some((_, position)) = pointer.as_mut().filter(|(owner, _)| owner == output) {
+            *position = point;
+        } else {
+            *pointer = Some((output.to_owned(), point));
+        }
+    });
+}
+
+pub fn clear_pointer() {
+    MENU_POINTER.with_borrow_mut(|pointer| *pointer = None);
+}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Address {
@@ -329,6 +347,7 @@ fn open(output: &str, item: &TrayItem, anchor: f32) {
     if crate::launcher::LauncherState::is_open() || crate::right_panels::power_is_open() {
         return;
     }
+    clear_pointer();
     let mut state = MenuState::write();
     if let Some(menu) = state.active.as_mut().filter(|menu| {
         menu.output == output && menu.item.address == item.address && menu.item.owner == item.owner
@@ -443,7 +462,7 @@ fn action_row(
     enabled: bool,
     interactive: bool,
     activate: impl Fn() + 'static,
-) -> Rectangle {
+) -> MenuRow {
     let height = MENU_ACTION_HEIGHT;
     let foreground = if enabled { theme.text } else { theme.muted };
     let mut row: Vec<Box<dyn Widget>> = vec![Box::new(
@@ -478,20 +497,13 @@ fn action_row(
                 .gap(space::SM)
                 .align(Center),
         );
-    if enabled && interactive {
-        interaction::action_with_layer_height(
-            content,
-            height,
-            height - 2.0 * space::XS,
+    MenuRow {
+        content,
+        height,
+        action: (enabled && interactive).then(|| MenuAction {
             key,
-            interaction::StateLayer {
-                radius: shape::SMALL.into(),
-                color: theme.accent,
-            },
-            activate,
-        )
-    } else {
-        content
+            activate: Box::new(activate),
+        }),
     }
 }
 
@@ -529,7 +541,7 @@ pub fn popout(
         Motion::open(PanelId::Tray);
     }
     let width = 320.0_f32.min((monitor.width as f32 - crate::RAIL_WIDTH).max(40.0));
-    let motion = rail_popout::sample(PanelId::Tray, width);
+    let motion = rail_popout::sample(PanelId::Tray);
     if !motion.is_open && motion.settled {
         clear_menu();
         return None;
@@ -553,16 +565,32 @@ pub fn popout(
     let extent = (panel_height * stretch + skew) * 0.5;
     let min_center = (frame + extent).min(screen_height * 0.5);
     let top = center_y.clamp(min_center, screen_height - min_center) - panel_height * 0.5;
+    let geometry = Geometry::new(motion, width, panel_height, top);
+    let pointer = MENU_POINTER.with_borrow(|pointer| {
+        let (_, point) = pointer
+            .as_ref()
+            .filter(|(owner, _)| owner == &menu.output)?;
+        geometry.content_point(*point, width)
+    });
     let incoming = incoming.view(
         width,
         panel_height,
         interactive,
         ScrollArea::offset(MENU_SCROLL),
+        pointer,
+        theme.accent,
     );
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
     if let Some((previous, fade)) = previous {
         request_frame();
-        let outgoing = menu_content(&previous, theme, false).view(width, panel_height, false, 0.0);
+        let outgoing = menu_content(&previous, theme, false).view(
+            width,
+            panel_height,
+            false,
+            0.0,
+            None,
+            theme.accent,
+        );
         layers.push(Box::new(outgoing.opacity(1.0 - fade)));
         layers.push(Box::new(incoming.opacity(fade)));
     } else {
@@ -575,7 +603,6 @@ pub fn popout(
         .child(amane::Stack::new(layers).width(Parent).height(Parent));
     let output = menu.output;
     let address = menu.item.address;
-    let geometry = Geometry::new(motion, width, panel_height, top);
     let viewport = geometry.viewport(panel);
     let widget = if interactive {
         viewport.on_hover(move |inside| {
@@ -600,10 +627,10 @@ fn clear_menu() {
 
 fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuContent {
     let key = |id| format!("tray-{}-{}-{id}", menu.item.address.key(), menu.generation);
-    let mut rows: Vec<Box<dyn Widget>> = Vec::new();
+    let mut rows = Vec::new();
     let generation = menu.generation;
     if !menu.page.is_empty() {
-        rows.push(Box::new(action_row(
+        rows.push(action_row(
             theme,
             "Voltar".into(),
             None,
@@ -611,12 +638,12 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
             true,
             interactive,
             move || page(generation, None),
-        )));
+        ));
     }
     for entry in menu.entries.as_deref().unwrap_or_default() {
         if entry.separator {
-            rows.push(Box::new(
-                Rectangle::new()
+            rows.push(MenuRow {
+                content: Rectangle::new()
                     .width(Parent)
                     .height(space::XS)
                     .align_child(Center, Center)
@@ -626,7 +653,9 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
                             .height(1.0)
                             .fill(theme.divider),
                     ),
-            ));
+                height: space::XS,
+                action: None,
+            });
             continue;
         }
         let id = entry.id;
@@ -643,7 +672,7 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
                 }
             })
         };
-        rows.push(Box::new(action_row(
+        rows.push(action_row(
             theme,
             entry.label.clone(),
             glyph,
@@ -661,13 +690,13 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
                     close(generation);
                 }
             },
-        )));
+        ));
     }
     if menu.entries.as_deref().unwrap_or_default().is_empty() {
         let item = menu.item.clone();
         if item.menu.is_none() {
             let y = menu.anchor as i32;
-            rows.push(Box::new(action_row(
+            rows.push(action_row(
                 theme,
                 if item.menu_only {
                     "Abrir menu"
@@ -686,14 +715,14 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
                     send(Job::Activate(item.clone(), y));
                     close(generation);
                 },
-            )));
+            ));
         } else {
             let label = if menu.entries.is_none() {
                 "Carregando…"
             } else {
                 "Nenhuma ação disponível"
             };
-            rows.push(Box::new(action_row(
+            rows.push(action_row(
                 theme,
                 label.into(),
                 None,
@@ -701,28 +730,33 @@ fn menu_content(menu: &OpenMenu, theme: ThemeColors, interactive: bool) -> MenuC
                 false,
                 interactive,
                 || {},
-            )));
+            ));
         }
     }
     MenuContent::new(rows)
 }
 
+struct MenuAction {
+    key: String,
+    activate: Box<dyn Fn()>,
+}
+
+struct MenuRow {
+    content: Rectangle,
+    height: f32,
+    action: Option<MenuAction>,
+}
+
 struct MenuContent {
-    rows: Vec<Box<dyn Widget>>,
+    rows: Vec<MenuRow>,
     rows_height: f32,
 }
 
 impl MenuContent {
     const EDGE_PADDING: f32 = space::LG;
 
-    fn new(rows: Vec<Box<dyn Widget>>) -> Self {
-        let rows_height = rows
-            .iter()
-            .filter_map(|row| match row.height() {
-                amane::Size::Fixed(height) => Some(height),
-                amane::Size::Parent => None,
-            })
-            .sum();
+    fn new(rows: Vec<MenuRow>) -> Self {
+        let rows_height = rows.iter().map(|row| row.height).sum();
         Self { rows, rows_height }
     }
 
@@ -735,11 +769,43 @@ impl MenuContent {
             .min((height - 2.0 * Self::EDGE_PADDING).max(0.0))
     }
 
-    fn view(self, width: f32, height: f32, interactive: bool, scroll_offset: f32) -> Rectangle {
+    fn view(
+        self,
+        width: f32,
+        height: f32,
+        interactive: bool,
+        scroll_offset: f32,
+        pointer: Option<Point>,
+        accent: Color,
+    ) -> Rectangle {
         let viewport = self.viewport_height(height);
-        let rows = Column::new(self.rows)
-            .width(Parent)
-            .height(self.rows_height);
+        let offset = scroll_offset.clamp(0.0, self.rows_height - viewport);
+        let hovered = self.hovered_row(width, viewport, offset, pointer);
+        let rows = self
+            .rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let content = if let Some(action) = row.action {
+                    interaction::action_with_hover(
+                        row.content,
+                        row.height,
+                        row.height - 2.0 * space::XS,
+                        action.key,
+                        interaction::StateLayer {
+                            radius: shape::SMALL.into(),
+                            color: accent,
+                        },
+                        Some(index) == hovered,
+                        action.activate,
+                    )
+                } else {
+                    row.content
+                };
+                Box::new(content) as Box<dyn Widget>
+            })
+            .collect();
+        let rows = Column::new(rows).width(Parent).height(self.rows_height);
         let panel = Rectangle::new()
             .width(width)
             .height(height)
@@ -756,7 +822,6 @@ impl MenuContent {
                     .height(viewport),
             )
         } else {
-            let offset = scroll_offset.clamp(0.0, self.rows_height - viewport);
             panel.child(
                 Rectangle::new()
                     .width(Parent)
@@ -771,6 +836,27 @@ impl MenuContent {
                     ),
             )
         }
+    }
+
+    fn hovered_row(
+        &self,
+        width: f32,
+        viewport: f32,
+        offset: f32,
+        pointer: Option<Point>,
+    ) -> Option<usize> {
+        let point = pointer?;
+        let y = point.y - Self::EDGE_PADDING;
+        if !(space::SM..width - space::SM).contains(&point.x) || !(0.0..viewport).contains(&y) {
+            return None;
+        }
+        let mut top = 0.0;
+        self.rows.iter().position(|row| {
+            let bottom = top + row.height;
+            let hit = row.action.is_some() && (top..bottom).contains(&(y + offset));
+            top = bottom;
+            hit
+        })
     }
 }
 
@@ -857,11 +943,12 @@ fn tray_height_tracks_available_space_between_row_boundaries() {
 #[cfg(test)]
 #[test]
 fn tray_includes_the_last_action_when_the_full_menu_fits() {
-    let row = |height| Box::new(Rectangle::new().width(Parent).height(height)) as Box<dyn Widget>;
     let rows = (0..10)
         .flat_map(|index| {
-            let separator = (index == 3 || index == 8).then(|| row(space::XS));
-            separator.into_iter().chain([row(MENU_ACTION_HEIGHT)])
+            let separator = (index == 3 || index == 8).then(|| test_menu_row(space::XS, false));
+            separator
+                .into_iter()
+                .chain([test_menu_row(MENU_ACTION_HEIGHT, true)])
         })
         .collect();
     let menu = MenuContent::new(rows);
@@ -874,6 +961,36 @@ fn tray_includes_the_last_action_when_the_full_menu_fits() {
         rows_height - MENU_ACTION_HEIGHT
     );
     assert_eq!(menu.rows.len(), 12);
+}
+
+#[cfg(test)]
+fn test_menu_row(height: f32, enabled: bool) -> MenuRow {
+    MenuRow {
+        content: Rectangle::new().width(Parent).height(height),
+        height,
+        action: enabled.then(|| MenuAction {
+            key: String::new(),
+            activate: Box::new(|| {}),
+        }),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tray_hover_respects_padding_separators_and_scroll() {
+    let menu = MenuContent::new(vec![
+        test_menu_row(28.0, true),
+        test_menu_row(4.0, false),
+        test_menu_row(28.0, true),
+    ]);
+    let hit = |x, y, offset| menu.hovered_row(320.0, 28.0, offset, Some(Point { x, y }));
+    let top = MenuContent::EDGE_PADDING;
+    assert_eq!(hit(50.0, top - 1.0, 0.0), None);
+    assert_eq!(hit(space::SM - 1.0, top + 2.0, 0.0), None);
+    assert_eq!(hit(50.0, top + 2.0, 0.0), Some(0));
+    assert_eq!(hit(50.0, top + 28.0, 0.0), None);
+    assert_eq!(hit(50.0, top + 2.0, 28.0), None);
+    assert_eq!(hit(50.0, top + 2.0, 32.0), Some(2));
 }
 
 thread_local! {

@@ -3,12 +3,13 @@ mod search;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::Instant;
 
 use amane::{
-    Animation, Blend, Center, Color, Column, DesktopApp, Easing, Image, Key, Parent, Pointer,
-    Rectangle, Row, ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
+    Animation, Blend, Center, Color, Column, DesktopApp, Easing, Image, Key, Padding, Parent,
+    Pointer, Rectangle, Row, ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
 };
 
 use crate::material::{
@@ -19,7 +20,6 @@ use crate::motion::{Motion, PanelId, PanelMotionSample, Spring, SpringConfig};
 use crate::theme::{SurfaceLayer, ThemeColors};
 
 pub const PANEL_WIDTH: f32 = 640.0;
-const PANEL_HEIGHT: f32 = 516.0;
 // The Launcher touches the inner edge of the bottom frame so the shared SDF
 // joins it to the rail through the continuous bottom perimeter.
 pub const PANEL_BOTTOM_GAP: f32 = crate::BORDER_SIZE;
@@ -30,11 +30,13 @@ const PANEL_PADDING: f32 = material_space::XL;
 const CONTENT_GAP: f32 = material_space::MD;
 const RESULTS_TOP: f32 = PANEL_PADDING + SEARCH_HEIGHT + CONTENT_GAP;
 const PANEL_CHROME_HEIGHT: f32 = PANEL_PADDING * 2.0 + SEARCH_HEIGHT + CONTENT_GAP;
-const LIST_HEIGHT: f32 = PANEL_HEIGHT - PANEL_CHROME_HEIGHT;
-const ROW_HEIGHT: f32 = 64.0;
+const VISIBLE_RESULTS: usize = 7;
+const ROW_HEIGHT: f32 = 56.0;
 const ICON_SIZE: f32 = material::component::ICON_BUTTON;
 const ROW_GAP: f32 = material_space::XS;
 const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
+const LIST_HEIGHT: f32 = VISIBLE_RESULTS as f32 * ROW_PITCH - ROW_GAP;
+const PANEL_HEIGHT: f32 = PANEL_CHROME_HEIGHT + LIST_HEIGHT;
 const RESULT_RADIUS: f32 = material_shape::LARGE;
 const FILTER_SHRINK: SpringConfig = SpringConfig {
     stiffness: 248.0,
@@ -141,7 +143,7 @@ fn the_opening_launcher_prepares_results_one_row_ahead_of_the_screen() {
     assert_eq!(rows_to_build(RESULTS_TOP - 1.0), 1);
     assert_eq!(rows_to_build(RESULTS_TOP + 1.0), 2);
     assert_eq!(rows_to_build(RESULTS_TOP + ROW_PITCH + 1.0), 3);
-    assert_eq!(rows_to_build(PANEL_HEIGHT), 6);
+    assert_eq!(rows_to_build(PANEL_HEIGHT), 7);
 }
 
 #[cfg(test)]
@@ -177,11 +179,11 @@ fn launcher_hover_is_confined_to_the_visible_results() {
 #[cfg(test)]
 #[test]
 fn the_launcher_indicator_stays_at_the_bottom_while_rows_scroll() {
-    let viewport = list_height(7);
+    let viewport = list_height(8);
     let bottom = viewport - ROW_HEIGHT;
-    assert_eq!(selection_offset(5.0 * ROW_PITCH, 0.0, viewport), 0.0);
+    assert_eq!(selection_offset(6.0 * ROW_PITCH, 0.0, viewport), 0.0);
 
-    let next = 6.0 * ROW_PITCH;
+    let next = 7.0 * ROW_PITCH;
     let offset = selection_offset(next, 0.0, viewport);
     assert!(offset > 0.0);
     assert_eq!(next - offset, bottom);
@@ -293,7 +295,7 @@ pub struct LauncherState;
 
 impl LauncherState {
     pub fn open() {
-        if !Self::is_open() {
+        if Motion::is_fully_closed(PanelId::Launcher) {
             TextInput::set_text(SEARCH_ID, "");
             *LauncherUiState::write() = LauncherUiState::default();
             ScrollArea::set_offset(SCROLL_ID, 0.0);
@@ -333,7 +335,7 @@ impl LauncherState {
 
     /// The launcher travels upward from the bottom-center anchor.
     pub fn sample(travel_y: f32) -> PanelMotionSample {
-        Motion::sample_bounded(PanelId::Launcher, (0.0, travel_y), travel_y.abs())
+        Motion::sample(PanelId::Launcher, (0.0, travel_y))
     }
 
     fn query_and_selected() -> (String, usize) {
@@ -447,7 +449,7 @@ impl LauncherState {
             return;
         };
 
-        app.launch();
+        launch_app(&app);
         Self::close();
     }
 
@@ -761,10 +763,28 @@ fn launcher_icon(app: &DesktopApp) -> Option<PathBuf> {
     }))
 }
 
+fn launch_app(app: &DesktopApp) {
+    if !app.requires_terminal() {
+        app.launch();
+        return;
+    }
+
+    // Run the parsed desktop command with the same shell semantics as Amane.
+    match Command::new("kitty").args(["sh", "-c", app.exec()]).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(error) => eprintln!(
+            "V-Shell: não foi possível abrir {} no Kitty: {error}",
+            app.name()
+        ),
+    }
+}
+
 fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle {
     let name = app.name().to_owned();
     let description = app.description().map(str::to_owned);
-    let launch_app = app.clone();
+    let app_to_launch = app.clone();
 
     let icon = Rectangle::new()
         .width(ICON_SIZE)
@@ -810,7 +830,12 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
     let content = Rectangle::new()
         .width(Parent)
         .height(Parent)
-        .padding(material_space::SM)
+        .padding(Padding {
+            top: material_space::XS,
+            bottom: material_space::XS,
+            left: material_space::SM,
+            right: material_space::SM,
+        })
         .align_child(Start, Center)
         .child(
             Row::new(vec![Box::new(icon), Box::new(text)])
@@ -828,7 +853,7 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
         .child(content);
     if interactive {
         row.cursor(Pointer).on_click(move |_| {
-            launch_app.launch();
+            launch_app(&app_to_launch);
             LauncherState::close();
         })
     } else {

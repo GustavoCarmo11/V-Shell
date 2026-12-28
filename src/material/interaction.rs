@@ -167,18 +167,29 @@ pub fn action(
     layer: StateLayer,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
-    action_with_layer_height(content, height, height, key, layer, on_click)
+    action_view(content, height, height, key, layer, false, None, on_click)
 }
 
-pub fn action_with_layer_height(
+/// Use the caller's hit test when the row moves independently of the pointer.
+pub fn action_with_hover(
     content: Rectangle,
     height: f32,
     layer_height: f32,
     key: String,
     layer: StateLayer,
+    hovered: bool,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
-    action_view(content, height, layer_height, key, layer, false, on_click)
+    action_view(
+        content,
+        height,
+        layer_height,
+        key,
+        layer,
+        false,
+        Some(hovered),
+        on_click,
+    )
 }
 
 pub fn expressive_action(
@@ -188,7 +199,7 @@ pub fn expressive_action(
     layer: StateLayer,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
-    action_view(content, height, height, key, layer, true, on_click)
+    action_view(content, height, height, key, layer, true, None, on_click)
 }
 
 fn action_view(
@@ -198,8 +209,12 @@ fn action_view(
     key: String,
     layer: StateLayer,
     expressive: bool,
+    hovered: Option<bool>,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
+    if let Some(hovered) = hovered {
+        hover(&key, hovered);
+    }
     let opacity = opacity(&key);
     let scale = if expressive { press_scale(&key) } else { 1.0 };
     let hover_key = key.clone();
@@ -221,13 +236,17 @@ fn action_view(
         .width(Parent)
         .height(height)
         .cursor(Pointer)
-        .on_hover(move |inside| hover(&hover_key, inside))
         .on_click(move |button| {
             if button == Button::Left {
                 press(&key, expressive);
                 on_click();
             }
         });
+    let action = if hovered.is_none() {
+        action.on_hover(move |inside| hover(&hover_key, inside))
+    } else {
+        action
+    };
     if expressive {
         action.child(
             Rectangle::new()

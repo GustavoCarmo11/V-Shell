@@ -78,15 +78,48 @@ bool panelVisible(float signal) {
     return signal < 0.0 || signal > 0.001;
 }
 
-void main() {
-    vec2 p = uv * size;
+const float shadowRadius = 15.0;
+
+// A smooth union can extend its operands by at most one quarter of
+// its radius. Leave room for all seven unions and the contour shadow.
+// The bounds are uniform across the draw, including during a reversal.
+bool clearDesktop(vec2 p, vec2 innerMin, vec2 innerMax) {
+    float seam = max(max(values[3].z, values[6].z), max(values[9].z, values[13].w));
+    float margin = shadowRadius + 2.0 * seam + max(values[0].z, values[0].w);
+    if (panelVisible(values[3].y)) {
+        vec4 rect = values[2];
+        innerMin.y = max(innerMin.y, rect.y + 0.5 * (rect.w + dot(abs(values[4].zw), rect.zw)));
+    }
+    if (panelVisible(values[6].y)) {
+        vec4 rect = values[5];
+        innerMax.y = min(innerMax.y, rect.y + 0.5 * (rect.w - dot(abs(values[7].zw), rect.zw)));
+    }
+    if (panelVisible(values[9].y)) {
+        vec4 rect = values[8];
+        innerMin.x = max(innerMin.x, rect.x + 0.5 * (rect.z + dot(abs(values[10].xy), rect.zw)));
+    }
+    if (panelVisible(values[9].w)) {
+        vec4 rect = values[14];
+        innerMin.x = max(innerMin.x, rect.x + 0.5 * (rect.z + dot(abs(values[15].xy), rect.zw)));
+    }
+    if (panelVisible(values[13].x)) {
+        innerMax.x = min(innerMax.x, values[11].x + 0.5 * values[11].z * (1.0 - values[13].z));
+    }
+    if (panelVisible(values[13].y)) {
+        innerMax.x = min(innerMax.x, values[12].x);
+    }
+    innerMin.y = max(innerMin.y, values[0].y + values[6].w);
+    return all(greaterThan(p, innerMin + vec2(margin))) &&
+           all(lessThan(p, innerMax - vec2(margin)));
+}
+
+float shellDistance(vec2 p) {
 
     float railWidth = values[0].x;
     float frameThickness = values[0].y;
     float innerLeftRadius = values[0].z;
     float innerRightRadius = values[0].w;
 
-    vec4 surface = values[1];
     vec4 panel = values[2];
     float panelRadius = values[3].x;
     float progress = values[3].y;
@@ -96,6 +129,9 @@ void main() {
     // clips the outside, so all four screen corners remain fully covered.
     vec2 innerMin = vec2(railWidth, frameThickness);
     vec2 innerMax = size - vec2(frameThickness);
+    if (clearDesktop(p, innerMin, innerMax)) {
+        return shadowRadius;
+    }
     vec2 innerSize = max(innerMax - innerMin, vec2(1.0));
     vec2 innerCenter = innerMin + innerSize * 0.5;
 
@@ -275,6 +311,14 @@ void main() {
         shapeDistance = smoothMin(shapeDistance, notificationDistance, values[13].w);
     }
 
+    return min(shapeDistance, shadowRadius);
+}
+
+void main() {
+    // Evaluate derivatives outside the fast path so adjacent fragments
+    // always participate, including the ones in the transparent interior.
+    float shapeDistance = shellDistance(uv * size);
+    vec4 surface = values[1];
     // Estimate coverage across a full framebuffer pixel, centered on the
     // contour so shallow slopes receive fractional coverage on both sides.
     float pixelWidth = max(fwidth(shapeDistance), 0.0001);
@@ -282,7 +326,6 @@ void main() {
     float shadowAlpha = 0.0;
     if (surface.a > 0.0) {
         // Approximate the edge profile of Caelestia's MultiEffect at blurMax 15.
-        const float shadowRadius = 15.0;
         const float shadowHalfOpacityDistance = 2.0;
         const float shadowOpacity = 0.24;
         float shadowDistance = max(shapeDistance, 0.0);

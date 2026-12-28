@@ -34,8 +34,8 @@ const SLIDER_WIDTH: f32 = POPOUT_WIDTH - 2.0 * material_space::LG;
 const SLIDER_TRAVEL: f32 = SLIDER_WIDTH - component::SLIDER_HANDLE_WIDTH;
 const VOLUME_CONTROL: &str = "output-volume";
 const VOLUME_SLIDER_SPRING: SpringConfig = SpringConfig {
-    stiffness: 250.0,
-    damping: 32.0,
+    stiffness: 280.0,
+    damping: 34.0,
     rest_delta: 0.0015,
     rest_speed: 0.035,
     max_duration: material::motion::EFFECTS_SLOW,
@@ -241,6 +241,7 @@ fn flip_control_value(key: &'static str, actual: f32) -> bool {
 
 pub fn status_trigger(section: StatusSection, widget: Rectangle) -> Rectangle {
     widget.on_move(move |_| {
+        crate::tray::clear_pointer();
         if !crate::right_panels::power_is_open() {
             let entered = HOVERED_TRIGGER.replace(Some(section)) != Some(section);
             if Motion::is_open(PanelId::QuickSettings) && active_section() == section {
@@ -293,7 +294,7 @@ pub fn status_popout(
     height: f32,
     bottom_frame: f32,
 ) -> StatusPopout {
-    let motion = rail_popout::sample(PanelId::QuickSettings, POPOUT_WIDTH);
+    let motion = rail_popout::sample(PanelId::QuickSettings);
     if motion.settled && !motion.is_open {
         return StatusPopout {
             widget: Rectangle::new().width(width).height(height),
@@ -673,13 +674,13 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
         ),
     };
     children.push(Box::new(
-        label(availability, color, material::type_size::BODY_SMALL).elide(),
+        label(availability, color, type_size::BODY_MEDIUM).elide(),
     ));
     if network.access_points().is_empty() && wifi_enabled {
         children.push(Box::new(label(
             "Nenhuma rede encontrada. Atualize a busca.",
             theme.muted,
-            13.0,
+            type_size::BODY_MEDIUM,
         )));
     }
     for point in network.access_points().iter().take(8) {
@@ -726,7 +727,7 @@ fn wifi_content(theme: ThemeColors, network: &Network, active: bool) -> Rectangl
     {
         let password_input = TextInput::new(WIFI_PASSWORD_ID)
             .width(Parent)
-            .size(type_size::BODY_MEDIUM + type_size::POPOUT_INCREMENT)
+            .size(type_size::BODY_LARGE + type_size::POPOUT_INCREMENT)
             .color(theme.text)
             .placeholder("Digite a senha e pressione Enter")
             .password()
@@ -801,7 +802,7 @@ fn bluetooth_content(theme: ThemeColors, bluetooth: &Bluetooth) -> Rectangle {
     children.push(Box::new(label(
         availability,
         theme.muted,
-        material::type_size::BODY_SMALL,
+        type_size::BODY_MEDIUM,
     )));
     for device in devices
         .iter()
@@ -1117,7 +1118,7 @@ fn wifi_network_row(
         )));
     }
     row.push(Box::new(
-        label(ssid, foreground, type_size::BODY_MEDIUM).elide(),
+        label(ssid, foreground, type_size::BODY_LARGE).elide(),
     ));
     row.push(connection_indicator(
         feedback,
@@ -1172,11 +1173,11 @@ fn device_row(
                             label(
                                 title,
                                 Color::blend(theme.text, theme.accent, progress),
-                                type_size::BODY_MEDIUM,
+                                type_size::BODY_LARGE,
                             )
                             .elide(),
                         ),
-                        Box::new(label(detail, theme.muted, type_size::LABEL_SMALL)),
+                        Box::new(label(detail, theme.muted, type_size::LABEL_MEDIUM)),
                     ])
                     .width(Parent)
                     .height(Parent)
@@ -1328,7 +1329,7 @@ fn toggle_row(
         .align_child(amane::Start, Center)
         .child(
             amane::Row::new(vec![
-                Box::new(label(title, theme.text, type_size::BODY_MEDIUM)),
+                Box::new(label(title, theme.text, type_size::BODY_LARGE)),
                 Box::new(track),
             ])
             .width(Parent)

@@ -44,7 +44,7 @@ impl State {
         }
         self.open = open;
         let (duration, easing, target) = if open {
-            (motion::EFFECTS_FAST, Easing::Out, 1.0)
+            (motion::EFFECTS_SHORT, Easing::Out, 1.0)
         } else {
             (motion::SPATIAL_DEFAULT, Easing::InOut, 0.0)
         };
@@ -270,7 +270,11 @@ fn notification_content(
         .radius(shape::MEDIUM)
         .align_child(Center, Center);
     let image = match &toast.image {
-        Some(path) => image.fill(Image::contain(path)),
+        Some(path) => image.fill(crate::image_preview::thumbnail(
+            Image::contain(path),
+            IMAGE_SIZE,
+            IMAGE_SIZE,
+        )),
         None => image.fill(theme.secondary_container).child(material::icon(
             icon::NOTIFICATIONS,
             component::ICON,
