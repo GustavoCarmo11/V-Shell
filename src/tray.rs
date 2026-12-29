@@ -786,11 +786,12 @@ impl MenuContent {
             .into_iter()
             .enumerate()
             .map(|(index, row)| {
+                let hover_height = row.hover_height();
                 let content = if let Some(action) = row.action {
                     interaction::action_with_hover(
                         row.content,
                         row.height,
-                        row.height - 2.0 * space::XS,
+                        hover_height,
                         action.key,
                         interaction::StateLayer {
                             radius: shape::SMALL.into(),
@@ -853,10 +854,17 @@ impl MenuContent {
         let mut top = 0.0;
         self.rows.iter().position(|row| {
             let bottom = top + row.height;
-            let hit = row.action.is_some() && (top..bottom).contains(&(y + offset));
+            let inset = (row.height - row.hover_height()) * 0.5;
+            let hit = row.action.is_some() && (top + inset..bottom - inset).contains(&(y + offset));
             top = bottom;
             hit
         })
+    }
+}
+
+impl MenuRow {
+    fn hover_height(&self) -> f32 {
+        (self.height - 2.0 * space::XS).max(0.0)
     }
 }
 
@@ -987,10 +995,12 @@ fn tray_hover_respects_padding_separators_and_scroll() {
     let top = MenuContent::EDGE_PADDING;
     assert_eq!(hit(50.0, top - 1.0, 0.0), None);
     assert_eq!(hit(space::SM - 1.0, top + 2.0, 0.0), None);
-    assert_eq!(hit(50.0, top + 2.0, 0.0), Some(0));
+    assert_eq!(hit(50.0, top + 2.0, 0.0), None);
+    assert_eq!(hit(50.0, top + 8.0, 0.0), Some(0));
+    assert_eq!(hit(50.0, top + 26.0, 0.0), None);
     assert_eq!(hit(50.0, top + 28.0, 0.0), None);
     assert_eq!(hit(50.0, top + 2.0, 28.0), None);
-    assert_eq!(hit(50.0, top + 2.0, 32.0), Some(2));
+    assert_eq!(hit(50.0, top + 8.0, 32.0), Some(2));
 }
 
 thread_local! {

@@ -495,10 +495,23 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
     }
     let battery_detail = if battery.charging {
         "Carregando".to_owned()
+    } else if !battery.plugged_in {
+        battery.remaining_minutes.map_or_else(
+            || "Autonomia indisponível".to_owned(),
+            |minutes| {
+                let hours = minutes / 60;
+                let remaining = if hours > 0 {
+                    format!("{hours} h {} min", minutes % 60)
+                } else {
+                    format!("{minutes} min")
+                };
+                format!("Autonomia estimada · {remaining}")
+            },
+        )
     } else if battery.full || battery.percent == 100 {
         "Carga completa!".to_owned()
     } else {
-        "Em uso".to_owned()
+        "Conectado à energia".to_owned()
     };
     let mut children: Vec<Box<dyn Widget>> = vec![Box::new(label(
         format!("Restante: {}%", battery.percent),
@@ -928,7 +941,7 @@ fn audio_device_row(
     title: &str,
     selected: bool,
     theme: ThemeColors,
-    on_select: impl Fn() + 'static,
+    on_select: impl Fn() + Clone + 'static,
 ) -> Rectangle {
     let selection = interaction::selection(&key, selected);
     // A stroked border breaks the GPU batch for every row under nonuniform
@@ -963,6 +976,17 @@ fn audio_device_row(
     ])
     .width(component::RADIO_DIAMETER)
     .height(component::RADIO_DIAMETER);
+    let radio = control_action(
+        Rectangle::new()
+            .width(component::ICON)
+            .height(component::ICON)
+            .align_child(Center, Center)
+            .child(radio),
+        component::ICON,
+        key,
+        theme,
+        on_select.clone(),
+    );
     let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
@@ -985,13 +1009,7 @@ fn audio_device_row(
             .align(Center)
             .justify(amane::Start),
         );
-    interaction::action(
-        row,
-        material::component::LIST_ITEM_COMPACT,
-        key,
-        row_layer(theme),
-        on_select,
-    )
+    clickable_row(row, on_select)
 }
 
 fn volume_slider(actual: f32, progress: f32, theme: ThemeColors) -> Rectangle {
@@ -1035,6 +1053,9 @@ fn volume_slider(actual: f32, progress: f32, theme: ThemeColors) -> Rectangle {
             SLIDER_WIDTH - outer,
             (component::SLIDER_CONTROL_HEIGHT - component::SLIDER_STOP_SIZE) * 0.5,
         );
+    let handle_hit_width = component::ICON;
+    let handle_hit_left = (handle_left + (component::SLIDER_HANDLE_WIDTH - handle_hit_width) * 0.5)
+        .clamp(0.0, SLIDER_WIDTH - handle_hit_width);
     let handle = Rectangle::new()
         .width(component::SLIDER_HANDLE_WIDTH)
         .height(component::SLIDER_MEDIUM_HANDLE_HEIGHT)
@@ -1044,7 +1065,13 @@ fn volume_slider(actual: f32, progress: f32, theme: ThemeColors) -> Rectangle {
             theme.on_accent,
             interaction::opacity(VOLUME_CONTROL),
         ))
-        .translate(handle_left, handle_y);
+        .translate(handle_left - handle_hit_left, 0.0);
+    let handle = Rectangle::new()
+        .width(handle_hit_width)
+        .height(component::SLIDER_MEDIUM_HANDLE_HEIGHT)
+        .translate(handle_hit_left, handle_y)
+        .on_hover(|inside| interaction::hover(VOLUME_CONTROL, inside))
+        .child(handle);
 
     let set = move |value: u8| {
         let target = f32::from(value) / 100.0;
@@ -1067,7 +1094,6 @@ fn volume_slider(actual: f32, progress: f32, theme: ThemeColors) -> Rectangle {
             .height(Parent),
         )
         .cursor(amane::Pointer)
-        .on_hover(|inside| interaction::hover(VOLUME_CONTROL, inside))
         .on_drag(move |point| {
             let fraction = (point.x - component::SLIDER_HANDLE_WIDTH * 0.5) / SLIDER_TRAVEL;
             set((fraction.clamp(0.0, 1.0) * 100.0).round() as u8);
@@ -1089,7 +1115,7 @@ fn wifi_network_row(
     connected: bool,
     feedback: Feedback,
     theme: ThemeColors,
-    on_select: impl Fn() + 'static,
+    on_select: impl Fn() + Clone + 'static,
 ) -> Rectangle {
     let key = format!("wifi:{ssid}");
     let progress = interaction::selection(&key, connected);
@@ -1113,13 +1139,20 @@ fn wifi_network_row(
     row.push(Box::new(
         label(ssid, foreground, type_size::BODY_LARGE).elide(),
     ));
-    row.push(connection_indicator(
+    let indicator = connection_indicator(
         feedback,
         material::icon::LINK,
         material::icon::CHECK,
         progress,
         theme,
-    ));
+    );
+    row.push(Box::new(control_action(
+        indicator,
+        component::ICON,
+        key,
+        theme,
+        on_select.clone(),
+    )));
 
     let row = Rectangle::new()
         .width(Parent)
@@ -1133,13 +1166,7 @@ fn wifi_network_row(
                 .align(Center)
                 .justify(amane::SpaceBetween),
         );
-    interaction::action(
-        row,
-        material::component::LIST_ITEM_COMPACT,
-        key,
-        row_layer(theme),
-        on_select,
-    )
+    clickable_row(row, on_select)
 }
 
 fn bluetooth_device_row(
@@ -1172,11 +1199,14 @@ fn bluetooth_device_row(
                 theme.muted
             };
             amane::Row::new(vec![
-                Box::new(material::icon(
-                    material::vertical_battery_level_icon(percent),
-                    component::ICON_COMPACT,
-                    color,
-                )),
+                Box::new(
+                    material::icon(
+                        material::vertical_battery_level_icon(percent),
+                        component::ICON_COMPACT,
+                        color,
+                    )
+                    .tight(),
+                ),
                 Box::new(label(format!("{percent}%"), color, type_size::LABEL_LARGE)),
             ])
             .gap(material_space::XS)
@@ -1197,6 +1227,15 @@ fn bluetooth_device_row(
     if let Some(battery) = battery {
         title_row.push(Box::new(battery));
     }
+    let connect = move || connections::toggle_bluetooth(&path);
+    let indicator = connection_indicator(
+        feedback,
+        material::icon::ADD,
+        material::icon::LINK,
+        progress,
+        theme,
+    );
+    let button = control_action(indicator, component::ICON, key, theme, connect.clone());
     let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
@@ -1226,13 +1265,7 @@ fn bluetooth_device_row(
                     .align(amane::Start)
                     .justify(Center),
                 ),
-                connection_indicator(
-                    feedback,
-                    material::icon::ADD,
-                    material::icon::LINK,
-                    progress,
-                    theme,
-                ),
+                Box::new(button),
             ])
             .width(Parent)
             .height(Parent)
@@ -1240,20 +1273,37 @@ fn bluetooth_device_row(
             .align(Center)
             .justify(amane::SpaceBetween),
         );
-    interaction::action(
-        row,
-        material::component::LIST_ITEM_COMPACT,
-        key,
-        row_layer(theme),
-        move || connections::toggle_bluetooth(&path),
-    )
+    clickable_row(row, connect)
 }
 
-fn row_layer(theme: ThemeColors) -> StateLayer {
-    StateLayer {
-        color: theme.text,
-        radius: material_shape::SMALL.into(),
-    }
+fn clickable_row(row: Rectangle, activate: impl Fn() + 'static) -> Rectangle {
+    row.on_click(move |button| {
+        if button == amane::Button::Left {
+            activate();
+        }
+    })
+}
+
+fn control_action(
+    content: Rectangle,
+    height: f32,
+    key: String,
+    theme: ThemeColors,
+    activate: impl Fn() + 'static,
+) -> Rectangle {
+    Rectangle::new()
+        .width(content.width())
+        .height(height)
+        .child(interaction::action(
+            content,
+            height,
+            key,
+            StateLayer {
+                color: theme.text,
+                radius: material_shape::FULL.into(),
+            },
+            activate,
+        ))
 }
 
 fn connection_indicator(
@@ -1262,13 +1312,13 @@ fn connection_indicator(
     on: &'static str,
     progress: f32,
     theme: ThemeColors,
-) -> Box<dyn Widget> {
+) -> Rectangle {
     let size = component::ICON;
     let slot = Rectangle::new()
         .width(size)
         .height(size)
         .align_child(Center, Center);
-    Box::new(match feedback {
+    match feedback {
         Feedback::Connecting | Feedback::Disconnecting => slot.child(
             crate::material_shapes::compact_loading_indicator(theme.accent),
         ),
@@ -1278,7 +1328,7 @@ fn connection_indicator(
             theme.error,
         )),
         Feedback::Idle => slot.child(selection_icons(off, on, progress, theme)),
-    })
+    }
 }
 
 fn selection_icons(
@@ -1309,7 +1359,7 @@ fn toggle_row(
     title: &str,
     enabled: bool,
     theme: ThemeColors,
-    on_toggle: impl Fn(bool) + 'static,
+    on_toggle: impl Fn(bool) + Clone + 'static,
 ) -> Rectangle {
     let actual = if enabled { 1.0 } else { 0.0 };
     let progress = control_motion_value(key, actual).clamp(0.0, 1.0);
@@ -1363,6 +1413,8 @@ fn toggle_row(
         .width(Parent)
         .height(Parent),
     );
+    let toggle = move || on_toggle(flip_control_value(key, actual));
+    let track = control_action(track, height, key.to_owned(), theme, toggle.clone());
     let row = Rectangle::new()
         .width(Parent)
         .height(material::component::BUTTON_HEIGHT)
@@ -1378,15 +1430,7 @@ fn toggle_row(
             .align(Center)
             .justify(amane::SpaceBetween),
         );
-    interaction::action(
-        row,
-        material::component::BUTTON_HEIGHT,
-        key.to_owned(),
-        row_layer(theme),
-        move || {
-            on_toggle(flip_control_value(key, actual));
-        },
-    )
+    clickable_row(row, toggle)
 }
 
 fn card_content(children: Vec<Box<dyn Widget>>, _theme: ThemeColors) -> Rectangle {
