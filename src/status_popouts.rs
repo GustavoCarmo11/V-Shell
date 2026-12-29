@@ -97,6 +97,10 @@ pub fn active_section() -> StatusSection {
         .current
 }
 
+pub fn preload_audio_devices() {
+    drop(AudioDevices::read());
+}
+
 pub fn clear_wifi_focus() {
     TextInput::clear_focus(WIFI_PASSWORD_ID);
 }
@@ -306,17 +310,7 @@ pub fn status_popout(
     let bluetooth = Bluetooth::read();
     let battery = RailBattery::snapshot();
     let audio = Audio::read();
-    let audio_visible = {
-        let state = selection()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        [state.current, state.previous].contains(&StatusSection::Audio)
-    };
-    let audio_devices = if audio_visible {
-        AudioDevices::read().clone()
-    } else {
-        AudioDevices::default()
-    };
+    let audio_devices = AudioDevices::read();
 
     let (current, previous, fade, panel_height) = {
         let mut state = selection()
@@ -499,10 +493,9 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
             theme,
         );
     }
-    let battery_state = amane::Battery::read();
     let battery_detail = if battery.charging {
         "Carregando".to_owned()
-    } else if battery_state.full() || battery.percent == 100 {
+    } else if battery.full || battery.percent == 100 {
         "Carga completa!".to_owned()
     } else {
         "Em uso".to_owned()
@@ -938,27 +931,38 @@ fn audio_device_row(
     on_select: impl Fn() + 'static,
 ) -> Rectangle {
     let selection = interaction::selection(&key, selected);
-    let ring = Rectangle::new()
-        .width(component::RADIO_DIAMETER)
-        .height(component::RADIO_DIAMETER)
-        .radius(material_shape::FULL)
-        .border(
-            component::RADIO_OUTLINE,
-            Color::blend(theme.muted, theme.accent, selection),
-        )
-        .align_child(Center, Center);
-    let radio = if selected {
-        ring.child(
+    // A stroked border breaks the GPU batch for every row under nonuniform
+    // wobble. The Material glyph and filled dot both use the quad renderer.
+    let ring = material::icon(
+        material::icon::RADIO_UNCHECKED,
+        component::ICON,
+        Color::blend(theme.muted, theme.accent, selection),
+    );
+    let mark_size = component::RADIO_MARK_DIAMETER * selection;
+    let radio = Stack::new(vec![
+        Box::new(
             Rectangle::new()
-                .width(component::RADIO_MARK_DIAMETER)
-                .height(component::RADIO_MARK_DIAMETER)
-                .radius(material_shape::FULL)
-                .fill(theme.accent)
-                .opacity(selection),
-        )
-    } else {
-        ring
-    };
+                .width(Parent)
+                .height(Parent)
+                .align_child(Center, Center)
+                .child(ring),
+        ),
+        Box::new(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .align_child(Center, Center)
+                .child(
+                    Rectangle::new()
+                        .width(mark_size)
+                        .height(mark_size)
+                        .radius(material_shape::FULL)
+                        .fill(theme.accent),
+                ),
+        ),
+    ])
+    .width(component::RADIO_DIAMETER)
+    .height(component::RADIO_DIAMETER);
     let row = Rectangle::new()
         .width(Parent)
         .height(material::component::LIST_ITEM_COMPACT)
@@ -1169,11 +1173,11 @@ fn bluetooth_device_row(
             };
             amane::Row::new(vec![
                 Box::new(material::icon(
-                    material::battery_level_icon(percent),
+                    material::vertical_battery_level_icon(percent),
                     component::ICON_COMPACT,
                     color,
                 )),
-                Box::new(label(format!("{percent}%"), color, type_size::LABEL_MEDIUM)),
+                Box::new(label(format!("{percent}%"), color, type_size::LABEL_LARGE)),
             ])
             .gap(material_space::XS)
             .align(Center)

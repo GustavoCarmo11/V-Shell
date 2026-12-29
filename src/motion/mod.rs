@@ -123,9 +123,10 @@ impl PanelId {
         // A wider rail and taller panels can penetrate further during a return.
         // Tune their contact depth separately from the stretch of the widget.
         let (stretch, contact) = match self {
-            Self::Launcher => (0.68, 1.45),
-            Self::Dashboard => (0.49, 0.44),
-            Self::QuickSettings | Self::Tray => (0.75, 0.35),
+            Self::Launcher => (0.68, 1.12),
+            Self::Dashboard => (0.49, 0.58),
+            Self::QuickSettings => (0.75, 0.35),
+            Self::Tray => (0.75, 0.29),
             Self::PowerMenu => (0.45, 0.33),
             Self::Media => (1.0, 1.0),
         };

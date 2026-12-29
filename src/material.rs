@@ -39,6 +39,13 @@ pub mod icon {
     pub const MEMORY: &str = "\u{e322}";
     pub const NETWORK: &str = "\u{e640}";
     pub const STORAGE: &str = "\u{e1db}";
+    pub const BATTERY_ALERT: &str = "\u{e19c}";
+    pub const BATTERY_1_BAR: &str = "\u{ebd9}";
+    pub const BATTERY_2_BAR: &str = "\u{ebe0}";
+    pub const BATTERY_3_BAR: &str = "\u{ebdd}";
+    pub const BATTERY_4_BAR: &str = "\u{ebe2}";
+    pub const BATTERY_5_BAR: &str = "\u{ebd4}";
+    pub const BATTERY_6_BAR: &str = "\u{ebd2}";
     pub const BATTERY_FULL: &str = "\u{e1a4}";
     pub const DARK_MODE: &str = "\u{e518}";
     pub const BRIGHTNESS_MEDIUM: &str = "\u{e1ae}";
@@ -218,5 +225,18 @@ pub fn battery_level_icon(percent: u8) -> &'static str {
         56..=70 => icon::BATTERY_FRAME_5,
         71..=94 => icon::BATTERY_FRAME_6,
         _ => icon::BATTERY_VERTICAL_FULL,
+    }
+}
+
+pub fn vertical_battery_level_icon(percent: u8) -> &'static str {
+    match percent {
+        0..=10 => icon::BATTERY_ALERT,
+        11..=25 => icon::BATTERY_1_BAR,
+        26..=40 => icon::BATTERY_2_BAR,
+        41..=55 => icon::BATTERY_3_BAR,
+        56..=70 => icon::BATTERY_4_BAR,
+        71..=85 => icon::BATTERY_5_BAR,
+        86..=99 => icon::BATTERY_6_BAR,
+        _ => icon::BATTERY_FULL,
     }
 }

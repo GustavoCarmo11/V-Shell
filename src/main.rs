@@ -115,6 +115,8 @@ fn main() {
     // Start Amane's desktop-entry scan before the Launcher is first opened.
     // Apps::listen scans XDG application and icon directories asynchronously.
     let _ = Apps::read().list().len();
+    let _ = RailBattery::snapshot();
+    status_popouts::preload_audio_devices();
     let _ = amane::Notifications::read().running();
     let _ = amane::Media::read().players().len();
     Theme::read().export_scheme();

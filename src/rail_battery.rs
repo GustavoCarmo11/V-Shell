@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 use amane::Service;
@@ -11,44 +12,39 @@ pub struct RailBattery {
     pub present: bool,
     pub percent: u8,
     pub charging: bool,
+    pub full: bool,
     pub plugged_in: bool,
 }
 
 impl RailBattery {
     pub fn snapshot() -> Self {
-        BatteryMonitor::read().battery
+        *Self::read()
     }
 }
 
-#[derive(Default)]
-struct BatteryMonitor {
-    path: Option<PathBuf>,
-    battery: RailBattery,
-}
-
-impl Service for BatteryMonitor {
+impl Service for RailBattery {
     fn new() -> Self {
-        let path = find_battery();
-        let battery = read_battery(path.as_deref());
-        Self { path, battery }
+        Self::default()
     }
 
     fn interval() -> Duration {
         Duration::from_secs(1)
     }
 
-    fn update(&mut self) -> bool {
-        if self.path.as_ref().is_none_or(|path| !path.exists()) {
-            self.path = find_battery();
+    fn listen() {
+        // ACPI can take several frames to refresh sysfs. The default Service
+        // loop holds the write lock during update(), blocking every rail read.
+        let mut path: Option<PathBuf> = None;
+        loop {
+            if path.as_ref().is_none_or(|path| !path.exists()) {
+                path = find_battery();
+            }
+            let next = read_battery(path.as_deref());
+            if Self::snapshot() != next {
+                *Self::write() = next;
+            }
+            thread::sleep(Self::interval());
         }
-
-        let next = read_battery(self.path.as_deref());
-        if self.battery == next {
-            return false;
-        }
-
-        self.battery = next;
-        true
     }
 }
 
@@ -74,6 +70,7 @@ fn read_battery(path: Option<&Path>) -> RailBattery {
         present: true,
         percent: read(path, "capacity").parse::<u8>().unwrap_or(0).min(100),
         charging: status == "Charging",
+        full: matches!(status.as_str(), "Full" | "Not charging"),
         plugged_in,
     }
 }

@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use amane::{
-    Battery, Canvas, Center, Color, Column, Cpu, Memory, Network, Parent, Path as ShapePath,
-    Rectangle, Row, Service, Shape, Stack, Start, Text, Widget,
+    Canvas, Center, Color, Column, Cpu, Memory, Network, Parent, Path as ShapePath, Rectangle, Row,
+    Service, Shape, Stack, Start, Text, Widget,
 };
 use serde_json::Value;
 
@@ -18,6 +18,7 @@ use crate::material::{
     self, icon as material_icon, interaction, shape as material_shape, space as material_space,
 };
 use crate::material_shapes::{ExpressiveShape, ShapeMorph};
+use crate::rail_battery::RailBattery;
 use crate::theme::{SurfaceLayer, ThemeColors};
 
 const MAIN_WIDTH: f32 = 628.0;
@@ -187,20 +188,12 @@ pub(super) fn view(
         .align(Start)
         .justify(Start);
 
-    let battery = {
-        let battery = Battery::read();
-        (
-            battery.present(),
-            battery.percent(),
-            battery.charging(),
-            battery.full(),
-        )
-    };
+    let battery = RailBattery::snapshot();
     let battery_card = battery_tank_card(
-        battery.0,
-        battery.1 as f32,
-        battery.2,
-        battery.3,
+        battery.present,
+        battery.percent as f32,
+        battery.charging,
+        battery.full,
         theme,
         scale,
     );

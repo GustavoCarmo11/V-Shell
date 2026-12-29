@@ -33,7 +33,7 @@ impl Direction {
     }
 }
 
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Default, Eq, PartialEq)]
 pub(super) struct AudioDevices {
     pub(super) outputs: Vec<AudioDevice>,
     pub(super) inputs: Vec<AudioDevice>,
@@ -47,8 +47,14 @@ impl Service for AudioDevices {
     }
 
     fn listen() {
+        // Populate the initial list before the first opening sets the panel height.
+        let mut first = true;
         loop {
-            if active_section() == StatusSection::Audio && Motion::is_open(PanelId::QuickSettings) {
+            if first
+                || (active_section() == StatusSection::Audio
+                    && Motion::is_open(PanelId::QuickSettings))
+            {
+                first = false;
                 {
                     let _request = AUDIO_REQUEST
                         .lock()
