@@ -28,8 +28,8 @@ pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(140);
 
 const CONTACT_DEPTH_GAIN: f32 = 1.25;
 const CONTACT_PRESSURE_GAIN: f32 = 1.12;
-const STATUS_POPOUT_PRESSURE_GAIN: f32 = 0.66;
-const TRAY_PRESSURE_GAIN: f32 = 0.55;
+const STATUS_POPOUT_PRESSURE_GAIN: f32 = 0.55;
+const TRAY_PRESSURE_GAIN: f32 = 0.39;
 
 /// Vertical screen bounds in a panel's layout coordinates.
 pub(crate) fn panel_screen_rows(
