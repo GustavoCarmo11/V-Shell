@@ -72,6 +72,7 @@ class Integrations(unittest.TestCase):
                    HYPRLAND_INSTANCE_SIGNATURE="test", DBUS_SESSION_BUS_ADDRESS="test")
         with patch.dict(os.environ, env), patch("shutil.which", return_value="test"), \
                 patch("subprocess.run") as commands:
+            commands.return_value.stdout = "'Papirus'\n"
             for mode in ("light", "dark", "light"):
                 commands.reset_mock()
                 colours["primary"] = "#abcdef" if mode == "light" else "#123456"
@@ -107,13 +108,18 @@ class Integrations(unittest.TestCase):
                 self.assertNotIn("QT_QPA_PLATFORMTHEME", str(calls))
                 self.assertFalse(any("gtk-theme" in args for args in calls))
 
-    def test_papirus_overlay_switches_folder_presets_and_preserves_manual_themes(self):
+    def test_papirus_variant_inherits_the_original_and_switches_folder_presets(self):
         system_icons = self.home / "system-data/icons"
         data = self.home / "data"
         relative = Path("48x48/places")
         for theme in ("Papirus", "Papirus-Light", "Papirus-Dark"):
-            places = system_icons / theme / relative
+            parent = system_icons / theme
+            places = parent / relative
             places.mkdir(parents=True)
+            (parent / "index.theme").write_text(
+                f"[Icon Theme]\nName={theme}\nInherits=hicolor\nDirectories=48x48/places\n"
+                "\n[48x48/places]\nSize=48\nContext=Places\n"
+            )
             for colour in ("pink", "cyan"):
                 for name in (f"folder-{colour}.svg", f"user-{colour}-desktop.svg"):
                     (places / name).write_text("<svg/>")
@@ -122,15 +128,55 @@ class Integrations(unittest.TestCase):
         manual.mkdir(parents=True)
         (manual / "index.theme").write_text("custom")
 
-        link = data / "icons/Papirus-Light" / relative / "folder.svg"
+        variant = data / "icons/V-Shell-Papirus-Light"
+        link = variant / relative / "folder.svg"
         for accent, colour in (("#ffb5d0", "pink"), ("#a4cce4", "cyan")):
-            scheme["sync_papirus_folders"](data, [system_icons], accent)
+            self.assertEqual(scheme["sync_papirus_folders"](
+                data, [system_icons], "Papirus-Light", accent), variant.name)
             self.assertEqual(link.readlink().name, f"folder-{colour}.svg")
             self.assertEqual(link.with_name("user-desktop.svg").readlink().name,
                              f"user-{colour}-desktop.svg")
         self.assertEqual((system_icons / "Papirus-Light" / relative / "folder.svg").readlink(),
                          Path("folder-cyan.svg"))
+        self.assertIn("\nInherits=Papirus-Light\n", (variant / "index.theme").read_text())
+        self.assertFalse((data / "icons/Papirus-Light").exists())
         self.assertEqual(list(manual.iterdir()), [manual / "index.theme"])
+
+    def test_legacy_cleanup_retires_generated_links_and_preserves_user_assets(self):
+        data = self.home / "data"
+        theme = data / "icons/Papirus-Light"
+        source = self.home / "system-data/icons/Papirus-Light"
+        relative = Path("48x48/places")
+        places = theme / relative
+        places.mkdir(parents=True)
+        (theme / ".v-shell-folders").write_text(f"{source}\npink\n")
+        (places / "folder.svg").symlink_to(source / relative / "folder-pink.svg")
+        (places / "user-desktop.svg").symlink_to(source / relative / "user-cyan-desktop.svg")
+        (places / "custom.svg").write_text("<svg/>")
+        (places / "folder-private.svg").symlink_to("/my/icons/private.svg")
+
+        scheme["retire_legacy_papirus_overlays"](data)
+        self.assertEqual({path.name for path in places.iterdir()},
+                         {"custom.svg", "folder-private.svg"})
+        self.assertFalse((theme / ".v-shell-folders").exists())
+
+    def test_release_respects_caelestia_theme_changes(self):
+        env = {"DBUS_SESSION_BUS_ADDRESS": "test"}
+        with patch.dict(os.environ, env), patch("shutil.which", return_value="gsettings"), \
+                patch("subprocess.run") as commands:
+            commands.return_value.stdout = "'V-Shell-Papirus-Light'\n"
+            self.assertTrue(scheme["release_icon_theme"](self.home / "data"))
+            commands.assert_called_with(
+                ("gsettings", "set", *scheme["ICON_SETTINGS"], "Papirus-Light"),
+                check=True, timeout=3,
+            )
+            commands.reset_mock()
+            commands.return_value.stdout = "'Papirus-Dark'\n"
+            self.assertTrue(scheme["release_icon_theme"](self.home / "data"))
+            commands.assert_called_once_with(
+                ("gsettings", "get", *scheme["ICON_SETTINGS"]),
+                capture_output=True, text=True, check=True, timeout=3,
+            )
 
 
 if __name__ == "__main__":

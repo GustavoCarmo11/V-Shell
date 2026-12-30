@@ -124,8 +124,9 @@ e seleções dos temas compatíveis, incluindo adw-gtk3 e libadwaita. O tema
 escolhido, as demais regras CSS e a configuração do Qt são preservados.
 Reabra aplicativos que ainda estiverem usando o CSS anterior.
 Com o Papirus instalado, as pastas do Thunar acompanham o acento pela
-variante mais próxima do tema de ícones. Os atalhos para essas variantes
-ficam em `${XDG_DATA_HOME:-$HOME/.local/share}/icons`.
+variante mais próxima da paleta do V-Shell. O tema de ícones derivado fica em
+`${XDG_DATA_HOME:-$HOME/.local/share}/icons` e usa um nome próprio. O monitor
+restaura o Papirus original ao sair se a variante do V-Shell ainda estiver ativa.
 
 ### Foto de perfil
 

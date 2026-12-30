@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use amane::{
-    Animation, Button, Center, Color, Column, Easing, Key, Padding, Parent, Pointer, Rectangle,
-    Row, Service, SpaceBetween, Stack, Text, Widget,
+    Button, Center, Color, Column, Key, Padding, Parent, Pointer, Rectangle, Row, Service,
+    SpaceBetween, Stack, Text, Widget,
 };
 
 use crate::material::{
     self, component, icon as material_icon, shape as material_shape, space as material_space,
     type_size as material_type,
 };
+use crate::motion::{Spring, SpringConfig};
 use crate::theme::{ThemeColors, ThemeMode};
 use crate::wallpaper::{PreviewStatus, WallpaperService};
 
@@ -19,7 +20,20 @@ const SIDE_CARD_HEIGHT: f32 = 228.0;
 const SELECTED_CARD_WIDTH: f32 = 480.0;
 const SELECTED_CARD_HEIGHT: f32 = 368.0;
 const CARD_GAP: f32 = material_space::MD;
-const CAROUSEL_SLIDE_DURATION: Duration = Duration::from_millis(400);
+// Critically damped travel and a slightly slower zoom. Keep velocity on repeat.
+const fn carousel_spring(rate: f32) -> SpringConfig {
+    SpringConfig {
+        stiffness: rate * rate,
+        damping: 2.0 * rate,
+        mass: 1.0,
+        rest_delta: 0.0005,
+        rest_speed: 0.01,
+        max_duration: Duration::from_millis(850),
+    }
+}
+
+const TRAVEL: SpringConfig = carousel_spring(18.0);
+const ZOOM: SpringConfig = carousel_spring(15.0);
 const CONTENT_WIDTH: f32 =
     SELECTED_CARD_WIDTH + 2.0 * (SIDE_CARD_WIDTH + CARD_GAP + material_space::LG);
 const CAPTION_HEIGHT: f32 = 20.0;
@@ -34,8 +48,69 @@ struct WallpaperPickerState {
 }
 
 struct Slide {
-    target: i32,
-    position: Animation<f32>,
+    position: Spring,
+    // Only cards still changing size need a spring. Unselected cards stay small
+    // even when fast navigation carries them through the center.
+    zoom: Vec<(i32, Spring)>,
+}
+
+struct CardPose {
+    slot: i32,
+    distance: f32,
+    prominence: f32,
+    focused: bool,
+}
+
+impl Slide {
+    fn new(origin: i32) -> Self {
+        Self {
+            position: Spring::new(origin as f32, TRAVEL),
+            zoom: vec![(origin, Spring::new(1.0, ZOOM))],
+        }
+    }
+
+    fn select(&mut self, slot: i32, now: Instant) {
+        self.position.retarget_at(now, slot as f32, TRAVEL);
+        self.zoom
+            .retain(|(_, zoom)| zoom.target() > 0.0 || !zoom.sample_at(now).settled);
+        if !self.zoom.iter().any(|(id, _)| *id == slot) {
+            self.zoom.push((slot, Spring::new(0.0, ZOOM)));
+        }
+        for (id, zoom) in &mut self.zoom {
+            zoom.retarget_at(now, if *id == slot { 1.0 } else { 0.0 }, ZOOM);
+        }
+    }
+
+    fn poses(slide: Option<&Self>, index: usize, now: Instant) -> [CardPose; 4] {
+        let sample = |spring: &Spring| {
+            let value = spring.sample_at(now);
+            if !value.settled {
+                amane::request_frame();
+            }
+            value.position
+        };
+        let position = slide.map_or(index as f32, |s| sample(&s.position));
+        let target = slide.map_or(index as i32, |s| s.position.target() as i32);
+        std::array::from_fn(|offset| {
+            let slot = position.floor() as i32 - 1 + offset as i32;
+            let distance = slot as f32 - position;
+            let prominence = match slide {
+                Some(s) => s
+                    .zoom
+                    .iter()
+                    .find(|(id, _)| *id == slot)
+                    .map_or(0.0, |(_, zoom)| sample(zoom).clamp(0.0, 1.0)),
+                None if slot == target => 1.0,
+                None => 0.0,
+            };
+            CardPose {
+                slot,
+                distance,
+                prominence,
+                focused: slot == target && distance.abs() <= 0.5,
+            }
+        })
+    }
 }
 
 impl Service for WallpaperPickerState {
@@ -50,6 +125,7 @@ pub(super) fn enter(refresh: bool) {
         WallpaperService::refresh();
     }
     *WallpaperPickerState::write() = WallpaperPickerState::default();
+    WallpaperService::preview_initial_video();
 }
 
 pub(super) fn content_size() -> (f32, f32) {
@@ -71,14 +147,8 @@ fn choose_slot(files: &[PathBuf], origin: usize, slot: i32) {
     let index = slot.rem_euclid(files.len() as i32) as usize;
     if index != origin {
         let mut state = WallpaperPickerState::write();
-        let slide = state.slide.get_or_insert_with(|| Slide {
-            target: origin as i32,
-            position: Animation::new(origin as f32)
-                .duration(CAROUSEL_SLIDE_DURATION)
-                .easing(Easing::InOut),
-        });
-        slide.target = slot;
-        slide.position.to(slot as f32);
+        let slide = state.slide.get_or_insert_with(|| Slide::new(origin as i32));
+        slide.select(slot, Instant::now());
         state.selected = Some(files[index].clone());
     }
     WallpaperService::request_preview(&files[index]);
@@ -95,7 +165,7 @@ pub(super) fn handle_key(key: Key) {
             let slot = WallpaperPickerState::read()
                 .slide
                 .as_ref()
-                .map_or(index as i32, |slide| slide.target);
+                .map_or(index as i32, |slide| slide.position.target() as i32);
             let next = if files.len() == 2 {
                 1 - index as i32
             } else {
@@ -111,15 +181,16 @@ pub(super) fn handle_key(key: Key) {
 pub(super) fn view(theme: ThemeColors, active: bool) -> Rectangle {
     let files = WallpaperService::wallpapers();
     let index = selected_index(&files);
-    let position = WallpaperPickerState::read()
-        .slide
-        .as_ref()
-        .map_or(index as f32, |slide| slide.position.value());
+    let poses = Slide::poses(
+        WallpaperPickerState::read().slide.as_ref(),
+        index,
+        Instant::now(),
+    );
     let header = picker_header(theme, active);
     let gallery = if files.is_empty() {
         empty_view(theme)
     } else {
-        carousel(&files, position, active, theme.mode)
+        carousel(&files, poses, active, theme.mode)
     };
     Rectangle::new()
         .width(CONTENT_WIDTH)
@@ -171,7 +242,7 @@ fn picker_header(theme: ThemeColors, active: bool) -> Rectangle {
         )
 }
 
-fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> Rectangle {
+fn carousel(files: &[PathBuf], poses: [CardPose; 4], active: bool, mode: ThemeMode) -> Rectangle {
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
     let pitch = (SIDE_CARD_WIDTH + SELECTED_CARD_WIDTH) / 2.0 + CARD_GAP;
     let directory = WallpaperService::directory();
@@ -179,13 +250,17 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         ThemeMode::Light => Color::BLACK,
         ThemeMode::Dark => Color::WHITE,
     };
-    for slot in (position.floor() as i32 - 1)..=(position.ceil() as i32 + 1) {
+    let playing = active && super::wallpaper_picker_active();
+    for CardPose {
+        slot,
+        distance,
+        prominence,
+        focused,
+    } in poses
+    {
         if files.len() <= 2 && !(0..files.len() as i32).contains(&slot) {
             continue;
         }
-        let distance = slot as f32 - position;
-        let proximity = (1.0 - distance.abs()).clamp(0.0, 1.0);
-        let prominence = focus_scale(proximity);
         let opacity = (2.0 - distance.abs()).clamp(0.0, 1.0);
         if opacity == 0.0 {
             continue;
@@ -203,7 +278,12 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         };
         let tile_height = height + material_space::XS + CAPTION_HEIGHT;
         // Hold the decode size fixed while only the displayed bounds change.
-        let preview = WallpaperService::thumbnail(&path, SELECTED_CARD_WIDTH, SELECTED_CARD_HEIGHT);
+        let preview = WallpaperService::thumbnail(
+            &path,
+            SELECTED_CARD_WIDTH,
+            SELECTED_CARD_HEIGHT,
+            playing && focused,
+        );
         let card = Rectangle::new()
             .width(width)
             .height(height)
@@ -269,12 +349,6 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         .child(Stack::new(cards).width(Parent).height(Parent))
 }
 
-fn focus_scale(proximity: f32) -> f32 {
-    // Ease both the speed and acceleration of resizing at the side and center.
-    let t = proximity.clamp(0.0, 1.0);
-    t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
-}
-
 fn wallpaper_path_label(path: &Path, directory: &Path) -> String {
     path.strip_prefix(directory)
         .unwrap_or(path)
@@ -316,16 +390,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn focus_scale_eases_into_the_center_without_overshoot() {
-        let mut previous = focus_scale(0.0);
-        assert_eq!(previous, 0.0);
-        for step in 1..=100 {
-            let next = focus_scale(step as f32 / 100.0);
-            assert!((previous..=1.0).contains(&next));
-            previous = next;
+    fn zoom_and_travel_settle_without_overshoot_or_overlap() {
+        let mut slide = Slide::new(0);
+        let now = Instant::now();
+        slide.select(1, now);
+        let mut last = 0.0;
+        for ms in (0..=900).step_by(5) {
+            let poses = Slide::poses(Some(&slide), 1, now + Duration::from_millis(ms));
+            let incoming = poses.iter().find(|p| p.slot == 1).unwrap();
+            assert!((last..=1.0).contains(&incoming.prominence));
+            assert!((0.0..=1.0).contains(&incoming.distance));
+            assert!(poses.iter().filter(|p| p.focused).count() <= 1);
+            assert!(poses.iter().map(|p| p.prominence).sum::<f32>() <= 1.001);
+            last = incoming.prominence;
         }
-        assert_eq!(previous, 1.0);
-        assert!(1.0 - focus_scale(0.99) < 0.00002);
+        assert_eq!(last, 1.0);
+    }
+
+    #[test]
+    fn rapid_navigation_preserves_card_sizes_and_only_plays_the_target() {
+        let mut slide = Slide::new(0);
+        let start = Instant::now();
+        slide.select(-1, start);
+        let now = start + Duration::from_millis(80);
+        let before = Slide::poses(Some(&slide), 2, now);
+        slide.select(-2, now);
+        let after = Slide::poses(Some(&slide), 1, now);
+        for (a, b) in before.iter().zip(after.iter()) {
+            assert_eq!(a.slot, b.slot);
+            assert!((a.prominence - b.prominence).abs() < 0.0001);
+            assert!((a.distance - b.distance).abs() < 0.0001);
+            assert!(!b.focused);
+        }
+        let end = Slide::poses(Some(&slide), 1, now + Duration::from_secs(1));
+        assert_eq!(end.iter().find(|p| p.focused).unwrap().slot, -2);
     }
 
     #[test]

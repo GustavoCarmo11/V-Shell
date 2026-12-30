@@ -221,13 +221,26 @@ pub(super) fn select(path: Option<&Path>) {
     let _ = playback_worker().try_send(());
 }
 
+impl Playback {
+    fn live_frame(&self, path: &Path) -> Option<Image> {
+        self.frame
+            .as_ref()
+            .filter(|_| self.path.as_deref() == Some(path))
+            .cloned()
+    }
+}
+
+pub(super) fn live_frame(path: &Path) -> Option<Image> {
+    Playback::read().live_frame(path)
+}
+
 pub(super) fn frame(path: &Path) -> Option<Image> {
     if !supported(path) {
         return None;
     }
     let state = Playback::read();
-    if state.path.as_deref() == Some(path) && state.frame.is_some() {
-        return state.frame.clone();
+    if let Some(frame) = state.live_frame(path) {
+        return Some(frame);
     }
     state
         .previous
@@ -404,6 +417,24 @@ fn extract_thumbnail(path: &Path) -> Option<Image> {
     let frame = read_frame(&mut child.stdout.take()?, &mut Vec::new());
     let successful = child.wait().ok()?.success();
     if successful { frame.ok() } else { None }
+}
+
+#[cfg(test)]
+#[test]
+fn live_preview_never_reuses_the_previous_wallpaper() {
+    let current = Path::new("current.mp4");
+    let previous = Path::new("previous.mp4");
+    let frame = Image::cover_rgb(1, 1, &[12, 34, 56]).unwrap();
+    let mut playback = Playback {
+        path: Some(current.to_path_buf()),
+        previous: Some((previous.to_path_buf(), frame.clone())),
+        ..Default::default()
+    };
+    assert!(playback.live_frame(current).is_none());
+    assert!(playback.live_frame(previous).is_none());
+    playback.frame = Some(frame);
+    assert!(playback.live_frame(current).is_some());
+    assert!(playback.live_frame(previous).is_none());
 }
 
 #[cfg(test)]

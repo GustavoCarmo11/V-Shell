@@ -7,12 +7,16 @@ mkdir -p -- "$state"
 
 watch_pid=
 session_pid=
+owns_lock=
 cleanup() {
     if [[ -n "$watch_pid" ]]; then
         kill "$watch_pid" 2>/dev/null || true
     fi
     if [[ -n "$session_pid" ]]; then
         kill "$session_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$owns_lock" ]]; then
+        "$apply" --release-icon-theme || true
     fi
 }
 trap cleanup EXIT
@@ -31,6 +35,7 @@ if [[ "${1:-}" == --session ]]; then
 elif ! flock -n 9; then
     exit 0
 fi
+owns_lock=1
 
 # Subscribe before reading the initial scheme so an update cannot be missed.
 exec 8< <(LC_ALL=C exec inotifywait --monitor -e close_write -e moved_to \

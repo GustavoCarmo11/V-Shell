@@ -57,6 +57,9 @@ GTK_PALETTE_START = "/* V-Shell GTK palette start */\n"
 GTK_PALETTE_END = "/* V-Shell GTK palette end */\n"
 GTK_PALETTE_BLOCK = re.compile(re.escape(GTK_PALETTE_START) + ".*?" + re.escape(GTK_PALETTE_END),
                                re.DOTALL)
+PAPIRUS_THEMES = ("Papirus", "Papirus-Light", "Papirus-Dark")
+PAPIRUS_PREFIX = "V-Shell-"
+ICON_SETTINGS = ("org.gnome.desktop.interface", "icon-theme")
 
 # The existing Caelestia Thunar stylesheet uses literal colours. Override the
 # colour declarations after its import without replacing its layout or assets.
@@ -233,54 +236,120 @@ def papirus_folder_colour(hex_colour):
     return "grey"
 
 
-def sync_papirus_folders(data_home, source_dirs, accent):
-    colour = papirus_folder_colour(accent)
-    for theme in ("Papirus", "Papirus-Light", "Papirus-Dark"):
-        source = next(
-            (directory / theme for directory in source_dirs
-             if (directory / theme / "48x48/places" / f"folder-{colour}.svg").is_file()),
-            None,
-        )
-        if source is None:
+def retire_legacy_papirus_overlays(data_home):
+    for theme in PAPIRUS_THEMES:
+        legacy = data_home / "icons" / theme
+        marker = legacy / ".v-shell-folders"
+        if legacy.is_symlink() or not marker.is_file() or marker.is_symlink():
             continue
-        source = source.resolve()
-        overlay = data_home / "icons" / theme
-        marker = overlay / ".v-shell-folders"
-        if overlay.is_symlink() or (overlay.exists() and not marker.is_file()):
+        source = Path(marker.read_text().partition("\n")[0])
+        if not source.is_absolute() or source.name != theme:
             continue
-        state = f"{source}\n{colour}\n"
-        if marker.is_file() and marker.read_text() == state:
-            continue
-        if not overlay.exists():
-            overlay.mkdir(parents=True)
-            # Claim a newly created overlay so a later run can finish a partial update.
-            marker.touch()
-        # Keep the system index and other icons. Only overlay the folder
-        # aliases that papirus-folders would change in the installed theme.
-        with tempfile.TemporaryDirectory(dir=overlay) as staging:
-            staged_link = Path(staging) / "icon.svg"
-            for places in source.glob("*/places"):
-                dest = overlay / places.relative_to(source)
-                if dest.is_symlink() or dest.parent.is_symlink():
+        for places in legacy.glob("*/places"):
+            if places.is_symlink() or places.parent.is_symlink():
+                continue
+            for link in places.glob("*.svg"):
+                if not link.is_symlink():
                     continue
-                for family in ("folder", "user"):
-                    for asset in places.glob(f"{family}-{colour}*.svg"):
-                        suffix = asset.stem.removeprefix(f"{family}-{colour}")
-                        if (suffix and not suffix.startswith("-")) or asset.is_symlink():
+                asset = link.readlink()
+                if asset.parent != source / places.relative_to(legacy):
+                    continue
+                family, separator, variant = asset.stem.partition("-")
+                colour, _, suffix = variant.partition("-")
+                alias = f"{family}-{suffix}" if suffix else family
+                if (family in ("folder", "user") and separator and colour
+                        and asset.suffix == ".svg" and alias == link.stem):
+                    link.unlink()
+        marker.unlink()
+        os.utime(legacy, None)
+
+
+def sync_papirus_folders(data_home, source_dirs, theme, accent):
+    colour = papirus_folder_colour(accent)
+    source = next(
+        (directory / theme for directory in source_dirs
+         if (directory / theme / "index.theme").is_file()
+         and (directory / theme / "48x48/places" / f"folder-{colour}.svg").is_file()),
+        None,
+    )
+    if source is None:
+        return None
+    source = source.resolve()
+    name = PAPIRUS_PREFIX + theme
+    overlay = data_home / "icons" / name
+    marker = overlay / ".v-shell-folders"
+    if overlay.is_symlink() or (overlay.exists() and not marker.is_file()):
+        return None
+    state = f"{source}\n{colour}\n"
+    if not overlay.exists():
+        overlay.mkdir(parents=True)
+        marker.touch()
+    # Reuse Papirus's size definitions. All unmodified icons come from the
+    # original theme through inheritance, including Caelestia's system theme.
+    index = ini_settings((source / "index.theme").read_text(), "Icon Theme",
+                         {"Name": f"V-Shell {theme}", "Inherits": theme})
+    update_file(overlay / "index.theme", lambda _: index)
+    if marker.read_text() == state:
+        return name
+    with tempfile.TemporaryDirectory(dir=overlay) as staging:
+        staged_link = Path(staging) / "icon.svg"
+        for places in source.glob("*/places"):
+            dest = overlay / places.relative_to(source)
+            if dest.is_symlink() or dest.parent.is_symlink():
+                continue
+            for family in ("folder", "user"):
+                for asset in places.glob(f"{family}-{colour}*.svg"):
+                    suffix = asset.stem.removeprefix(f"{family}-{colour}")
+                    if (suffix and not suffix.startswith("-")) or asset.is_symlink():
+                        continue
+                    link = dest / (family + suffix + ".svg")
+                    if link.is_symlink():
+                        previous = link.readlink()
+                        if previous == asset or previous.parent != asset.parent:
                             continue
-                        link = dest / (family + suffix + ".svg")
-                        if link.is_symlink():
-                            previous = link.readlink()
-                            if previous == asset or previous.parent != asset.parent:
-                                continue
-                        elif link.exists():
-                            continue
-                        dest.mkdir(parents=True, exist_ok=True)
-                        staged_link.symlink_to(asset)
-                        staged_link.replace(link)
-        marker.write_text(state)
-        # GTK checks the theme directory's mtime for icon changes.
-        os.utime(overlay, None)
+                    elif link.exists():
+                        continue
+                    dest.mkdir(parents=True, exist_ok=True)
+                    staged_link.symlink_to(asset)
+                    staged_link.replace(link)
+    marker.write_text(state)
+    # GTK checks the theme directory's mtime for icon changes.
+    os.utime(overlay, None)
+    return name
+
+
+def icon_theme():
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") or not shutil.which("gsettings"):
+        return ""
+    try:
+        result = subprocess.run(("gsettings", "get", *ICON_SETTINGS),
+                                capture_output=True, text=True, check=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip().strip("'")
+
+
+def release_icon_theme(data_home):
+    retire_legacy_papirus_overlays(data_home)
+    active = icon_theme()
+    base = active.removeprefix(PAPIRUS_PREFIX)
+    if base != active and base in PAPIRUS_THEMES:
+        return run("gsettings", "set", *ICON_SETTINGS, base)
+    return True
+
+
+def apply_papirus(data_home, accent):
+    retire_legacy_papirus_overlays(data_home)
+    active = icon_theme()
+    base = active.removeprefix(PAPIRUS_PREFIX)
+    if base not in PAPIRUS_THEMES:
+        return True
+    data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    source_dirs = [Path(path) / "icons" for path in data_dirs.split(":") if path]
+    name = sync_papirus_folders(data_home, source_dirs, base, accent)
+    if name and name != active:
+        return run("gsettings", "set", *ICON_SETTINGS, name)
+    return True
 
 
 def kitty(contents, colours):
@@ -334,11 +403,7 @@ def apply():
     toolkit_mode(config, mode, cursor)
     apply_gtk(config, colours)
     data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
-    data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-    source_dirs = [Path(path) / "icons" for path in data_dirs.split(":") if path]
-    sync_papirus_folders(data_home, source_dirs, colours["primary"])
-
-    ok = True
+    ok = apply_papirus(data_home, colours["primary"])
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         primary = colours["primary"][1:]
         tertiary = colours["tertiary"][1:]
@@ -351,7 +416,7 @@ def apply():
             "inactive_border = 'rgba(00000000)' } }, decoration = { shadow = { "
             f"range = 10, render_power = 2, color = 'rgba({shadow})', color_inactive = 'rgba({shadow})' "
             "} } })",
-        )
+        ) and ok
         ok = run("hyprctl", "setcursor", cursor, "21") and ok
     if os.environ.get("DBUS_SESSION_BUS_ADDRESS") and shutil.which("gsettings"):
         ok = run("gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", cursor) and ok
@@ -363,6 +428,9 @@ def apply():
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--release-icon-theme"]:
+            data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+            sys.exit(0 if release_icon_theme(data_home) else 1)
         sys.exit(apply())
     except (OSError, KeyError, TypeError, ValueError) as error:
         sys.exit(f"V-Shell: não foi possível aplicar o esquema: {error}")

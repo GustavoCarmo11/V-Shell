@@ -1136,8 +1136,8 @@ fn wifi_network_row(
     let progress = interaction::selection(&key, connected);
     let foreground = Color::blend(theme.text, theme.accent, progress);
     let mut row: Vec<Box<dyn Widget>> = vec![Box::new(crate::material::icon(
-        material::icon::SIGNAL_WIFI,
-        20.0,
+        material::wifi_strength_icon(strength),
+        component::ICON_COMPACT,
         if strength >= 60 {
             theme.accent
         } else {

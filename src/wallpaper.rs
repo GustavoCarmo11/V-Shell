@@ -240,7 +240,7 @@ impl WallpaperService {
         video::select(None);
     }
 
-    pub fn thumbnail(path: &Path, width: f32, height: f32) -> Option<Image> {
+    pub fn thumbnail(path: &Path, width: f32, height: f32, play: bool) -> Option<Image> {
         // Preparing a desktop preview can add or prune optimized display files
         // during the carousel slide. Keep its thumbnail on the original source.
         if !video::supported(path) {
@@ -250,8 +250,15 @@ impl WallpaperService {
                 height,
             ));
         }
+        // Warm the poster even if the picker opens on an already playing video,
+        // so it can slide to the side without an empty frame.
         let source = Self::read().video_sources.get(path).cloned()?;
-        video::thumbnail(&source)
+        let poster = video::thumbnail(&source);
+        // Share the desktop's decoded bitmap only for the focused preview.
+        if play && let Some(frame) = video::live_frame(path) {
+            return Some(frame);
+        }
+        poster
     }
 
     fn display_path(&self, source: &Path) -> Option<PathBuf> {
@@ -286,6 +293,27 @@ impl WallpaperService {
 
     pub fn request_preview(path: &Path) {
         Self::write().prepare_preview(path, false);
+    }
+
+    pub fn preview_initial_video() {
+        let first_video = {
+            let state = Self::read();
+            if state
+                .current
+                .as_ref()
+                .is_some_and(|path| state.files.contains(path))
+            {
+                return;
+            }
+            state
+                .files
+                .first()
+                .filter(|path| video::supported(path))
+                .cloned()
+        };
+        if let Some(path) = first_video {
+            Self::request_preview(&path);
+        }
     }
 
     pub fn confirm(path: &Path) {

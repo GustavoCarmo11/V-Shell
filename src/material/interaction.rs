@@ -23,6 +23,7 @@ struct Interaction {
     press_springs: Option<PressSprings>,
     selected: Option<Animation<f32>>,
     selected_shape: Option<Animation<f32>>,
+    shape_spring: Option<Spring>,
     last_used: Instant,
 }
 
@@ -59,6 +60,7 @@ fn update<T>(key: &str, f: impl FnOnce(&mut Interaction) -> T) -> T {
         press_springs: None,
         selected: None,
         selected_shape: None,
+        shape_spring: None,
         last_used: Instant::now(),
     });
     state.last_used = Instant::now();
@@ -120,6 +122,21 @@ pub fn clear_hover() {
 
 pub fn expressive_press(key: &str) {
     press(key, true);
+}
+
+/// Spatial morphs can pass their target briefly, unlike the state-layer opacity.
+pub fn expressive_shape(key: &str, selected: bool) -> f32 {
+    update(key, |state| {
+        let target = if selected { 1.0 } else { 0.0 };
+        let spring = state.shape_spring.get_or_insert_with(|| {
+            let mut config = SpringConfig::expressive_default_spatial();
+            config.damping *= 0.65;
+            config.max_duration = motion::SPATIAL_DEFAULT * 2;
+            Spring::new(target, config)
+        });
+        spring.set_target(target);
+        spring_value(spring)
+    })
 }
 
 fn press(key: &str, expressive: bool) {

@@ -7,8 +7,8 @@ use crate::material;
 
 pub const ICON_SIZE: f32 = 18.0;
 const ICON_GAP: f32 = material::space::MD;
-const CLOCK_GAP: f32 = material::space::XL;
-const BOTTOM_CENTER: f32 = CLOCK_GAP + ICON_SIZE * 0.5;
+const ACTIONS_GAP: f32 = material::space::XL;
+const BOTTOM_CENTER: f32 = ACTIONS_GAP + ICON_SIZE * 0.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyLock {
@@ -18,7 +18,7 @@ pub enum KeyLock {
 
 pub struct LockIndicator {
     pub key: KeyLock,
-    pub center_above_clock: f32,
+    pub center_above_actions: f32,
     pub opacity: f32,
 }
 
@@ -56,7 +56,7 @@ impl RailLocks {
     pub fn layout(&self) -> ([LockIndicator; 2], f32) {
         let indicators = self.order.map(|key| LockIndicator {
             key,
-            center_above_clock: self.centers[key as usize].value(),
+            center_above_actions: self.centers[key as usize].value(),
             opacity: self.opacity[key as usize].value(),
         });
         (indicators, self.occupied_height.value())
@@ -85,8 +85,8 @@ impl RailLocks {
         }
         self.occupied_height.to(match count {
             0 => 0.0,
-            1 => CLOCK_GAP + ICON_SIZE,
-            _ => CLOCK_GAP + 2.0 * ICON_SIZE + ICON_GAP,
+            1 => ACTIONS_GAP + ICON_SIZE,
+            _ => ACTIONS_GAP + 2.0 * ICON_SIZE + ICON_GAP,
         });
         self.enabled = enabled;
         true
@@ -149,7 +149,7 @@ mod tests {
         locks.reconcile([true, false]);
         locks.reconcile([true, true]);
         let upper_center = BOTTOM_CENTER + ICON_SIZE + ICON_GAP;
-        let occupied_height = CLOCK_GAP + 2.0 * ICON_SIZE + ICON_GAP;
+        let occupied_height = ACTIONS_GAP + 2.0 * ICON_SIZE + ICON_GAP;
         let duration = Duration::from_secs(60);
         locks.centers[KeyLock::Caps as usize] = slide(upper_center).duration(duration);
         locks.occupied_height = slide(occupied_height).duration(duration);
@@ -158,7 +158,7 @@ mod tests {
         locks.reconcile([true, false]);
         let ([caps, _], height) = locks.layout();
         assert_eq!(caps.key, KeyLock::Caps);
-        assert!((caps.center_above_clock - upper_center).abs() < 1.0);
+        assert!((caps.center_above_actions - upper_center).abs() < 1.0);
         assert!((height - occupied_height).abs() < 1.0);
     }
 }

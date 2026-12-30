@@ -378,34 +378,14 @@ pub(super) fn view(
     .align(Center)
     .justify(amane::SpaceBetween);
 
-    let play_pause_icon = if playing {
-        material::icon::PLAY
-    } else {
-        material::icon::PAUSE
-    };
-    let controls = Row::new(vec![
-        Box::new(control_button(
-            material::icon::SKIP_PREVIOUS,
-            theme,
-            Control::Previous,
-            focus,
-            material::component::ICON_BUTTON,
-        )),
-        Box::new(control_button(
-            play_pause_icon,
-            theme,
-            Control::PlayPause,
-            focus,
-            48.0,
-        )),
-        Box::new(control_button(
-            material::icon::SKIP_NEXT,
-            theme,
-            Control::Next,
-            focus,
-            material::component::ICON_BUTTON,
-        )),
-    ])
+    let controls = Row::new(
+        [Control::Previous, Control::PlayPause, Control::Next]
+            .into_iter()
+            .map(|action| {
+                Box::new(control_button(theme, action, focus, playing)) as Box<dyn Widget>
+            })
+            .collect(),
+    )
     .width(inner_details_width)
     .height(48.0)
     .gap(material_space::LG)
@@ -673,13 +653,30 @@ fn seek_bar(
 }
 
 fn control_button(
-    icon: &'static str,
     theme: ThemeColors,
     action: Control,
     focus: Option<Control>,
-    size: f32,
+    playing: bool,
 ) -> Rectangle {
     let primary = action == Control::PlayPause;
+    let icon = match action {
+        Control::Previous => material::icon::SKIP_PREVIOUS,
+        Control::PlayPause if playing => material::icon::PLAY,
+        Control::PlayPause => material::icon::PAUSE,
+        Control::Next => material::icon::SKIP_NEXT,
+    };
+    let size = if primary {
+        48.0
+    } else {
+        material::component::ICON_BUTTON
+    };
+    let radius = if primary {
+        let progress = material::interaction::expressive_shape(action.key(), playing);
+        f32::blend(size * 0.5, material_shape::MEDIUM, progress)
+            .clamp(material_shape::SMALL, size * 0.5)
+    } else {
+        size * 0.5
+    };
     let (fill, ink) = if primary {
         (theme.accent, theme.on_accent)
     } else {
@@ -693,7 +690,7 @@ fn control_button(
     let mut button = Rectangle::new()
         .width(Parent)
         .height(size)
-        .radius(material_shape::FULL)
+        .radius(radius)
         .fill(fill)
         .align_child(Center, Center)
         .child(material_icon(icon, material::component::ICON, ink));
@@ -709,7 +706,7 @@ fn control_button(
             action.key().to_owned(),
             material::interaction::StateLayer {
                 color: ink,
-                radius: material_shape::FULL.into(),
+                radius: radius.into(),
             },
             move || action.activate(),
         ))

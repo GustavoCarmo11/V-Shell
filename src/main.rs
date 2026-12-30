@@ -1,4 +1,3 @@
-mod active_window;
 mod drawer;
 mod fullscreen;
 mod game_mode;
@@ -30,10 +29,9 @@ use std::sync::OnceLock;
 use amane::{
     App, Audio, Bluetooth, Center, Color, Column, End, Full, Horizontal, InputArea, Key, Keyboard,
     Layer, LayerWindow, Monitor, Network, Parent, Pointer, Rectangle, Service, SpaceBetween, Stack,
-    Start, Text, Vertical, Widget, Workspace, Workspaces, Zone,
+    Start, Text, Vertical, Weight, Widget, Workspace, Workspaces, Zone,
 };
 
-use active_window::ActiveWindow;
 use drawer::DrawerState;
 use launcher::{LauncherState, PANEL_BOTTOM_GAP, PANEL_WIDTH as LAUNCHER_WIDTH};
 use material::{shape as material_shape, space as material_space};
@@ -53,7 +51,6 @@ use wallpaper::WallpaperService;
 use workspace_motion::WorkspaceMotion;
 
 const RAIL_WIDTH: f32 = 64.0;
-const WINDOW_TITLE_MAX_CHARS: usize = 48;
 const UI_FONT: &str = material::FONT_BODY;
 const WORKSPACE_INDICATOR_SIZE: f32 = 44.0;
 const WORKSPACE_PILL_HEIGHT: f32 = 23.0;
@@ -63,10 +60,8 @@ const WORKSPACE_GAP: f32 = material_space::SM;
 // Extra vertical room belongs to the outer background only, not between icons.
 const WORKSPACE_GROUP_VERTICAL_PADDING: f32 = 16.0;
 const BOTTOM_ACTIONS_HEIGHT: f32 = 240.0;
-const BOTTOM_CLOCK_HEIGHT: f32 = 56.0;
-const BOTTOM_CLOCK_FONT_INCREMENT: f32 = 1.0;
-const BOTTOM_CLOCK_GAP: f32 = material_space::XL;
-const BOTTOM_SECTION_HEIGHT: f32 = BOTTOM_ACTIONS_HEIGHT + BOTTOM_CLOCK_HEIGHT + BOTTOM_CLOCK_GAP;
+const RAIL_CLOCK_HEIGHT: f32 = 108.0;
+const COMPACT_CLOCK_HEIGHT: f32 = 48.0;
 const BORDER_SIZE: f32 = 14.0;
 const BORDER_RADIUS: f32 = material_shape::PANEL;
 const INNER_LEFT_RADIUS: f32 = material_shape::PANEL;
@@ -108,9 +103,6 @@ fn main() {
         );
         std::process::exit(1);
     }
-
-    // Subscribe to Hyprland's active-window events before the first frame.
-    let _ = ActiveWindow::current();
 
     LauncherState::prepare();
     let _ = RailBattery::snapshot();
@@ -994,17 +986,21 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     let rail_content_height = (height - 2.0 * material_space::SM).max(0.0);
     let workspace_bottom = 10.0 + material_space::SM + workspace_group_height;
     let (locks, locks_height) = RailLocks::read().layout();
-    let clock_top = rail_content_height - BOTTOM_SECTION_HEIGHT;
-    let lower_group_top = clock_top - locks_height;
+    let actions_top = rail_content_height - BOTTOM_ACTIONS_HEIGHT;
+    let lower_group_top = actions_top - locks_height;
     let tray_height = tray::height(
         tray_items,
-        lower_group_top - workspace_bottom - 2.0 * material_space::LG - 48.0,
+        lower_group_top
+            - workspace_bottom
+            - 2.0 * material_space::MD
+            - material_space::LG
+            - COMPACT_CLOCK_HEIGHT,
     );
     let tray_gap = (tray_height * 0.5).min(material_space::LG * tray::visibility(tray_items));
     let tray_top = lower_group_top - tray_height - tray_gap;
     let free_top = workspace_bottom + material_space::MD;
-    let title_span = (tray_top - material_space::MD - free_top).max(0.0);
-    let window_section = active_window_area(theme, free_top, title_span, rail_content_height * 0.5);
+    let clock_span = (tray_top - material_space::MD - free_top).max(0.0);
+    let clock = rail_clock(theme, free_top, clock_span, rail_content_height * 0.5);
 
     // A shared surface groups the bottom actions; each icon itself stays
     // transparent and uses the high-contrast on-surface color.
@@ -1091,15 +1087,6 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
         .fill(theme.surface(SurfaceLayer::StatusIcons))
         .align_child(Center, Center)
         .child(bottom_actions);
-    let bottom_section = Column::new(vec![
-        Box::new(rail_clock(theme)),
-        Box::new(bottom_actions_plate),
-    ])
-    .width(Parent)
-    .height(BOTTOM_SECTION_HEIGHT)
-    .gap(BOTTOM_CLOCK_GAP)
-    .align(Center)
-    .justify(Center);
 
     Rectangle::new()
         .width(RAIL_WIDTH)
@@ -1115,15 +1102,15 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
                         Box::new(
                             Column::new(vec![
                                 Box::new(workspace_section),
-                                Box::new(bottom_section),
+                                Box::new(bottom_actions_plate),
                             ])
                             .width(Parent)
                             .height(Parent)
                             .align(Center)
                             .justify(SpaceBetween),
                         ),
-                        Box::new(window_section),
-                        Box::new(rail_lock_indicators(locks, clock_top, theme)),
+                        Box::new(clock),
+                        Box::new(rail_lock_indicators(locks, actions_top, theme)),
                         Box::new(
                             Rectangle::new()
                                 .width(Parent)
@@ -1207,100 +1194,8 @@ fn workspace_button(workspace: &Workspace, theme: ThemeColors, active_progress: 
         })
 }
 
-fn active_window_area(
-    theme: ThemeColors,
-    top: f32,
-    title_span: f32,
-    rail_center: f32,
-) -> Rectangle {
-    let area = Rectangle::new()
-        .width(Parent)
-        .height(title_span)
-        .translate(0.0, top);
-    if title_span < material_space::XL {
-        return area;
-    }
-    let window = ActiveWindow::current();
-    let title = window
-        .as_ref()
-        .map(|window| window.title.as_str())
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or("Desktop");
-
-    let max_width = title_span.min(480.0);
-    let (previous_title, title_progress) = ActiveWindow::title_transition();
-    let incoming_opacity = title_progress.clamp(0.0, 1.0);
-    let outgoing_opacity = 1.0 - incoming_opacity;
-
-    let title_layer = |label: &str, opacity: f32| {
-        let text = window_title_text(label, max_width, theme.accent);
-        let width = match text.width() {
-            amane::Size::Fixed(width) => width.min(max_width),
-            _ => max_width,
-        };
-        let offset = window_title_offset(top, title_span, rail_center, width);
-        let line = Rectangle::new()
-            .width(width)
-            .height(text.height())
-            .align_child(Center, Center)
-            .child(text)
-            .rotate(90.0);
-        Rectangle::new()
-            .width(Parent)
-            .height(width)
-            .align_child(Center, Center)
-            .translate(0.0, offset)
-            .opacity(opacity)
-            .child(line)
-    };
-    let mut title_layers: Vec<Box<dyn Widget>> = Vec::new();
-    if let Some(previous_title) = previous_title
-        && outgoing_opacity > 0.001
-    {
-        title_layers.push(Box::new(title_layer(&previous_title, outgoing_opacity)));
-    }
-    title_layers.push(Box::new(title_layer(title, incoming_opacity)));
-
-    area.clip()
-        .child(Stack::new(title_layers).width(Parent).height(Parent))
-}
-
-fn window_title_offset(top: f32, free_height: f32, rail_center: f32, width: f32) -> f32 {
-    // Center the rendered label on the rail and move it only when it hits either end.
-    (rail_center - top - width * 0.5).clamp(0.0, (free_height - width).max(0.0))
-}
-
-fn window_title_text(title: &str, width: f32, color: Color) -> Text {
-    let style = |text: String| {
-        Text::new(text)
-            .font(UI_FONT)
-            .size(17.0)
-            .tight()
-            .color(color)
-    };
-    let title = title.trim();
-    let fits = |text: &Text| matches!(text.width(), amane::Size::Fixed(size) if size <= width);
-    let mut boundaries: Vec<_> = title
-        .char_indices()
-        .take(WINDOW_TITLE_MAX_CHARS + 1)
-        .map(|(index, _)| index)
-        .collect();
-    if boundaries.len() <= WINDOW_TITLE_MAX_CHARS {
-        let text = style(title.to_owned());
-        if fits(&text) {
-            return text;
-        }
-    }
-
-    // Measure prefixes in the actual font so proportional text stays centered.
-    // Count the ellipsis toward the character limit.
-    boundaries.truncate(WINDOW_TITLE_MAX_CHARS);
-    let end = boundaries.partition_point(|&index| fits(&style(format!("{}…", &title[..index]))));
-    let prefix_end = boundaries
-        .get(end.saturating_sub(1))
-        .copied()
-        .unwrap_or_default();
-    style(format!("{}…", &title[..prefix_end]))
+fn rail_clock_offset(top: f32, free_height: f32, rail_center: f32, height: f32) -> f32 {
+    (rail_center - top - height * 0.5).clamp(0.0, (free_height - height).max(0.0))
 }
 
 // --------------------------------------------------
@@ -1325,7 +1220,7 @@ fn battery_indicator(
     rail_icons::button(RailIconSlot::Battery, icon, charging, theme.accent)
 }
 
-fn rail_lock_indicators(locks: [LockIndicator; 2], clock_top: f32, theme: ThemeColors) -> Stack {
+fn rail_lock_indicators(locks: [LockIndicator; 2], actions_top: f32, theme: ThemeColors) -> Stack {
     let icons = locks
         .into_iter()
         .filter(|lock| lock.opacity > 0.0)
@@ -1341,7 +1236,7 @@ fn rail_lock_indicators(locks: [LockIndicator; 2], clock_top: f32, theme: ThemeC
                     .opacity(lock.opacity)
                     .translate(
                         0.0,
-                        clock_top - lock.center_above_clock - LOCK_ICON_SIZE * 0.5,
+                        actions_top - lock.center_above_actions - LOCK_ICON_SIZE * 0.5,
                     )
                     .align_child(Center, Center)
                     .child(material::icon(glyph, LOCK_ICON_SIZE, theme.accent)),
@@ -1351,34 +1246,55 @@ fn rail_lock_indicators(locks: [LockIndicator; 2], clock_top: f32, theme: ThemeC
     Stack::new(icons).width(Parent).height(Parent)
 }
 
-fn rail_clock(theme: ThemeColors) -> Rectangle {
+fn rail_clock(theme: ThemeColors, top: f32, span: f32, rail_center: f32) -> Rectangle {
+    use material::type_size;
+    if span < material_space::XL {
+        return Rectangle::new().width(Parent).height(0.0);
+    }
     let clock = RailClock::snapshot();
+    let height = span.min(RAIL_CLOCK_HEIGHT);
+    let mut lines: Vec<Box<dyn Widget>> = Vec::new();
+    let digits = |value: &str, size| {
+        Box::new(
+            Text::new(value.to_owned())
+                .font(material::FONT_CLOCK)
+                .weight(Weight::SemiBold)
+                .size(size)
+                .tight()
+                .color(theme.accent),
+        ) as Box<dyn Widget>
+    };
+    if span >= RAIL_CLOCK_HEIGHT {
+        let (hour, minute) = clock.time.split_once(':').unwrap_or(("--", "--"));
+        lines.push(digits(hour, type_size::HEADLINE_MEDIUM));
+        lines.push(digits(minute, type_size::HEADLINE_MEDIUM));
+    } else {
+        lines.push(digits(&clock.time, type_size::TITLE_SMALL));
+    }
+    if span >= COMPACT_CLOCK_HEIGHT {
+        lines.push(Box::new(
+            Rectangle::new()
+                .width(material_space::XL)
+                .height(1.0)
+                .fill(theme.divider),
+        ));
+        lines.push(Box::new(
+            Text::new(clock.day_month)
+                .size(type_size::LABEL_MEDIUM)
+                .color(theme.text),
+        ));
+    }
     Rectangle::new()
-        .width(material::component::ICON_BUTTON + material_space::SM)
-        .height(BOTTOM_CLOCK_HEIGHT)
-        .fill(Color::TRANSPARENT)
-        .align_child(Center, Center)
+        .width(Parent)
+        .height(height)
+        .translate(0.0, top + rail_clock_offset(top, span, rail_center, height))
         .child(
-            Column::new(vec![
-                Box::new(
-                    Text::new(clock.day_month)
-                        .font(UI_FONT)
-                        .size(material::type_size::LABEL_MEDIUM + BOTTOM_CLOCK_FONT_INCREMENT)
-                        .color(theme.text),
-                ),
-                Box::new(Rectangle::new().width(24.0).height(1.0).fill(theme.divider)),
-                Box::new(
-                    Text::new(clock.time)
-                        .font(UI_FONT)
-                        .size(material::type_size::BODY_MEDIUM + BOTTOM_CLOCK_FONT_INCREMENT)
-                        .color(theme.text),
-                ),
-            ])
-            .width(Parent)
-            .height(Parent)
-            .gap(material_space::SM)
-            .align(Center)
-            .justify(Center),
+            Column::new(lines)
+                .width(Parent)
+                .height(Parent)
+                .gap(material_space::XS)
+                .align(Center)
+                .justify(Center),
         )
 }
 
@@ -1424,18 +1340,18 @@ fn shell_frame_shader_resolves_to_the_repository_asset() {
 }
 
 #[cfg(test)]
-mod rail_title_tests {
-    use super::window_title_offset;
+mod rail_clock_tests {
+    use super::rail_clock_offset;
 
     #[test]
-    fn title_prefers_the_rail_center_in_an_asymmetric_gap() {
-        assert_eq!(window_title_offset(120.0, 620.0, 500.0, 180.0), 290.0);
-        assert_eq!(window_title_offset(200.0, 560.0, 500.0, 180.0), 210.0);
+    fn clock_prefers_the_rail_center_in_an_asymmetric_gap() {
+        assert_eq!(rail_clock_offset(120.0, 620.0, 500.0, 180.0), 290.0);
+        assert_eq!(rail_clock_offset(200.0, 560.0, 500.0, 180.0), 210.0);
     }
 
     #[test]
-    fn title_only_moves_far_enough_to_clear_the_nearest_end() {
-        assert_eq!(window_title_offset(430.0, 380.0, 500.0, 180.0), 0.0);
-        assert_eq!(window_title_offset(80.0, 500.0, 500.0, 200.0), 300.0);
+    fn clock_only_moves_far_enough_to_clear_the_nearest_end() {
+        assert_eq!(rail_clock_offset(430.0, 380.0, 500.0, 180.0), 0.0);
+        assert_eq!(rail_clock_offset(80.0, 500.0, 500.0, 200.0), 300.0);
     }
 }

@@ -85,7 +85,11 @@ pub mod icon {
     pub const CLOSE: &str = "\u{e5cd}";
     pub const CHECK: &str = "\u{e5ca}";
     pub const RADIO_UNCHECKED: &str = "\u{e836}";
-    pub const SIGNAL_WIFI: &str = "\u{e1e1}";
+    pub const SIGNAL_WIFI_0: &str = "\u{f0b0}";
+    pub const SIGNAL_WIFI_1: &str = "\u{ebe4}";
+    pub const SIGNAL_WIFI_2: &str = "\u{ebd6}";
+    pub const SIGNAL_WIFI_3: &str = "\u{ebe1}";
+    pub const SIGNAL_WIFI_4: &str = "\u{e1ba}";
     pub const ADD: &str = "\u{e145}";
     pub const ECO: &str = "\u{e8cd}";
     pub const BALANCE: &str = "\u{eaf6}";
@@ -214,6 +218,27 @@ pub mod motion {
 /// Builds a consistently styled Material Symbols glyph.
 pub fn icon(glyph: &'static str, size: f32, color: Color) -> Text {
     Text::new(glyph).font(ICON_FONT).size(size).color(color)
+}
+
+pub fn wifi_strength_icon(strength: u8) -> &'static str {
+    match strength {
+        0..=19 => icon::SIGNAL_WIFI_0,
+        20..=39 => icon::SIGNAL_WIFI_1,
+        40..=59 => icon::SIGNAL_WIFI_2,
+        60..=79 => icon::SIGNAL_WIFI_3,
+        _ => icon::SIGNAL_WIFI_4,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn wifi_signal_has_five_distinct_levels() {
+    let icons = [0, 20, 40, 60, 80].map(wifi_strength_icon);
+    for (i, icon) in icons.iter().enumerate() {
+        assert!(!icons[..i].contains(icon));
+        assert_eq!(wifi_strength_icon(i as u8 * 20 + 19), *icon);
+    }
+    assert_eq!(wifi_strength_icon(100), icons[4]);
 }
 
 pub fn battery_level_icon(percent: u8) -> &'static str {
