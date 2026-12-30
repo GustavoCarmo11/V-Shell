@@ -404,7 +404,9 @@ fn content_frame(monitor: &Monitor) -> LayerWindow {
     ];
     input_areas.extend(controls_input);
     input_areas.extend(power_panel.input_area(monitor));
-    input_areas.extend(notification.as_ref().and_then(|panel| panel.input));
+    if let Some(panel) = &notification {
+        input_areas.extend(panel.input.iter().copied());
+    }
     for geometry in [status_panel.geometry, tray_geometry].into_iter().flatten() {
         input_areas.extend(geometry.input(monitor.width as f32, monitor.height as f32));
     }
@@ -1283,7 +1285,7 @@ fn rail_clock(theme: ThemeColors, top: f32, span: f32, rail_center: f32) -> Rect
                 digits(minute, type_size::HEADLINE_MEDIUM - 2.0),
             ])
             .width(Parent)
-            .gap(material_space::XS - 2.0)
+            .gap(1.0)
             .align(Center),
         ));
     } else {

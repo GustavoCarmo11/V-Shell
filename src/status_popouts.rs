@@ -34,8 +34,8 @@ const SLIDER_WIDTH: f32 = POPOUT_WIDTH - 2.0 * material_space::LG;
 const SLIDER_TRAVEL: f32 = SLIDER_WIDTH - component::SLIDER_HANDLE_WIDTH;
 const VOLUME_CONTROL: &str = "output-volume";
 const VOLUME_SLIDER_SPRING: SpringConfig = SpringConfig {
-    stiffness: 280.0,
-    damping: 34.0,
+    stiffness: 400.0,
+    damping: 40.0,
     rest_delta: 0.0015,
     rest_speed: 0.035,
     max_duration: material::motion::EFFECTS_SLOW,

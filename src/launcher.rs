@@ -50,7 +50,8 @@ const FILTER_GROW: SpringConfig = SpringConfig {
 };
 const FILTER_GROW_OVERSHOOT: f32 = 6.0;
 const SELECTION_MOTION: SpringConfig = SpringConfig {
-    damping: 41.0,
+    stiffness: 900.0,
+    damping: 60.0,
     rest_delta: 0.1,
     rest_speed: 2.0,
     max_duration: material::motion::EFFECTS_SLOW,
@@ -191,6 +192,36 @@ fn the_launcher_indicator_stays_at_the_bottom_while_rows_scroll() {
 
     let next = next + ROW_PITCH;
     assert_eq!(next - selection_offset(next, offset, viewport), bottom);
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_arrows_keep_the_launcher_indicator_and_scroll_in_motion() {
+    use std::time::Duration;
+
+    let mut indicator = Spring::new(5.0 * ROW_PITCH, SELECTION_MOTION);
+    let start = Instant::now();
+    let mut offset = 0.0;
+    let mut previous = indicator.sample_at(start).position;
+    for ms in (0..350).step_by(5) {
+        let now = start + Duration::from_millis(ms);
+        if ms % 35 == 0 {
+            let before = indicator.sample_at(now);
+            indicator.retarget_at(now, (6 + ms / 35) as f32 * ROW_PITCH, SELECTION_MOTION);
+            let after = indicator.sample_at(now);
+            assert!((after.position - before.position).abs() < 0.001);
+            assert!((after.velocity - before.velocity).abs() < 0.001);
+        }
+        let y = indicator.sample_at(now).position;
+        assert!(ms == 0 || y > previous);
+        previous = y;
+        offset = selection_offset(y, offset, LIST_HEIGHT);
+        assert!(y - offset <= LIST_HEIGHT - ROW_HEIGHT + 0.001);
+    }
+    assert!(offset > 0.0);
+    let settled = indicator.sample_at(start + Duration::from_secs(2));
+    assert!(settled.settled);
+    assert_eq!(settled.position, indicator.target());
 }
 
 #[cfg(test)]
@@ -506,7 +537,8 @@ impl LauncherState {
             .animated(theme.accent, material::motion::EFFECTS_SHORT)
             .placeholder("Buscar aplicativos, jogos e programas...")
             .on_change(Self::set_query)
-            .on_key(Self::handle_search_key);
+            .on_key(Self::handle_search_key)
+            .repeat_vertical_arrows();
         let search = if motion.is_open {
             search.focused()
         } else {

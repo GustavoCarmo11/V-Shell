@@ -1,4 +1,6 @@
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
@@ -6,7 +8,7 @@ use std::time::{Instant, SystemTime};
 
 use amane::{
     Animation, Apps, Button, Center, Column, Easing, Image, InputArea, Monitor, Notification,
-    Notifications, Parent, Rectangle, Row, Service, Start, Text, Weight, Widget, Workspaces,
+    Notifications, Parent, Rectangle, Row, Service, Stack, Start, Text, Weight, Widget, Workspaces,
 };
 
 use crate::material::{self, component, icon, interaction, motion, shape, space, type_size};
@@ -16,35 +18,53 @@ use crate::theme::ThemeColors;
 const WIDTH: f32 = 384.0;
 const IMAGE_SIZE: f32 = 2.0 * component::ICON;
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TOASTS: usize = 3;
+// Keep one extra row only while a toast leaves a full stack.
+const MAX_RENDERED_TOASTS: usize = MAX_TOASTS + 1;
 
 pub struct Popout {
     pub widget: Rectangle,
     pub width: f32,
     pub visible_height: f32,
-    pub input: Option<InputArea>,
+    pub input: Vec<InputArea>,
 }
 
 struct Toast {
     notification: Notification,
     image: Option<PathBuf>,
     expiration_scheduled: bool,
-}
-
-struct State {
-    toast: Option<Toast>,
     reveal: Animation<f32>,
     exit_fade: ExitFade,
     open: bool,
 }
 
-impl State {
+impl Toast {
+    fn new(notification: Notification) -> Self {
+        let mut toast = Self {
+            image: notification_image(&notification),
+            notification,
+            expiration_scheduled: false,
+            reveal: Animation::new(0.0),
+            exit_fade: ExitFade::default(),
+            open: false,
+        };
+        toast.set_open(true);
+        toast
+    }
+
+    fn update(&mut self, notification: Notification) {
+        self.cancel_expiration();
+        self.image = notification_image(&notification);
+        self.notification = notification;
+    }
+
     fn set_open(&mut self, open: bool) {
         if self.open == open {
             return;
         }
         self.open = open;
         let (duration, easing, target) = if open {
-            (motion::EFFECTS_FAST, Easing::Out, 1.0)
+            (motion::EFFECTS_MEDIUM, Easing::InOut, 1.0)
         } else {
             (motion::SPATIAL_DEFAULT, Easing::InOut, 0.0)
         };
@@ -55,57 +75,172 @@ impl State {
         self.reveal = Animation::new(reveal).duration(duration).easing(easing);
         self.reveal.to(target);
     }
+
+    fn schedule_expiration(&mut self) {
+        if self.expiration_scheduled {
+            return;
+        }
+        if let Some(duration) = self.notification.popup_duration() {
+            let _ = expiration_worker().send(ExpirationCommand::Schedule(Expiration {
+                version: Version::from(&self.notification),
+                deadline: Instant::now() + duration,
+            }));
+        }
+        self.expiration_scheduled = true;
+    }
+
+    fn cancel_expiration(&mut self) {
+        if self.expiration_scheduled && self.notification.popup_duration().is_some() {
+            let _ = expiration_worker()
+                .send(ExpirationCommand::Cancel(Version::from(&self.notification)));
+        }
+        self.expiration_scheduled = false;
+    }
+}
+
+#[derive(Default)]
+struct State {
+    toasts: Vec<Toast>,
+    // The D-Bus worker may still be closing these versions when the next frame draws.
+    evicted: HashSet<Version>,
+}
+
+impl State {
+    fn reconcile(&mut self, pending: &[Version], updates: Vec<Notification>) {
+        let mut remaining_exits = MAX_RENDERED_TOASTS - pending.len();
+        self.toasts.retain_mut(|toast| {
+            let id = toast.notification.id();
+            if pending.iter().any(|item| item.id == id) {
+                toast.set_open(true);
+                return true;
+            }
+            toast.cancel_expiration();
+            toast.set_open(false);
+            if remaining_exits == 0 || toast.reveal.value() <= 0.001 {
+                return false;
+            }
+            remaining_exits -= 1;
+            true
+        });
+        for item in updates {
+            if let Some(toast) = self
+                .toasts
+                .iter_mut()
+                .find(|toast| toast.notification.id() == item.id())
+            {
+                toast.update(item);
+            } else {
+                self.toasts.push(Toast::new(item));
+            }
+        }
+        // Amane assigns increasing IDs and keeps the ID when an app updates a toast.
+        self.toasts
+            .sort_by_key(|toast| Reverse(toast.notification.id()));
+    }
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State {
-        toast: None,
-        reveal: Animation::new(0.0),
-        exit_fade: ExitFade::default(),
-        open: false,
-    });
+    static STATE: RefCell<State> = RefCell::default();
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct Version {
+    id: u32,
+    received: SystemTime,
+}
+
+impl From<&Notification> for Version {
+    fn from(item: &Notification) -> Self {
+        Self {
+            id: item.id(),
+            received: item.received(),
+        }
+    }
+}
+
+fn mark_overflow(
+    pending: impl Iterator<Item = Version> + Clone,
+    evicted: &mut HashSet<Version>,
+) -> Vec<Version> {
+    if !evicted.is_empty() {
+        evicted.retain(|version| pending.clone().any(|item| item == *version));
+    }
+    let overflow = pending
+        .clone()
+        .filter(|item| !evicted.contains(item))
+        .count()
+        .saturating_sub(MAX_TOASTS);
+    let oldest: Vec<_> = pending
+        .filter(|item| !evicted.contains(item))
+        .take(overflow)
+        .collect();
+    evicted.extend(oldest.iter().copied());
+    oldest
 }
 
 struct Expiration {
-    id: u32,
-    received: SystemTime,
+    version: Version,
     deadline: Instant,
 }
 
-fn schedule_expiration(notification: &Notification) {
-    static SENDER: OnceLock<mpsc::Sender<Option<Expiration>>> = OnceLock::new();
-    let sender = SENDER.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<Option<Expiration>>();
+enum ExpirationCommand {
+    Schedule(Expiration),
+    Cancel(Version),
+    Evict(Vec<Version>),
+}
+
+fn expiration_worker() -> &'static mpsc::Sender<ExpirationCommand> {
+    static SENDER: OnceLock<mpsc::Sender<ExpirationCommand>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
-            let mut next: Option<Expiration> = None;
-            loop {
-                let Some(expiration) = next.take() else {
-                    match receiver.recv() {
-                        Ok(new) => next = new,
-                        Err(_) => return,
-                    }
-                    continue;
-                };
-                match receiver.recv_timeout(
-                    expiration
-                        .deadline
-                        .saturating_duration_since(Instant::now()),
-                ) {
-                    Ok(new) => next = new,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        Notifications::expire(expiration.id, expiration.received);
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-            }
+            run_expirations(receiver, |version| {
+                Notifications::expire(version.id, version.received)
+            });
         });
         sender
-    });
-    let _ = sender.send(notification.popup_duration().map(|duration| Expiration {
-        id: notification.id(),
-        received: notification.received(),
-        deadline: Instant::now() + duration,
-    }));
+    })
+}
+
+fn run_expirations(receiver: mpsc::Receiver<ExpirationCommand>, mut expire: impl FnMut(Version)) {
+    let mut pending: Vec<Expiration> = Vec::new();
+    loop {
+        let now = Instant::now();
+        pending.retain(|entry| {
+            if entry.deadline <= now {
+                expire(entry.version);
+                false
+            } else {
+                true
+            }
+        });
+        let next = pending.iter().map(|entry| entry.deadline).min();
+        let command = if let Some(deadline) = next {
+            match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(command) => command,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match receiver.recv() {
+                Ok(command) => command,
+                Err(_) => return,
+            }
+        };
+        match command {
+            ExpirationCommand::Schedule(entry) => {
+                pending.retain(|old| old.version.id != entry.version.id);
+                pending.push(entry);
+            }
+            ExpirationCommand::Cancel(version) => pending.retain(|entry| entry.version != version),
+            ExpirationCommand::Evict(versions) => {
+                for version in versions {
+                    pending.retain(|entry| entry.version != version);
+                    expire(version);
+                }
+            }
+        }
+    }
 }
 
 pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
@@ -127,69 +262,100 @@ pub fn panel(theme: ThemeColors, monitor: &Monitor) -> Option<Popout> {
         return None;
     }
 
-    let notifications = Notifications::read();
+    let top = crate::BORDER_SIZE;
+    let left = right - width;
+    let max_height = (monitor.height as f32 - 2.0 * top).max(0.0);
     STATE.with_borrow_mut(|state| {
-        let pending = notifications.list();
-        if pending.is_empty() && state.reveal.value() == 0.0 {
-            state.toast = None;
-        }
-        // New notifications should be visible even when the previous one is persistent.
-        let current = pending
-            .iter()
-            .max_by_key(|item| (item.received(), item.id()));
-        let new_item = current
-            .filter(|item| {
-                state.toast.as_ref().is_none_or(|toast| {
-                    item.id() != toast.notification.id()
-                        || item.received() != toast.notification.received()
+        let (pending, updates, overflow) = {
+            let notifications = Notifications::read();
+            let pending = notifications.list();
+            let overflow = mark_overflow(pending.iter().map(Version::from), &mut state.evicted);
+            let visible = pending
+                .iter()
+                .filter(|item| !state.evicted.contains(&Version::from(*item)));
+            let shown: Vec<_> = visible.clone().map(Version::from).collect();
+            let updates = visible
+                .filter(|item| {
+                    !state
+                        .toasts
+                        .iter()
+                        .any(|toast| Version::from(&toast.notification) == Version::from(*item))
                 })
-            })
-            .cloned();
-        let active = current.is_some();
-        // Let D-Bus publish new notifications while icons and text are prepared.
-        drop(notifications);
-        state.set_open(active);
-        if let Some(item) = new_item {
-            state.toast = Some(Toast {
-                image: notification_image(&item),
-                notification: item,
-                expiration_scheduled: false,
-            });
+                .cloned()
+                .collect();
+            (shown, updates, overflow)
+        };
+        if !overflow.is_empty() {
+            let _ = expiration_worker().send(ExpirationCommand::Evict(overflow));
         }
-        let reveal = state.reveal.value();
-        let content_opacity = state.exit_fade.opacity(active, reveal <= 0.001);
-        let toast = state.toast.as_mut()?;
-        if active && reveal == 1.0 && !toast.expiration_scheduled {
-            schedule_expiration(&toast.notification);
-            toast.expiration_scheduled = true;
+        state.reconcile(&pending, updates);
+
+        let mut visible_height = 0.0;
+        let mut rows: Vec<Box<dyn Widget>> = Vec::new();
+        let mut input = Vec::new();
+        for toast in &mut state.toasts {
+            let reveal = toast.reveal.value();
+            if reveal <= 0.001 {
+                continue;
+            }
+            if toast.open && reveal == 1.0 {
+                toast.schedule_expiration();
+            }
+            let (content, height) = notification_content(toast, width, theme, toast.open);
+            let row_height = height * reveal;
+            let row_top = visible_height;
+            visible_height += row_height;
+            let row_opacity = toast.exit_fade.opacity(toast.open, false);
+            // Clip each slide separately so moving content and its hit targets
+            // stay inside its own row while the rest of the stack shifts.
+            rows.push(Box::new(
+                Rectangle::new()
+                    .width(width)
+                    .height(row_height)
+                    .clip()
+                    .translate(0.0, row_top)
+                    .child(
+                        content
+                            .opacity(row_opacity)
+                            .translate(0.0, row_height - height),
+                    ),
+            ));
+            if row_top > 0.0 {
+                rows.push(Box::new(
+                    Rectangle::new()
+                        .width(width - 2.0 * space::LG)
+                        .height(row_height.min(1.0))
+                        .translate(space::LG, row_top)
+                        .fill(theme.divider)
+                        .opacity(reveal * row_opacity),
+                ));
+            }
+            let bottom = visible_height.min(max_height);
+            if toast.open && bottom > row_top {
+                let input_top = (top + row_top).floor() as i32;
+                input.push(InputArea {
+                    x: left.floor() as i32,
+                    y: input_top,
+                    width: right.ceil() as i32 - left.floor() as i32,
+                    height: (top + bottom).ceil() as i32 - input_top,
+                });
+            }
         }
-        if reveal <= 0.001 {
+        let visible_height = visible_height.min(max_height);
+        if visible_height <= 0.001 {
             return None;
         }
-        let (content, height) = notification_content(toast, width, theme, active);
-        let visible_height = height * reveal;
-        let left = right - width;
         let widget = Rectangle::new()
             .width(width)
             .height(visible_height)
             .clip()
-            .align_child(Start, Start)
-            .translate(left, crate::BORDER_SIZE)
-            .child(
-                content
-                    .opacity(content_opacity)
-                    .translate(0.0, visible_height - height),
-            );
+            .translate(left, top)
+            .child(Stack::new(rows).width(Parent).height(Parent));
         Some(Popout {
             widget,
             width,
             visible_height,
-            input: active.then_some(InputArea {
-                x: left.floor() as i32,
-                y: crate::BORDER_SIZE as i32,
-                width: right.ceil() as i32 - left.floor() as i32,
-                height: visible_height.ceil() as i32,
-            }),
+            input,
         })
     })
 }
@@ -388,4 +554,63 @@ fn action_layer(theme: ThemeColors) -> interaction::StateLayer {
 
 fn short_text(text: &str, max_chars: usize) -> String {
     text.trim().chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn version(id: u32) -> Version {
+        Version {
+            id,
+            received: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn fourth_notification_evicts_oldest_and_it_cannot_return_while_closing() {
+        let mut evicted = HashSet::new();
+        assert!(mark_overflow((1..=3).map(version), &mut evicted).is_empty());
+        assert_eq!(
+            mark_overflow((1..=4).map(version), &mut evicted),
+            [version(1)]
+        );
+        assert!(mark_overflow([1, 2, 4].into_iter().map(version), &mut evicted).is_empty());
+        assert!(evicted.contains(&version(1)));
+        assert_eq!(
+            mark_overflow((2..=6).map(version), &mut evicted),
+            [version(2), version(3)]
+        );
+        assert_eq!(evicted, HashSet::from([version(2), version(3)]));
+    }
+
+    #[test]
+    fn two_notifications_expire_independently() {
+        let (sender, receiver) = mpsc::channel();
+        let (closed, received) = mpsc::channel();
+        let start = Instant::now();
+        for (id, millis) in [(1, 20), (2, 40)] {
+            sender
+                .send(ExpirationCommand::Schedule(Expiration {
+                    version: version(id),
+                    deadline: start + Duration::from_millis(millis),
+                }))
+                .unwrap();
+        }
+        let worker = thread::spawn(move || {
+            run_expirations(receiver, |version| closed.send(version).unwrap());
+        });
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            version(1)
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            version(2)
+        );
+        drop(sender);
+        worker.join().unwrap();
+    }
 }
