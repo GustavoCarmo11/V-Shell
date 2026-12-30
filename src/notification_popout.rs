@@ -44,7 +44,7 @@ impl State {
         }
         self.open = open;
         let (duration, easing, target) = if open {
-            (motion::EFFECTS_SHORT, Easing::Out, 1.0)
+            (motion::EFFECTS_FAST, Easing::Out, 1.0)
         } else {
             (motion::SPATIAL_DEFAULT, Easing::InOut, 0.0)
         };

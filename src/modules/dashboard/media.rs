@@ -35,6 +35,7 @@ const PLAYER_WIDTH: f32 = 452.0;
 const MIN_LYRICS_WIDTH: f32 = 480.0;
 const MAX_LYRICS_WIDTH: f32 = 626.0;
 const COLUMN_GAP: f32 = material_space::LG;
+const TRANSPORT_PRESS_IMPULSE: f32 = 3.6;
 pub(super) const CONTENT_HEIGHT: f32 = 528.0;
 const EMPTY_WIDTH: f32 = 832.0;
 const EMPTY_HEIGHT: f32 = 424.0;
@@ -90,7 +91,7 @@ pub(super) fn handle_key(
             Control::PlayPause | Control::Next => Control::Next,
         }),
         Key::Enter | Key::Space => {
-            material::interaction::expressive_press(current.key());
+            material::interaction::expressive_press(current.key(), TRANSPORT_PRESS_IMPULSE);
             current.activate();
             Some(current)
         }
@@ -125,31 +126,13 @@ fn navigate_lyrics(forward: bool, width: f32) {
         return;
     };
     let key = track_key(player);
-    let (position, track) = Playback::timeline(player.name(), player.title(), player.position());
     drop(media);
     let extras = TrackExtras::read();
     if extras.track_key != key {
         return;
     }
     let lines = parse_lyrics(&extras.lyrics);
-    let mut times = lines.iter().filter_map(|line| line.at);
     if lines.iter().any(|line| line.at.is_some()) {
-        if let Some(track) = track {
-            let time = if forward {
-                times.find(|&at| at > position)
-            } else {
-                let mut previous = None;
-                for at in times.take_while(|&at| at <= position) {
-                    if at < position.saturating_sub(Duration::from_millis(350)) {
-                        previous = Some(at);
-                    }
-                }
-                previous
-            };
-            if let Some(time) = time {
-                Playback::seek(&track, time);
-            }
-        }
         return;
     }
     let text_width = width - 2.0 * material_space::LG;
@@ -687,20 +670,17 @@ fn control_button(
     } else {
         size
     };
-    let mut button = Rectangle::new()
+    let focus_opacity = material::interaction::selection(action.key(), focus == Some(action))
+        * material::opacity::HOVER_STATE_LAYER;
+    let button = Rectangle::new()
         .width(Parent)
         .height(size)
         .radius(radius)
-        .fill(fill)
+        .fill(Color::blend(fill, ink, focus_opacity))
         .align_child(Center, Center)
         .child(material_icon(icon, material::component::ICON, ink));
-    if focus == Some(action) {
-        button = button.border(2.0, if primary { ink } else { theme.accent });
-    }
-    Rectangle::new()
-        .width(width)
-        .height(size)
-        .child(material::interaction::expressive_action(
+    Rectangle::new().width(width).height(size).child(
+        material::interaction::expressive_action_with_impulse(
             button,
             size,
             action.key().to_owned(),
@@ -708,8 +688,10 @@ fn control_button(
                 color: ink,
                 radius: radius.into(),
             },
+            TRANSPORT_PRESS_IMPULSE,
             move || action.activate(),
-        ))
+        ),
+    )
 }
 
 fn format_duration(duration: Duration) -> String {

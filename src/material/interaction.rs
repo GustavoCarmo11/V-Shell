@@ -120,8 +120,8 @@ pub fn clear_hover() {
     }
 }
 
-pub fn expressive_press(key: &str) {
-    press(key, true);
+pub fn expressive_press(key: &str, scale_impulse: f32) {
+    press(key, Some(scale_impulse));
 }
 
 /// Spatial morphs can pass their target briefly, unlike the state-layer opacity.
@@ -139,14 +139,14 @@ pub fn expressive_shape(key: &str, selected: bool) -> f32 {
     })
 }
 
-fn press(key: &str, expressive: bool) {
+fn press(key: &str, scale_impulse: Option<f32>) {
     update(key, |state| {
-        if expressive {
+        if let Some(scale_impulse) = scale_impulse {
             let springs = state.press_springs.get_or_insert_with(|| PressSprings {
                 scale: Spring::new(1.0, SpringConfig::expressive_default_spatial()),
                 opacity: Spring::new(0.0, SpringConfig::expressive_fast_effects()),
             });
-            springs.scale.kick(PRESS_SCALE_IMPULSE);
+            springs.scale.kick(scale_impulse);
             springs.opacity.kick(PRESS_OPACITY_IMPULSE);
         } else {
             state.press_springs = None;
@@ -184,7 +184,7 @@ pub fn action(
     layer: StateLayer,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
-    action_view(content, height, height, key, layer, false, None, on_click)
+    action_view(content, height, height, key, layer, None, None, on_click)
 }
 
 /// Use the caller's hit test when the row moves independently of the pointer.
@@ -203,7 +203,7 @@ pub fn action_with_hover(
         layer_height,
         key,
         layer,
-        false,
+        None,
         Some(hovered),
         on_click,
     )
@@ -216,7 +216,27 @@ pub fn expressive_action(
     layer: StateLayer,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
-    action_view(content, height, height, key, layer, true, None, on_click)
+    expressive_action_with_impulse(content, height, key, layer, PRESS_SCALE_IMPULSE, on_click)
+}
+
+pub fn expressive_action_with_impulse(
+    content: Rectangle,
+    height: f32,
+    key: String,
+    layer: StateLayer,
+    scale_impulse: f32,
+    on_click: impl Fn() + 'static,
+) -> Rectangle {
+    action_view(
+        content,
+        height,
+        height,
+        key,
+        layer,
+        Some(scale_impulse),
+        None,
+        on_click,
+    )
 }
 
 fn action_view(
@@ -225,7 +245,7 @@ fn action_view(
     layer_height: f32,
     key: String,
     layer: StateLayer,
-    expressive: bool,
+    scale_impulse: Option<f32>,
     hovered: Option<bool>,
     on_click: impl Fn() + 'static,
 ) -> Rectangle {
@@ -233,6 +253,7 @@ fn action_view(
         hover(&key, hovered);
     }
     let opacity = opacity(&key);
+    let expressive = scale_impulse.is_some();
     let scale = if expressive { press_scale(&key) } else { 1.0 };
     let hover_key = key.clone();
     let paint = Stack::new(vec![
@@ -255,7 +276,7 @@ fn action_view(
         .cursor(Pointer)
         .on_click(move |button| {
             if button == Button::Left {
-                press(&key, expressive);
+                press(&key, scale_impulse);
                 on_click();
             }
         });

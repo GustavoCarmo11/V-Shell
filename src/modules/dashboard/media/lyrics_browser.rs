@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::time::Duration;
 
 use amane::{
     Align, Animation, Blend, Center, Color, Easing, Parent, Rectangle, ScrollArea, Size, Stack,
@@ -11,12 +12,22 @@ use super::{
     LYRICS_HEADER_HEIGHT, LYRICS_SCROLL_ID, LYRICS_VIEWPORT_HEIGHT, LyricLine, Playback, Track,
 };
 use crate::material::{interaction, motion, shape, space, type_size};
+use crate::motion::{Spring, SpringConfig};
 use crate::theme::ThemeColors;
 
 // Center the active verse in the full card, including the title above the viewport.
 const VERSE_CENTER: f32 = (LYRICS_VIEWPORT_HEIGHT - LYRICS_HEADER_HEIGHT - space::MD) / 2.0;
 const VERSE_GAP: f32 = space::SM;
 const CONTEXT_VERSES: usize = 3;
+// Critical damping lets a stream of small scroll events share the same velocity.
+const SCROLL_SPRING: SpringConfig = SpringConfig {
+    stiffness: 576.0,
+    damping: 48.0,
+    mass: 1.0,
+    rest_delta: 0.02,
+    rest_speed: 0.4,
+    max_duration: Duration::from_millis(500),
+};
 
 #[derive(Default)]
 struct Browser {
@@ -31,8 +42,7 @@ struct Reader {
     previous: usize,
     emphasis: Animation<f32>,
     following: Animation<f32>,
-    offset: Animation<f32>,
-    target: f32,
+    offset: Spring,
 }
 
 struct Layout {
@@ -67,35 +77,34 @@ pub(super) fn reset() {
 }
 
 pub(super) fn scroll(amount: f32) -> bool {
-    BROWSER.with_borrow_mut(|browser| {
-        if !browser.browsing {
-            return false;
-        }
-        for reader in browser.readers.values_mut() {
-            reader.move_to(reader.target + amount);
-        }
-        true
-    })
+    BROWSER.with_borrow_mut(|browser| browser.scroll(amount))
 }
 
 fn scroll_from(session: u64, amount: f32) {
-    if amount.abs() <= f32::EPSILON {
-        return;
-    }
     BROWSER.with_borrow_mut(|browser| {
-        if browser.session != Some(session) {
-            return;
+        if browser.session == Some(session) {
+            browser.scroll(amount);
         }
-        for reader in browser.readers.values_mut() {
-            let offset = if browser.browsing {
-                reader.target
+    });
+}
+
+impl Browser {
+    fn scroll(&mut self, amount: f32) -> bool {
+        if self.readers.is_empty() || !amount.is_finite() || amount == 0.0 {
+            return false;
+        }
+        for reader in self.readers.values_mut() {
+            let offset = if self.browsing {
+                reader.offset.target()
             } else {
-                reader.offset.value()
+                reader.visible_offset()
             };
             reader.move_to(offset + amount);
         }
-        browser.browsing = true;
-    });
+        self.browsing = true;
+        amane::request_frame();
+        true
+    }
 }
 
 impl Reader {
@@ -112,16 +121,21 @@ impl Reader {
             following: Animation::new(1.0)
                 .duration(motion::SPATIAL_DEFAULT)
                 .easing(Easing::InOut),
-            offset: Animation::new(target)
-                .duration(motion::SPATIAL_DEFAULT)
-                .easing(Easing::InOut),
-            target,
+            offset: Spring::new(target, SCROLL_SPRING),
         }
     }
 
     fn move_to(&mut self, offset: f32) {
-        self.target = offset.clamp(0.0, self.layout.max_offset());
-        self.offset.to(self.target);
+        self.offset
+            .set_target(offset.clamp(0.0, self.layout.max_offset()));
+    }
+
+    fn visible_offset(&self) -> f32 {
+        let sample = self.offset.sample();
+        if !sample.settled {
+            amane::request_frame();
+        }
+        sample.position.clamp(0.0, self.layout.max_offset())
     }
 
     fn update_active(&mut self, active: usize, browsing: bool) {
@@ -219,7 +233,7 @@ pub(super) fn view(
             .entry(text_width.to_bits())
             .or_insert_with(|| Reader::new(lines, active, text_width));
         reader.update_active(active, browsing);
-        let offset = reader.offset.value();
+        let offset = reader.visible_offset();
         let emphasis = reader.emphasis.value();
         let following = reader.following.value();
         let focused_rows = reader.layout.focused_rows(reader.active);
@@ -366,16 +380,39 @@ mod tests {
     fn manual_scroll_keeps_the_row_geometry_and_holds_position_when_the_verse_changes() {
         let lines = super::super::parse_lyrics(&"Uma frase da letra\n".repeat(70));
         let mut reader = Reader::new(&lines, 35, 656.0);
-        let first_offset = reader.target;
+        let first_offset = reader.offset.target();
         let first_row = reader.layout.rows[35];
         reader.move_to(first_offset + space::LG);
         reader.update_active(38, true);
-        assert_eq!(reader.target, first_offset + space::LG);
+        assert_eq!(reader.offset.target(), first_offset + space::LG);
         assert_eq!(reader.previous, 35);
         assert_eq!(reader.layout.rows[35].top, first_row.top);
         assert_eq!(reader.layout.rows[35].height, first_row.height);
         reader.update_active(38, false);
-        assert_eq!(reader.target, reader.layout.centered_offset(38));
+        assert_eq!(reader.offset.target(), reader.layout.centered_offset(38));
+    }
+
+    #[test]
+    fn repeated_fractional_scroll_accumulates_from_the_current_verse() {
+        let lines = super::super::parse_lyrics(&"Uma frase da letra\n".repeat(20));
+        let reader = Reader::new(&lines, 10, 550.0);
+        let start = reader.offset.target();
+        let mut browser = Browser {
+            readers: HashMap::from([(0, reader)]),
+            ..Browser::default()
+        };
+
+        for delta in [0.5, 0.25, 1.0, -0.25] {
+            assert!(browser.scroll(delta));
+        }
+        assert!(browser.browsing);
+        assert_eq!(browser.readers[&0].offset.target(), start + 1.5);
+
+        browser.scroll(-10_000.0);
+        assert_eq!(browser.readers[&0].offset.target(), 0.0);
+        browser.scroll(10_000.0);
+        let reader = &browser.readers[&0];
+        assert_eq!(reader.offset.target(), reader.layout.max_offset());
     }
 
     #[test]

@@ -771,9 +771,9 @@ fn launcher_icon(app: &DesktopApp) -> Option<PathBuf> {
 }
 
 fn launch_app(app: &DesktopApp) {
-    LauncherState::close();
     if !app.requires_terminal() {
         app.launch();
+        LauncherState::close();
         usage::Usage::record(app);
         return;
     }
@@ -781,7 +781,13 @@ fn launch_app(app: &DesktopApp) {
     // Run the parsed desktop command with the same shell semantics as Amane.
     match Command::new("kitty").args(["sh", "-c", app.exec()]).spawn() {
         Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
+            let name = app.name().to_owned();
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) if status.success() => {}
+                Ok(status) => eprintln!("V-Shell: Kitty encerrou {} com {status}", name),
+                Err(error) => eprintln!("V-Shell: erro aguardando Kitty para {}: {error}", name),
+            });
+            LauncherState::close();
             usage::Usage::record(app);
         }
         Err(error) => eprintln!(

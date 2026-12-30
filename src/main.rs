@@ -28,8 +28,8 @@ use std::sync::OnceLock;
 
 use amane::{
     App, Audio, Bluetooth, Center, Color, Column, End, Full, Horizontal, InputArea, Key, Keyboard,
-    Layer, LayerWindow, Monitor, Network, Parent, Pointer, Rectangle, Service, SpaceBetween, Stack,
-    Start, Text, Vertical, Weight, Widget, Workspace, Workspaces, Zone,
+    Layer, LayerWindow, Monitor, Network, Padding, Parent, Pointer, Rectangle, Service,
+    SpaceBetween, Stack, Start, Text, Vertical, Weight, Widget, Workspace, Workspaces, Zone,
 };
 
 use drawer::DrawerState;
@@ -60,7 +60,8 @@ const WORKSPACE_GAP: f32 = material_space::SM;
 // Extra vertical room belongs to the outer background only, not between icons.
 const WORKSPACE_GROUP_VERTICAL_PADDING: f32 = 16.0;
 const BOTTOM_ACTIONS_HEIGHT: f32 = 240.0;
-const RAIL_CLOCK_HEIGHT: f32 = 108.0;
+const RAIL_BOTTOM_PADDING: f32 = material_space::LG;
+const RAIL_CLOCK_HEIGHT: f32 = 116.0;
 const COMPACT_CLOCK_HEIGHT: f32 = 48.0;
 const BORDER_SIZE: f32 = 14.0;
 const BORDER_RADIUS: f32 = material_shape::PANEL;
@@ -983,7 +984,7 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     .align(Center)
     .justify(Start);
 
-    let rail_content_height = (height - 2.0 * material_space::SM).max(0.0);
+    let rail_content_height = (height - material_space::SM - RAIL_BOTTOM_PADDING).max(0.0);
     let workspace_bottom = 10.0 + material_space::SM + workspace_group_height;
     let (locks, locks_height) = RailLocks::read().layout();
     let actions_top = rail_content_height - BOTTOM_ACTIONS_HEIGHT;
@@ -1000,7 +1001,12 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     let tray_top = lower_group_top - tray_height - tray_gap;
     let free_top = workspace_bottom + material_space::MD;
     let clock_span = (tray_top - material_space::MD - free_top).max(0.0);
-    let clock = rail_clock(theme, free_top, clock_span, rail_content_height * 0.5);
+    let clock = rail_clock(
+        theme,
+        free_top,
+        clock_span,
+        height * 0.5 - material_space::SM,
+    );
 
     // A shared surface groups the bottom actions; each icon itself stays
     // transparent and uses the high-contrast on-surface color.
@@ -1091,7 +1097,12 @@ fn rail(theme: ThemeColors, height: f32, output: &str, tray_items: &[tray::Icon]
     Rectangle::new()
         .width(RAIL_WIDTH)
         .height(height)
-        .padding(material_space::SM)
+        .padding(Padding {
+            top: material_space::SM,
+            right: material_space::SM,
+            bottom: RAIL_BOTTOM_PADDING,
+            left: material_space::SM,
+        })
         .align_child(Center, Center)
         .child(
             Rectangle::new()
@@ -1266,15 +1277,22 @@ fn rail_clock(theme: ThemeColors, top: f32, span: f32, rail_center: f32) -> Rect
     };
     if span >= RAIL_CLOCK_HEIGHT {
         let (hour, minute) = clock.time.split_once(':').unwrap_or(("--", "--"));
-        lines.push(digits(hour, type_size::HEADLINE_MEDIUM));
-        lines.push(digits(minute, type_size::HEADLINE_MEDIUM));
+        lines.push(Box::new(
+            Column::new(vec![
+                digits(hour, type_size::HEADLINE_MEDIUM - 2.0),
+                digits(minute, type_size::HEADLINE_MEDIUM - 2.0),
+            ])
+            .width(Parent)
+            .gap(material_space::XS - 2.0)
+            .align(Center),
+        ));
     } else {
         lines.push(digits(&clock.time, type_size::TITLE_SMALL));
     }
     if span >= COMPACT_CLOCK_HEIGHT {
         lines.push(Box::new(
             Rectangle::new()
-                .width(material_space::XL)
+                .width(material_space::XL + material_space::XS)
                 .height(1.0)
                 .fill(theme.divider),
         ));
@@ -1292,7 +1310,7 @@ fn rail_clock(theme: ThemeColors, top: f32, span: f32, rail_center: f32) -> Rect
             Column::new(lines)
                 .width(Parent)
                 .height(Parent)
-                .gap(material_space::XS)
+                .gap(material_space::SM)
                 .align(Center)
                 .justify(Center),
         )

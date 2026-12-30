@@ -28,7 +28,8 @@ pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(140);
 
 const CONTACT_DEPTH_GAIN: f32 = 1.25;
 const CONTACT_PRESSURE_GAIN: f32 = 1.12;
-const STATUS_POPOUT_PRESSURE_GAIN: f32 = 0.43;
+const POWER_MENU_PRESSURE_GAIN: f32 = 0.46;
+const STATUS_POPOUT_PRESSURE_GAIN: f32 = 0.37;
 const TRAY_PRESSURE_GAIN: f32 = 0.36;
 
 /// Vertical screen bounds in a panel's layout coordinates.
@@ -134,6 +135,7 @@ impl PanelId {
             wobble.matrix.as_transform(stretch),
             wobble.contact_pressure
                 * match self {
+                    Self::PowerMenu => POWER_MENU_PRESSURE_GAIN,
                     Self::QuickSettings => STATUS_POPOUT_PRESSURE_GAIN,
                     Self::Tray => TRAY_PRESSURE_GAIN,
                     _ => CONTACT_PRESSURE_GAIN,
