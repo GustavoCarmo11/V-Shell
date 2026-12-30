@@ -23,8 +23,79 @@ STARSHIP_ROLES = {
     "outline_variant": "outline_variant",
     "error": "error",
 }
+GTK_ROLES = {
+    "accent_color": "primary",
+    "accent_bg_color": "primary",
+    "accent_fg_color": "on_primary",
+    "window_bg_color": "background",
+    "window_fg_color": "on_surface",
+    "headerbar_bg_color": "surface_container_low",
+    "headerbar_fg_color": "on_surface",
+    "popover_bg_color": "surface_container_high",
+    "popover_fg_color": "on_surface",
+    "view_bg_color": "surface",
+    "view_fg_color": "on_surface",
+    "card_bg_color": "surface_container",
+    "card_fg_color": "on_surface",
+    "sidebar_bg_color": "surface_container_low",
+    "sidebar_fg_color": "on_surface",
+    "sidebar_border_color": "outline_variant",
+    "sidebar_backdrop_color": "surface_container_low",
+    "border_color": "outline_variant",
+    "v_shell_thunar_hover_bg": "primary_container",
+    "v_shell_thunar_hover_fg": "on_primary_container",
+}
+GTK_FALLBACKS = {
+    "background": "surface",
+    "surface_container": "surface_container_high",
+    "primary_container": "primary",
+    "on_primary_container": "on_primary",
+}
 HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{6}")
 SECTION = re.compile(r"^\s*\[+[^\r\n\]]+\]+[ \t]*(?:[#;].*)?$")
+GTK_PALETTE_START = "/* V-Shell GTK palette start */\n"
+GTK_PALETTE_END = "/* V-Shell GTK palette end */\n"
+GTK_PALETTE_BLOCK = re.compile(re.escape(GTK_PALETTE_START) + ".*?" + re.escape(GTK_PALETTE_END),
+                               re.DOTALL)
+
+# The existing Caelestia Thunar stylesheet uses literal colours. Override the
+# colour declarations after its import without replacing its layout or assets.
+THUNAR_COLOURS = """
+.thunar.background { background-color: @window_bg_color; }
+.thunar .frame.standard-view,
+.thunar .location-button.path-bar-button:not(:checked),
+.thunar statusbar { background-color: @card_bg_color; color: @card_fg_color; }
+.thunar button.toggle:checked { color: @accent_color; }
+.thunar .frame.standard-view .view.cell:selected,
+.thunar .frame.standard-view .view *:selected,
+.thunar .sidebar .view:selected,
+.thunar .sidebar .view *:selected {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
+.thunar .frame.standard-view .view.cell:hover:not(:selected),
+.thunar .frame.standard-view .view cell:hover:not(:selected),
+.thunar .frame.standard-view .view row:hover:not(:selected),
+.thunar .sidebar .view.cell:hover:not(:selected),
+.thunar .sidebar .view cell:hover:not(:selected),
+.thunar .sidebar .view row:hover:not(:selected),
+.thunar header.top tabs .reorderable-page:hover:not(:checked),
+.thunar .location-button.path-bar-button:not(:checked):hover {
+    background-color: @v_shell_thunar_hover_bg;
+    color: @v_shell_thunar_hover_fg;
+}
+.thunar header.top tabs .reorderable-page:checked,
+.thunar .location-button.toggle:checked,
+.thunar .path-bar-button.toggle:checked {
+    background-color: alpha(@accent_color, 0.15);
+    color: @accent_color;
+}
+.thunar .rubberband {
+    background-color: alpha(@accent_color, 0.15);
+    border-color: alpha(@accent_color, 0.15);
+}
+.thunar .sidebar .view:hover:not(.cell):not(:selected) { background-color: transparent; }
+"""
 
 
 def update_file(path, transform):
@@ -91,13 +162,125 @@ def ini_settings(contents, section, values):
 
 
 def toolkit_mode(config, mode, cursor):
-    # Keep the user's GTK theme, CSS, Qt platform plugin and palettes intact.
+    # Keep the user's GTK theme and icon selection.
     for version in ("3.0", "4.0"):
         settings = {"gtk-application-prefer-dark-theme": int(mode == "dark")}
         if version == "3.0":
             settings["gtk-cursor-theme-name"] = cursor
         update_file(config / f"gtk-{version}/settings.ini",
                     lambda text: ini_settings(text, "Settings", settings))
+
+
+def gtk_css(contents, colours, modern):
+    roles = {
+        name: colours[role] if role in colours else colours[GTK_FALLBACKS[role]]
+        for name, role in GTK_ROLES.items()
+    }
+    aliases = {
+        "primary": "@accent_color",
+        "theme_bg_color": "@window_bg_color",
+        "theme_fg_color": "@window_fg_color",
+        "theme_base_color": "@view_bg_color",
+        "theme_text_color": "@view_fg_color",
+        "theme_selected_bg_color": "@accent_bg_color",
+        "theme_selected_fg_color": "@accent_fg_color",
+    }
+    definitions = "".join(f"@define-color {name} {value};\n"
+                          for name, value in (roles | aliases).items())
+    if modern:
+        # Current GTK 4 and libadwaita styles use CSS variables.
+        variables = "".join(f"    --{name.replace('_', '-')}: {value};\n"
+                            for name, value in roles.items())
+        definitions += f":root {{\n{variables}}}\n"
+    block = GTK_PALETTE_START + definitions + THUNAR_COLOURS + GTK_PALETTE_END
+    if GTK_PALETTE_BLOCK.search(contents):
+        return GTK_PALETTE_BLOCK.sub(lambda _: block, contents, count=1)
+    separator = "" if not contents or contents.endswith("\n") else "\n"
+    return contents + separator + block
+
+
+def apply_gtk(config, colours):
+    for version in ("3.0", "4.0"):
+        update_file(config / f"gtk-{version}/gtk.css",
+                    lambda contents: gtk_css(contents, colours, modern=version == "4.0"))
+
+
+def papirus_folder_colour(hex_colour):
+    """Map the accent to Papirus presets as in Caelestia's GTK integration."""
+    red, green, blue = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    brightness = max(red, green, blue)
+    saturation = 0 if brightness == 0 else (brightness - min(red, green, blue)) * 100 // brightness
+    if saturation < 20:
+        return "black" if brightness < 85 else "grey" if brightness < 170 else "white"
+    pale = saturation < 60 and brightness > 180
+    if blue > max(red, green):
+        if min(red, green) * 100 // blue > 70 and abs(red - green) < 15:
+            return "blue"
+        if red > green and red * 100 // blue > 60:
+            return "violet"
+        if green > red and green * 100 // blue > 60:
+            return "cyan"
+        return "blue"
+    if red > max(green, blue):
+        if green > blue + 30:
+            mostly_green = green * 100 // red > 70
+            if pale:
+                return "palebrown" if mostly_green and brightness < 220 else "paleorange"
+            return "brown" if mostly_green and brightness < 180 else "orange"
+        return "pink" if blue > green + 20 or pale else "red"
+    if green > max(red, blue):
+        return "yellow" if red > blue + 30 else "green"
+    return "grey"
+
+
+def sync_papirus_folders(data_home, source_dirs, accent):
+    colour = papirus_folder_colour(accent)
+    for theme in ("Papirus", "Papirus-Light", "Papirus-Dark"):
+        source = next(
+            (directory / theme for directory in source_dirs
+             if (directory / theme / "48x48/places" / f"folder-{colour}.svg").is_file()),
+            None,
+        )
+        if source is None:
+            continue
+        source = source.resolve()
+        overlay = data_home / "icons" / theme
+        marker = overlay / ".v-shell-folders"
+        if overlay.is_symlink() or (overlay.exists() and not marker.is_file()):
+            continue
+        state = f"{source}\n{colour}\n"
+        if marker.is_file() and marker.read_text() == state:
+            continue
+        if not overlay.exists():
+            overlay.mkdir(parents=True)
+            # Claim a newly created overlay so a later run can finish a partial update.
+            marker.touch()
+        # Keep the system index and other icons. Only overlay the folder
+        # aliases that papirus-folders would change in the installed theme.
+        with tempfile.TemporaryDirectory(dir=overlay) as staging:
+            staged_link = Path(staging) / "icon.svg"
+            for places in source.glob("*/places"):
+                dest = overlay / places.relative_to(source)
+                if dest.is_symlink() or dest.parent.is_symlink():
+                    continue
+                for family in ("folder", "user"):
+                    for asset in places.glob(f"{family}-{colour}*.svg"):
+                        suffix = asset.stem.removeprefix(f"{family}-{colour}")
+                        if (suffix and not suffix.startswith("-")) or asset.is_symlink():
+                            continue
+                        link = dest / (family + suffix + ".svg")
+                        if link.is_symlink():
+                            previous = link.readlink()
+                            if previous == asset or previous.parent != asset.parent:
+                                continue
+                        elif link.exists():
+                            continue
+                        dest.mkdir(parents=True, exist_ok=True)
+                        staged_link.symlink_to(asset)
+                        staged_link.replace(link)
+        marker.write_text(state)
+        # GTK checks the theme directory's mtime for icon changes.
+        os.utime(overlay, None)
 
 
 def kitty(contents, colours):
@@ -134,11 +317,13 @@ def apply():
     scheme = json.loads((state / "v-shell/scheme.json").read_text())
     mode = scheme["mode"]
     colours = scheme["colours"]
+    required_roles = set(STARSHIP_ROLES.values()) | (
+        set(GTK_ROLES.values()) - GTK_FALLBACKS.keys()
+    )
+    optional_roles = set(GTK_FALLBACKS) | {f"term{i}" for i in range(16)}
     if scheme.get("version") != 1 or mode not in ("light", "dark") or not all(
-        HEX_COLOUR.fullmatch(colours[role]) for role in STARSHIP_ROLES.values()
-    ) or not all(
         HEX_COLOUR.fullmatch(colours[role])
-        for role in (f"term{i}" for i in range(16)) if role in colours
+        for role in required_roles | (optional_roles & colours.keys())
     ):
         raise ValueError("esquema de cores inválido")
 
@@ -147,6 +332,11 @@ def apply():
     update_file(config / "starship.toml", lambda contents: starship(contents, colours))
     update_file(config / "kitty/caelestia-colors.conf", lambda contents: kitty(contents, colours))
     toolkit_mode(config, mode, cursor)
+    apply_gtk(config, colours)
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+    data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    source_dirs = [Path(path) / "icons" for path in data_dirs.split(":") if path]
+    sync_papirus_folders(data_home, source_dirs, colours["primary"])
 
     ok = True
     if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):

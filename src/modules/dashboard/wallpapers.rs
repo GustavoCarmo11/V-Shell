@@ -19,7 +19,7 @@ const SIDE_CARD_HEIGHT: f32 = 228.0;
 const SELECTED_CARD_WIDTH: f32 = 480.0;
 const SELECTED_CARD_HEIGHT: f32 = 368.0;
 const CARD_GAP: f32 = material_space::MD;
-const CAROUSEL_SLIDE_DURATION: Duration = Duration::from_millis(360);
+const CAROUSEL_SLIDE_DURATION: Duration = Duration::from_millis(400);
 const CONTENT_WIDTH: f32 =
     SELECTED_CARD_WIDTH + 2.0 * (SIDE_CARD_WIDTH + CARD_GAP + material_space::LG);
 const CAPTION_HEIGHT: f32 = 20.0;
@@ -185,8 +185,7 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         }
         let distance = slot as f32 - position;
         let proximity = (1.0 - distance.abs()).clamp(0.0, 1.0);
-        // Finish scaling with zero slope as the card reaches the center.
-        let prominence = proximity * proximity * (3.0 - 2.0 * proximity);
+        let prominence = focus_scale(proximity);
         let opacity = (2.0 - distance.abs()).clamp(0.0, 1.0);
         if opacity == 0.0 {
             continue;
@@ -270,6 +269,12 @@ fn carousel(files: &[PathBuf], position: f32, active: bool, mode: ThemeMode) -> 
         .child(Stack::new(cards).width(Parent).height(Parent))
 }
 
+fn focus_scale(proximity: f32) -> f32 {
+    // Ease both the speed and acceleration of resizing at the side and center.
+    let t = proximity.clamp(0.0, 1.0);
+    t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
+}
+
 fn wallpaper_path_label(path: &Path, directory: &Path) -> String {
     path.strip_prefix(directory)
         .unwrap_or(path)
@@ -309,6 +314,19 @@ fn empty_view(theme: ThemeColors) -> Rectangle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_scale_eases_into_the_center_without_overshoot() {
+        let mut previous = focus_scale(0.0);
+        assert_eq!(previous, 0.0);
+        for step in 1..=100 {
+            let next = focus_scale(step as f32 / 100.0);
+            assert!((previous..=1.0).contains(&next));
+            previous = next;
+        }
+        assert_eq!(previous, 1.0);
+        assert!(1.0 - focus_scale(0.99) < 0.00002);
+    }
 
     #[test]
     fn wallpaper_labels_keep_subfolders_relative_to_the_library_root() {

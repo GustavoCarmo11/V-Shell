@@ -20,7 +20,7 @@ use crate::theme::Theme;
 
 const MAX_CACHE_ENTRIES: usize = 3;
 const CROSSFADE_DURATION: Duration = crate::material::motion::EFFECTS_SLOW;
-const PALETTE_VERSION: &str = "version=6";
+const PALETTE_VERSION: &str = "version=8";
 static PALETTE_PREPARATION: Mutex<()> = Mutex::new(());
 
 // --------------------------------------------------
@@ -850,12 +850,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_palettes_are_regenerated_to_add_terminal_colours() {
+    fn palettes_from_older_extractors_are_regenerated() {
         assert!(!current_palette("version=4\nsource=#000000\n"));
         assert!(!current_palette(
             "version=5\nwhite_edges=true\nsource=#000000\n"
         ));
-        assert!(current_palette("version=6\ndark.term1=#123456\n"));
+        assert!(!current_palette("version=6\ndark.term1=#123456\n"));
+        assert!(!current_palette("version=7\ndark.term1=#123456\n"));
+        assert!(current_palette("version=8\ndark.term1=#123456\n"));
     }
 
     fn with_wallpaper(path: &Path) -> WallpaperService {

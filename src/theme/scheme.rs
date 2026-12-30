@@ -65,8 +65,12 @@ fn scheme(mode: ThemeMode, palette: &str) -> Value {
     let roles = [
         ("primary", fallback.accent),
         ("on_primary", fallback.on_accent),
+        ("primary_container", fallback.active_surface),
+        ("on_primary_container", fallback.active_text),
         ("tertiary", fallback.secondary),
+        ("background", fallback.bar_surface),
         ("surface", fallback.bar_surface),
+        ("surface_container", fallback.layer_surface),
         ("surface_container_high", fallback.layer_surface),
         ("surface_container_low", fallback.button_surface),
         ("on_surface", fallback.text),
@@ -106,10 +110,13 @@ mod tests {
     #[test]
     fn exports_the_active_mode_even_when_the_wallpaper_suggests_another() {
         let palette = "suggested_mode=light\nlight.primary=#101020\ndark.primary=#d0d0e0\n\
+                       dark.background=#111213\ndark.surface_container=#212223\n\
                        light.term1=#123456\ndark.term1=#789abc";
         let scheme = scheme(ThemeMode::Dark, palette);
         assert_eq!(scheme["mode"], "dark");
         assert_eq!(scheme["colours"]["primary"], "#d0d0e0");
+        assert_eq!(scheme["colours"]["background"], "#111213");
+        assert_eq!(scheme["colours"]["surface_container"], "#212223");
         assert_eq!(scheme["colours"]["term1"], "#789abc");
         assert!(scheme["colours"].get("term0").is_none());
         assert_eq!(scheme["colours"]["surface"].as_str().unwrap().len(), 7);

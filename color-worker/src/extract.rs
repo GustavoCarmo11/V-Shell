@@ -66,10 +66,14 @@ fn subject_color(image: &RgbImage, source: Hct) -> Option<Hct> {
     if source.chroma() < 8.0 || image.width().min(image.height()) < 24 {
         return None;
     }
+    let source_hue = source.hue().round() as i32 % 360;
+    let cool_source = (180..=285).contains(&source_hue) && source.chroma() >= 30.0;
     let (width, height) = image.dimensions();
     let (border_x, border_y) = (width / 12, height / 12);
     let mut background = [HueBand::default(); 360];
     let mut foreground = [HueBand::default(); 360];
+    let mut source_halves = [0; 2];
+    let mut pastel_halves = [[HueBand::default(); 360]; 2];
     let (mut total, mut border_total) = (0_u32, 0_u32);
     for y in (0..height).step_by(2) {
         for x in (0..width).step_by(2) {
@@ -84,18 +88,30 @@ fn subject_color(image: &RgbImage, source: Hct) -> Option<Hct> {
                 continue;
             }
             let eligible = color.chroma() >= 14.0 && color.tone() >= 40.0;
-            let hue = color.hue().round() as i32;
+            let hue = color.hue().round() as i32 % 360;
+            let half = usize::from(y >= height / 2);
+            let pastel =
+                cool_source && color.tone() >= 80.0 && (10.0..=36.0).contains(&color.chroma());
+            if cool_source && hue_distance(hue, source_hue) <= 30 {
+                source_halves[half] += 1;
+            }
             for neighbor in hue - HUE_RADIUS..=hue + HUE_RADIUS {
                 let bin = neighbor.rem_euclid(360) as usize;
                 background[bin].add(color, rgb, border);
                 if eligible {
                     foreground[bin].add(color, rgb, border);
                 }
+                if pastel {
+                    pastel_halves[half][bin].add(color, rgb, border);
+                }
             }
         }
     }
 
-    let source_hue = source.hue().round() as i32 % 360;
+    if let Some(color) = pastel_ground(&pastel_halves, source_halves, total, source_hue) {
+        return Some(color);
+    }
+
     let (border_hue, backdrop) = background
         .iter()
         .enumerate()
@@ -145,6 +161,29 @@ fn subject_color(image: &RgbImage, source: Hct) -> Option<Hct> {
         .map(|(color, _)| DislikeAnalyzer::fix_if_disliked(color))
 }
 
+fn pastel_ground(
+    [top, bottom]: &[[HueBand; 360]; 2],
+    [sky, ground]: [u32; 2],
+    total: u32,
+    source_hue: i32,
+) -> Option<Hct> {
+    // A coherent cool upper field can dominate the histogram even when the
+    // lower field has a large, contrasting pastel surface of its own.
+    if f64::from(sky) < f64::from(total) * 0.34 || ground * 3 > sky {
+        return None;
+    }
+    bottom
+        .iter()
+        .enumerate()
+        .filter(|&(hue, band)| {
+            f64::from(band.count) >= f64::from(total) * 0.16
+                && top[hue].count * 4 <= band.count
+                && hue_distance(hue as i32, source_hue) >= 65
+        })
+        .max_by_key(|&(_, band)| band.count)
+        .map(|(_, band)| band.average())
+}
+
 fn pick_source(colors: impl Iterator<Item = (Argb, u32)>) -> Option<SourceColor> {
     let colors: Vec<_> = colors
         .map(|(color, population)| (Hct::from_argb(color), population))
@@ -170,30 +209,52 @@ fn pick_source(colors: impl Iterator<Item = (Argb, u32)>) -> Option<SourceColor>
         }
     }
 
+    let coverage = |color: &Hct| {
+        let hue = color.hue().round_ties_even() as usize % 360;
+        nearby_population[hue] as f64 / total as f64
+    };
+    let score = |color: &Hct| {
+        let chroma_delta = color.chroma() - 48.0;
+        let chroma_weight = if chroma_delta < 0.0 { 0.1 } else { 0.3 };
+        70.0 * coverage(color) + chroma_delta * chroma_weight
+    };
     let rank = |color: &Hct| {
         let least = color.chroma().min(color.tone() / 3.0);
         // Highest integer cutoff strictly below both chroma and one-third tone.
-        let cutoff = (least.ceil() as i32 - 1).min(20);
-        let hue = color.hue().round_ties_even() as usize % 360;
-        let coverage = nearby_population[hue] as f64 / total as f64;
-        let chroma_delta = color.chroma() - 48.0;
-        let chroma_weight = if chroma_delta < 0.0 { 0.1 } else { 0.3 };
-        (cutoff, 70.0 * coverage + chroma_delta * chroma_weight)
+        ((least.ceil() as i32 - 1).min(20), score(color))
     };
-    colors
-        .into_iter()
-        .map(|(color, _)| (color, rank(&color)))
+    let (seed, _) = colors
+        .iter()
+        .map(|(color, _)| (*color, rank(color)))
         .max_by(
             |(_, (left_cutoff, left_score)), (_, (right_cutoff, right_score))| {
                 left_cutoff
                     .cmp(right_cutoff)
                     .then_with(|| left_score.total_cmp(right_score))
             },
-        )
-        .map(|(color, _)| SourceColor {
-            color: DislikeAnalyzer::fix_if_disliked(color),
-            dominant: false,
-        })
+        )?;
+
+    // The tone cutoff occasionally selects a sparse, pale highlight even when
+    // much of the image belongs to a genuinely different, saturated hue.
+    let seed = if coverage(&seed) < 0.12 {
+        colors
+            .iter()
+            .map(|(color, _)| *color)
+            .filter(|color| {
+                coverage(color) >= 1.0 / 3.0
+                    && color.chroma() >= 40.0
+                    && color.tone() >= 42.0
+                    && hue_distance(color.hue() as i32, seed.hue() as i32) >= 55
+            })
+            .max_by(|left, right| score(left).total_cmp(&score(right)))
+            .unwrap_or(seed)
+    } else {
+        seed
+    };
+    Some(SourceColor {
+        color: DislikeAnalyzer::fix_if_disliked(seed),
+        dominant: false,
+    })
 }
 
 fn dominant_color(colors: &[(Hct, u32)], total: u64) -> Option<Hct> {
@@ -305,5 +366,45 @@ mod tests {
         let selected = pick_source([(paper, 900), (red, 100)].into_iter()).unwrap();
         assert!(!selected.dominant);
         assert_eq!(selected.color.to_argb(), red);
+    }
+
+    #[test]
+    fn a_large_saturated_magenta_area_beats_sparse_pale_blue_highlights() {
+        let pink = Argb::from_rgb(249, 20, 127);
+        let colors = [
+            (pink, 450),
+            (Argb::from_rgb(46, 42, 82), 300),
+            (Argb::from_rgb(19, 15, 20), 242),
+            (Argb::from_rgb(137, 161, 182), 8),
+        ];
+        let selected = pick_source(colors.into_iter()).unwrap();
+        assert!(!selected.dominant);
+        assert_eq!(selected.color.to_argb(), pink);
+    }
+
+    #[test]
+    fn a_separate_pastel_ground_can_set_the_accent_below_a_blue_sky() {
+        let sky = [56, 158, 225];
+        let sand = [247, 214, 224];
+        let image = RgbImage::from_fn(100, 100, |x, y| {
+            if y >= 55 && !(40..60).contains(&x) {
+                Rgb(sand)
+            } else {
+                Rgb(sky)
+            }
+        });
+        let selected = source_color(&image, Argb::from_rgb(128, 128, 128));
+        assert_eq!(
+            selected.color.to_argb(),
+            Argb::from_rgb(sand[0], sand[1], sand[2])
+        );
+
+        let scattered =
+            RgbImage::from_fn(100, 100, |x, _| if x < 32 { Rgb(sand) } else { Rgb(sky) });
+        let selected = source_color(&scattered, Argb::from_rgb(128, 128, 128));
+        assert_eq!(
+            selected.color.to_argb(),
+            Argb::from_rgb(sky[0], sky[1], sky[2])
+        );
     }
 }

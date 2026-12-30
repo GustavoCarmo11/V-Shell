@@ -27,6 +27,9 @@ pub const PANEL_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(80);
 pub const TRIGGER_HOVER_LEAVE_GRACE: Duration = Duration::from_millis(140);
 
 const CONTACT_DEPTH_GAIN: f32 = 1.25;
+const CONTACT_PRESSURE_GAIN: f32 = 1.12;
+const STATUS_POPOUT_PRESSURE_GAIN: f32 = 0.66;
+const TRAY_PRESSURE_GAIN: f32 = 0.55;
 
 /// Vertical screen bounds in a panel's layout coordinates.
 pub(crate) fn panel_screen_rows(
@@ -120,19 +123,21 @@ impl PanelId {
     ];
 
     fn surface_deformation(self, wobble: BlobState) -> (Transform, f32) {
-        // A wider rail and taller panels can penetrate further during a return.
-        // Tune their contact depth separately from the stretch of the widget.
-        let (stretch, contact) = match self {
-            Self::Launcher => (0.68, 1.12),
-            Self::Dashboard => (0.49, 0.58),
-            Self::QuickSettings => (0.75, 0.35),
-            Self::Tray => (0.75, 0.29),
-            Self::PowerMenu => (0.45, 0.33),
-            Self::Media => (1.0, 1.0),
+        let stretch = match self {
+            Self::Launcher => 0.68,
+            Self::Dashboard => 0.49,
+            Self::QuickSettings | Self::Tray => 0.75,
+            Self::PowerMenu => 0.45,
+            Self::Media => 1.0,
         };
         (
             wobble.matrix.as_transform(stretch),
-            wobble.contact_pressure * contact,
+            wobble.contact_pressure
+                * match self {
+                    Self::QuickSettings => STATUS_POPOUT_PRESSURE_GAIN,
+                    Self::Tray => TRAY_PRESSURE_GAIN,
+                    _ => CONTACT_PRESSURE_GAIN,
+                },
         )
     }
 
@@ -647,7 +652,10 @@ mod panel_tests {
                 crate::material::shape::CONTROL,
             ));
         }
-        assert!((1.0..4.0).contains(&peak), "contact depth: {peak}");
+        assert!(
+            (crate::BORDER_SIZE * 0.25..crate::BORDER_SIZE).contains(&peak),
+            "contact depth: {peak}"
+        );
     }
 
     #[test]

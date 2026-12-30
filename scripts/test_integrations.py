@@ -19,7 +19,8 @@ class Integrations(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        env = patch.dict(os.environ, HOME=temp.name, XDG_DATA_HOME=str(self.home / "data"))
+        env = patch.dict(os.environ, HOME=temp.name, XDG_DATA_HOME=str(self.home / "data"),
+                         XDG_DATA_DIRS=str(self.home / "system-data"))
         env.start()
         self.addCleanup(env.stop)
 
@@ -46,7 +47,7 @@ class Integrations(unittest.TestCase):
         entry = self.home / "data/Thunar/sendto/v-shell-profile-photo.desktop"
         self.assertIn(' --set %f\n', entry.read_text())
 
-    def test_switching_mode_preserves_manual_themes(self):
+    def test_switching_mode_updates_gtk_colours_and_preserves_manual_themes(self):
         config = self.home / "config"
         state = self.home / "state/v-shell"
         state.mkdir(parents=True)
@@ -73,6 +74,9 @@ class Integrations(unittest.TestCase):
                 patch("subprocess.run") as commands:
             for mode in ("light", "dark", "light"):
                 commands.reset_mock()
+                colours["primary"] = "#abcdef" if mode == "light" else "#123456"
+                colours["primary_container"] = "#dbe8ff"
+                colours["on_primary_container"] = "#131c33"
                 (state / "scheme.json").write_text(json.dumps(
                     {"version": 1, "mode": mode, "colours": colours}
                 ))
@@ -84,12 +88,49 @@ class Integrations(unittest.TestCase):
                     self.assertIn("gtk-theme-name=MeuTema\n", text)
                     self.assertIn("gtk-icon-theme-name=Papirus\n", text)
                 for path, text in original.items():
-                    self.assertEqual(path.read_text(), text)
+                    current = path.read_text()
+                    if path.name == "gtk.css":
+                        block = scheme["GTK_PALETTE_BLOCK"]
+                        self.assertEqual(len(block.findall(current)), 1)
+                        self.assertEqual(block.sub("", current), text)
+                        self.assertIn(f'@define-color accent_color {colours["primary"]};', current)
+                        self.assertEqual(":root {" in current, path.parent.name == "gtk-4.0")
+                        self.assertIn(".thunar .sidebar .view:selected", current)
+                        self.assertIn(".thunar .frame.standard-view .view.cell:hover", current)
+                        self.assertIn("@define-color v_shell_thunar_hover_bg #dbe8ff;", current)
+                        self.assertIn("@define-color v_shell_thunar_hover_fg #131c33;", current)
+                    else:
+                        self.assertEqual(current, text)
                 calls = [call.args[0] for call in commands.call_args_list]
                 self.assertIn(("gsettings", "set", "org.gnome.desktop.interface",
                                "color-scheme", f"prefer-{mode}"), calls)
                 self.assertNotIn("QT_QPA_PLATFORMTHEME", str(calls))
                 self.assertFalse(any("gtk-theme" in args for args in calls))
+
+    def test_papirus_overlay_switches_folder_presets_and_preserves_manual_themes(self):
+        system_icons = self.home / "system-data/icons"
+        data = self.home / "data"
+        relative = Path("48x48/places")
+        for theme in ("Papirus", "Papirus-Light", "Papirus-Dark"):
+            places = system_icons / theme / relative
+            places.mkdir(parents=True)
+            for colour in ("pink", "cyan"):
+                for name in (f"folder-{colour}.svg", f"user-{colour}-desktop.svg"):
+                    (places / name).write_text("<svg/>")
+            (places / "folder.svg").symlink_to("folder-cyan.svg")
+        manual = data / "icons/Papirus-Dark"
+        manual.mkdir(parents=True)
+        (manual / "index.theme").write_text("custom")
+
+        link = data / "icons/Papirus-Light" / relative / "folder.svg"
+        for accent, colour in (("#ffb5d0", "pink"), ("#a4cce4", "cyan")):
+            scheme["sync_papirus_folders"](data, [system_icons], accent)
+            self.assertEqual(link.readlink().name, f"folder-{colour}.svg")
+            self.assertEqual(link.with_name("user-desktop.svg").readlink().name,
+                             f"user-{colour}-desktop.svg")
+        self.assertEqual((system_icons / "Papirus-Light" / relative / "folder.svg").readlink(),
+                         Path("folder-cyan.svg"))
+        self.assertEqual(list(manual.iterdir()), [manual / "index.theme"])
 
 
 if __name__ == "__main__":

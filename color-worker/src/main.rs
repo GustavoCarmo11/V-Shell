@@ -138,7 +138,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut content = String::new();
 
     // Informações da extração.
-    content.push_str("version=6\n");
+    content.push_str("version=8\n");
 
     content.push_str(&format!("source={}\n", source_seed.to_hex()));
 

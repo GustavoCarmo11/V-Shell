@@ -28,9 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use amane::{
-    App, Apps, Audio, Bluetooth, Center, Color, Column, End, Full, Horizontal, InputArea, Key,
-    Keyboard, Layer, LayerWindow, Monitor, Network, Parent, Pointer, Rectangle, Service,
-    SpaceBetween, Stack, Start, Text, Vertical, Widget, Workspace, Workspaces, Zone,
+    App, Audio, Bluetooth, Center, Color, Column, End, Full, Horizontal, InputArea, Key, Keyboard,
+    Layer, LayerWindow, Monitor, Network, Parent, Pointer, Rectangle, Service, SpaceBetween, Stack,
+    Start, Text, Vertical, Widget, Workspace, Workspaces, Zone,
 };
 
 use active_window::ActiveWindow;
@@ -112,9 +112,7 @@ fn main() {
     // Subscribe to Hyprland's active-window events before the first frame.
     let _ = ActiveWindow::current();
 
-    // Start Amane's desktop-entry scan before the Launcher is first opened.
-    // Apps::listen scans XDG application and icon directories asynchronously.
-    let _ = Apps::read().list().len();
+    LauncherState::prepare();
     let _ = RailBattery::snapshot();
     status_popouts::preload_audio_devices();
     let _ = amane::Notifications::read().running();

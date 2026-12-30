@@ -1,4 +1,5 @@
 mod search;
+mod usage;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -8,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use amane::{
-    Animation, Blend, Center, Color, Column, DesktopApp, Easing, Image, Key, Padding, Parent,
+    Animation, Apps, Blend, Center, Color, Column, DesktopApp, Easing, Image, Key, Padding, Parent,
     Pointer, Rectangle, Row, ScrollArea, Service, Stack, Start, Text, TextInput, Widget,
 };
 
@@ -294,8 +295,15 @@ impl Service for LauncherUiState {
 pub struct LauncherState;
 
 impl LauncherState {
+    pub fn prepare() {
+        // Start Amane's asynchronous scan and load the history before the first view.
+        drop(Apps::read());
+        drop(usage::Usage::read());
+    }
+
     pub fn open() {
         if Motion::is_fully_closed(PanelId::Launcher) {
+            search::refresh_order();
             TextInput::set_text(SEARCH_ID, "");
             *LauncherUiState::write() = LauncherUiState::default();
             ScrollArea::set_offset(SCROLL_ID, 0.0);
@@ -450,7 +458,6 @@ impl LauncherState {
         };
 
         launch_app(&app);
-        Self::close();
     }
 
     /// Called by the focused search field before its normal text-editing logic.
@@ -764,8 +771,10 @@ fn launcher_icon(app: &DesktopApp) -> Option<PathBuf> {
 }
 
 fn launch_app(app: &DesktopApp) {
+    LauncherState::close();
     if !app.requires_terminal() {
         app.launch();
+        usage::Usage::record(app);
         return;
     }
 
@@ -773,6 +782,7 @@ fn launch_app(app: &DesktopApp) {
     match Command::new("kitty").args(["sh", "-c", app.exec()]).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
+            usage::Usage::record(app);
         }
         Err(error) => eprintln!(
             "V-Shell: não foi possível abrir {} no Kitty: {error}",
@@ -852,9 +862,10 @@ fn app_row(app: DesktopApp, theme: ThemeColors, interactive: bool) -> Rectangle 
         .radius(RESULT_RADIUS)
         .child(content);
     if interactive {
-        row.cursor(Pointer).on_click(move |_| {
-            launch_app(&app_to_launch);
-            LauncherState::close();
+        row.cursor(Pointer).on_click(move |button| {
+            if button == amane::Button::Left {
+                launch_app(&app_to_launch);
+            }
         })
     } else {
         row

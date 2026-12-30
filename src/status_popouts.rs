@@ -493,8 +493,18 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
             theme,
         );
     }
-    let battery_detail = if battery.charging {
-        "Carregando".to_owned()
+    let charging = battery.charging && battery.percent < 100;
+    let battery_detail = if charging {
+        battery.charge_minutes.map_or_else(
+            || "Carregando! Tempo estimado indisponível".to_owned(),
+            |minutes| {
+                format!(
+                    "Carregando! Tempo estimado: {} h {} min",
+                    minutes / 60,
+                    minutes % 60
+                )
+            },
+        )
     } else if !battery.plugged_in {
         battery.remaining_minutes.map_or_else(
             || "Autonomia indisponível".to_owned(),
@@ -518,11 +528,16 @@ fn battery_content(theme: ThemeColors, battery: &RailBattery) -> Rectangle {
         theme.text,
         18.0,
     ))];
-    children.push(Box::new(label(
+    let detail = label(
         battery_detail,
         theme.text,
         material::type_size::TITLE_MEDIUM,
-    )));
+    );
+    children.push(Box::new(if charging {
+        detail.wrap().max_lines(2)
+    } else {
+        detail
+    }));
     children.push(Box::new(profile_picker(theme)));
     card_content_with_justify(children, amane::SpaceBetween.into())
 }

@@ -1,12 +1,20 @@
 use std::cell::RefCell;
+use std::cmp::Reverse;
 
 use amane::{Apps, DesktopApp, Service};
+
+use super::usage::Usage;
 
 #[derive(Default)]
 struct Cache {
     catalog: Vec<DesktopApp>,
     query: String,
     matches: Vec<DesktopApp>,
+    refresh: bool,
+}
+
+pub(super) fn refresh_order() {
+    CACHE.with_borrow_mut(|cache| cache.refresh = true);
 }
 
 thread_local! {
@@ -18,25 +26,30 @@ pub(super) fn with_results<T>(query: &str, use_results: impl FnOnce(&[DesktopApp
     let apps = Apps::read();
     CACHE.with_borrow_mut(|cache| {
         let catalog_changed = cache.catalog != apps.list();
-        if cache.query != query || catalog_changed {
+        if cache.refresh || cache.query != query || catalog_changed {
             if catalog_changed {
                 cache.catalog = apps.list().to_vec();
             }
-            cache.matches = ranked(&cache.catalog, &query);
+            cache.matches = ranked(&cache.catalog, &query, &Usage::read());
             cache.query = query;
+            cache.refresh = false;
         }
         drop(apps);
         use_results(&cache.matches)
     })
 }
 
-fn ranked(apps: &[DesktopApp], query: &str) -> Vec<DesktopApp> {
-    if query.is_empty() {
-        return apps.to_vec();
-    }
+fn ranked(apps: &[DesktopApp], query: &str, usage: &Usage) -> Vec<DesktopApp> {
     let mut matches: Vec<_> = apps
         .iter()
-        .filter_map(|app| score(app.name(), app.description(), query).map(|rank| (rank, app)))
+        .filter_map(|app| {
+            let rank = if query.is_empty() {
+                Rank::default()
+            } else {
+                score(app.name(), app.description(), query)?
+            };
+            Some(((rank, Reverse(usage.count(app))), app))
+        })
         .collect();
     // Amane's alphabetical order breaks ties.
     matches.sort_by_key(|(rank, _)| *rank);

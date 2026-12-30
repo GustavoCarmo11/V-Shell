@@ -118,10 +118,14 @@ Execute apenas o monitor do shell ativo, pois os dois usam os mesmos destinos.
 
 O V-Shell comunica a preferência por modo claro ou escuro via
 `org.gnome.desktop.interface color-scheme` e ajusta
-`gtk-application-prefer-dark-theme` no GTK 3 e 4. O tema, os arquivos CSS e
-as paletas e plugins do Qt continuam sob controle do usuário. Aplicativos
-que ignoram a preferência de aparência do sistema ou usam um tema de
-variante fixa podem manter a mesma aparência nos dois modos.
+`gtk-application-prefer-dark-theme` no GTK 3 e 4. Um bloco gerenciado em cada
+`gtk.css` aplica as cores do wallpaper aos acentos, fundos, barras de título
+e seleções dos temas compatíveis, incluindo adw-gtk3 e libadwaita. O tema
+escolhido, as demais regras CSS e a configuração do Qt são preservados.
+Reabra aplicativos que ainda estiverem usando o CSS anterior.
+Com o Papirus instalado, as pastas do Thunar acompanham o acento pela
+variante mais próxima do tema de ícones. Os atalhos para essas variantes
+ficam em `${XDG_DATA_HOME:-$HOME/.local/share}/icons`.
 
 ### Foto de perfil
 
