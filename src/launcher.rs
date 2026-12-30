@@ -50,8 +50,8 @@ const FILTER_GROW: SpringConfig = SpringConfig {
 };
 const FILTER_GROW_OVERSHOOT: f32 = 6.0;
 const SELECTION_MOTION: SpringConfig = SpringConfig {
-    stiffness: 900.0,
-    damping: 60.0,
+    stiffness: 625.0,
+    damping: 50.0,
     rest_delta: 0.1,
     rest_speed: 2.0,
     max_duration: material::motion::EFFECTS_SLOW,
