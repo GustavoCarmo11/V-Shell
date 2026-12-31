@@ -1281,8 +1281,8 @@ fn rail_clock(theme: ThemeColors, top: f32, span: f32, rail_center: f32) -> Rect
         let (hour, minute) = clock.time.split_once(':').unwrap_or(("--", "--"));
         lines.push(Box::new(
             Column::new(vec![
-                digits(hour, type_size::HEADLINE_MEDIUM - 2.0),
-                digits(minute, type_size::HEADLINE_MEDIUM - 2.0),
+                digits(hour, type_size::HEADLINE_MEDIUM - 5.0),
+                digits(minute, type_size::HEADLINE_MEDIUM - 5.0),
             ])
             .width(Parent)
             .gap(1.0)
